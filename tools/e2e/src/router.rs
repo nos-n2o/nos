@@ -1346,15 +1346,52 @@ impl Router {
         Ok(())
     }
 
+    /// The events matching `q` since attach (a `Pat` or a `RouteQ`).
+    pub fn count_ev(&self, q: &dyn crate::events::EvQ) -> usize {
+        self.events.count_ev(crate::events::Cursor::START, q)
+    }
+
+    /// `assert_absent_after` on typed queries: waits for one more `marker` event than
+    /// `marker_base`, then fails unless `q` still has `base` events (R2: one daemon's events are
+    /// in one queue, so the marker proves a bad event would already be there).
+    pub async fn assert_absent_after_q(
+        &self,
+        marker: &dyn crate::events::EvQ,
+        marker_base: usize,
+        q: &dyn crate::events::EvQ,
+        base: usize,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            60_u64.max(TICK_FLOOR_SECS),
+            &format!("{}: marker {marker:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_ev(marker) > marker_base).then_some(()))
+            },
+        )
+        .await?;
+        let n = self.count_ev(q);
+        anyhow::ensure!(
+            n == base,
+            "{}: {q:?}: {base} before, {n} after the marker",
+            self.name()
+        );
+        Ok(())
+    }
+
     /// Fails unless exactly `was` events of the [`crate::events::Pat`] came since attach: the
     /// typed twin of `assert_absent(pattern, baseline)` (call it after the positive marker).
-    pub fn assert_count_pat(&self, p: &crate::events::Pat, was: usize) -> anyhow::Result<()> {
-        let n = self.count_pat(crate::events::Cursor::START, p);
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a call site passes a temporary `pat(..)`"
+    )]
+    pub fn assert_count_pat(&self, p: impl crate::events::AsPat, was: usize) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        let n = self.count_pat(crate::events::Cursor::START, (name, want));
         anyhow::ensure!(
             n == was,
-            "{}: {} events: {was} before, {n} now",
-            self.name(),
-            p.0
+            "{}: {name} events: {was} before, {n} now",
+            self.name()
         );
         Ok(())
     }

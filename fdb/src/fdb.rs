@@ -2710,7 +2710,7 @@ impl Fdb {
                 true
             }
             (Ok(()), Installed::Flood { vtep }) => {
-                info!(domain = %self.domain, vtep = %vtep, "flood entry installed");
+                info!(domain = %self.domain, vtep = %vtep, evt_key = "*", evt = "flood-entry-installed", "flood entry installed");
                 true
             }
             (Ok(()), Installed::PmsiFlood { vni, vtep }) => {

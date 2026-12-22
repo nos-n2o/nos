@@ -156,6 +156,14 @@ impl Events {
             .map_or(0, |v| v.iter().map(|e| q.weight(&e.ev)).sum())
     }
 
+    /// Counts after `from` by any [`EvQ`].
+    pub fn count_ev(&self, from: Cursor, q: &dyn EvQ) -> usize {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)
+            .map_or(0, |v| v.iter().map(|e| q.weight_of(&e.ev)).sum())
+    }
+
     pub fn count_since(&self, from: Cursor, pred: impl Fn(&TelemetryEvent) -> bool) -> usize {
         let s = self.store.lock().unwrap();
         s.events
@@ -407,6 +415,22 @@ pub fn pat(name: &str, want: &[(String, String)]) -> Pat {
 /// One `(key, value)` pair.
 pub fn kv1(k: &str, v: &str) -> (String, String) {
     (k.to_string(), v.to_string())
+}
+
+/// A typed event query: how many matches one event is worth (a [`Pat`] 0 or 1, a [`RouteQ`] its
+/// route event or its key lines).
+pub trait EvQ: std::fmt::Debug {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize;
+}
+impl EvQ for RouteQ {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize {
+        self.weight(e)
+    }
+}
+impl EvQ for Pat {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize {
+        usize::from(milestone_matches(e, &self.0, &self.1))
+    }
 }
 
 /// What `Router::wait_pat` accepts.

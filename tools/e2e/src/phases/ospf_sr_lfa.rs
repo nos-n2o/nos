@@ -253,9 +253,13 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     log(format!("router-a: {c}"));
-    a.wait_new(
-        &format!("installed labelled route prefix={b_prefix} .*backup=true"),
-        0,
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat(
+            "installed-labelled-route",
+            &[kv("prefix", &b_prefix.clone()), kv("backup", "true")],
+        ),
+        1,
         60,
     )
     .await?;

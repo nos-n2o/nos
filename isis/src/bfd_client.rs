@@ -47,7 +47,7 @@ impl Instance {
 
     /// The session to `peer` on `interface` failed: its adjacencies go down.
     pub fn bfd_down(&self, peer: IpAddr, interface: Option<&str>, diag: BfdDiag) {
-        debug!(peer = %peer, diag = %diag, "isis: bfd session down");
+        debug!(peer = %peer, diag = %diag, evt = "bfd-session-down", "isis: bfd session down");
         let mut logs: Vec<(String, Vec<Event>)> = Vec::new();
         for (name, c) in self.shared.lock().unwrap().iter_mut() {
             if Some(c.spec.device.as_str()) != interface {

@@ -1129,10 +1129,21 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // the Receive machine, a version-3 one is read as v1 (#1840), and only a
     // version-0 one is dropped and counted.
     log("router-a accepts injected v2 and v3 LACPDUs and counts a v0 one on eth1");
-    let v2_seen = "lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 2\\]";
-    let v2_base = a.count(v2_seen);
-    let v3_base =
-        a.count("lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 3\\]");
+    let v2_seen = crate::events::RouteQ::keys(
+        "lacp-lacpdu-received",
+        [
+            "lacp lacpdu received interface=eth1".to_string(),
+            "partner_system=[2, 0, 0, 0, 10, 2]".to_string(),
+        ],
+    );
+    let v2_base = a.count_route(&v2_seen);
+    let v3_base = a.count_route(&crate::events::RouteQ::keys(
+        "lacp-lacpdu-received",
+        [
+            "lacp lacpdu received interface=eth1".to_string(),
+            "partner_system=[2, 0, 0, 0, 10, 3]".to_string(),
+        ],
+    ));
     let illegal_before = lacp_counter(a, "illegal_pdus").await?;
     let resp_rx_before = lacp_counter(a, "marker_responses_rx").await?;
     let unsupported_before = lacp_port(a, "eth1").await?["unsupported_version_pdus"]
@@ -1145,9 +1156,15 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
             &["python3", "-c", include_str!("lacpdu.py")],
         )
         .await?;
-    a.wait_new(v2_seen, v2_base, 15).await?;
-    a.wait_new(
-        "lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 3\\]",
+    a.wait_n_route(&v2_seen, v2_base, 15).await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "lacp-lacpdu-received",
+            [
+                "lacp lacpdu received interface=eth1".to_string(),
+                "partner_system=[2, 0, 0, 0, 10, 3]".to_string(),
+            ],
+        ),
         v3_base,
         15,
     )
@@ -1164,8 +1181,13 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     lacp_counter_reaches(a, "illegal_pdus", illegal_before + 1).await?;
     lacp_counter_reaches(a, "marker_responses_rx", resp_rx_before + 1).await?;
     anyhow::ensure!(
-        a.count("lacp lacpdu received interface=eth1 .*partner_system=\\[2, 0, 0, 0, 10, 0\\]")
-            == 0,
+        a.count_route(&crate::events::RouteQ::keys(
+            "lacp-lacpdu-received",
+            [
+                "lacp lacpdu received interface=eth1".to_string(),
+                "partner_system=[2, 0, 0, 0, 10, 0]".to_string()
+            ]
+        )) == 0,
         "the v0 LACPDU must not reach the Receive machine"
     );
 
@@ -1387,7 +1409,10 @@ async fn lacp_recreated_member(w: &World, a: &Router) -> anyhow::Result<()> {
     };
     let mkpair =
         "ip link add lpx0 type veth peer name lpx1 && ip link set lpx0 up && ip link set lpx1 up";
-    let heard = "lacp lacpdu received interface=lpx0";
+    let heard = crate::events::RouteQ::keys(
+        "lacp-lacpdu-received",
+        ["lacp lacpdu received interface=lpx0".to_string()],
+    );
     let partner = async |secs: &str| {
         w.dock
             .in_netns(
@@ -1408,14 +1433,14 @@ async fn lacp_recreated_member(w: &World, a: &Router) -> anyhow::Result<()> {
         "--enslave-interface-into-port-aggregate",
         "lpx0",
     ]);
-    let base = a.count(heard);
+    let base = a.count_route(&heard);
     a.provision(&flags).await?;
     let result = async {
         partner("8").await?;
-        a.wait_new(heard, base, 20).await?;
+        a.wait_n_route(&heard, base, 20).await?;
 
         let (heard_base, exit_base) = (
-            a.count(heard),
+            a.count_route(&heard),
             a.count_pat(
                 crate::events::Cursor::START,
                 pat(
@@ -1439,7 +1464,7 @@ async fn lacp_recreated_member(w: &World, a: &Router) -> anyhow::Result<()> {
         )
         .await?;
         partner("25").await?;
-        a.wait_new(heard, heard_base, 15).await?;
+        a.wait_n_route(&heard, heard_base, 15).await?;
         Ok(())
     }
     .await;
@@ -1462,8 +1487,12 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
         let advanced = "lacp lacpdu received.*mux_state=\\(Collecting\\|Distributing\\).*partner_view_matches=false";
         let base = a.count(advanced);
         let matched_base = ["eth1", "eth2"].map(|i| {
-            a.count(&format!(
-                "lacp lacpdu received interface={i} .*partner_view_matches=true"
+            a.count_route(&crate::events::RouteQ::keys(
+                "lacp-lacpdu-received",
+                [
+                    format!("lacp lacpdu received interface={i}"),
+                    "partner_view_matches=true".to_string(),
+                ],
             ))
         });
         let mismatch = pat("lacp-partner-view-mismatch", &[]);
@@ -1482,8 +1511,14 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
         })
         .await?;
         for (iface, base) in ["eth1", "eth2"].into_iter().zip(matched_base) {
-            a.wait_new(
-                &format!("lacp lacpdu received interface={iface} .*partner_view_matches=true"),
+            a.wait_n_route(
+                &crate::events::RouteQ::keys(
+                    "lacp-lacpdu-received",
+                    [
+                        format!("lacp lacpdu received interface={iface}"),
+                        "partner_view_matches=true".to_string(),
+                    ],
+                ),
                 base,
                 30,
             )
@@ -1880,7 +1915,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     if lacp_aggregate(a).await?["max_links"] != 2 {
         bail!("GET /v1/lacp does not show max_links 2");
     }
-    a.assert_count_pat(&enslaved("eth3"), eth3_base)?;
+    a.assert_count_pat(enslaved("eth3"), eth3_base)?;
 
     log("router-b withdraws eth1: the standby eth3 is promoted and enslaved");
     let promoted_base = a.events.cursor();
@@ -2829,7 +2864,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         .await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Down")], 10).await?;
         // eth1 rides the same BFD member push that released eth2.
-        a.assert_count_pat(&released("eth1"), rel1)
+        a.assert_count_pat(released("eth1"), rel1)
     }
     .await;
     // Lift it whatever happened, so a failure does not leave the lab broken.
@@ -2975,10 +3010,15 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
 
     log("both routers passive: LACP falls silent, the members leave Distributing, sessions stop");
-    let timed_out =
-        format!("bfd session down aggregate={MICRO_AGGREGATE} .*control-detection-time-expired");
+    let timed_out = crate::events::RouteQ::keys(
+        "bfd-session-down",
+        [
+            format!("bfd session down aggregate={MICRO_AGGREGATE}"),
+            "control-detection-time-expired".to_string(),
+        ],
+    );
     // Fresh: a late expiry line of the previous phase must not count (#887).
-    let timed_out_base = a.count_fresh(&timed_out).await;
+    let timed_out_base = a.count_route(&timed_out);
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "passive"))
         .await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "passive"))
@@ -2995,7 +3035,7 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     micro_sessions_are(a, &[], 10).await?;
     // Removed by the gate, not timed out: the peer heard AdminDown.
     // The sessions are gone, so none can time out later.
-    a.assert_absent(&timed_out, timed_out_base).await?;
+    a.assert_count_route(&timed_out, timed_out_base)?;
 
     log("LACP back: the sessions restart and return Up");
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
@@ -3047,8 +3087,11 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         ),
     );
     // The last frame of an 802.1AB fast-start burst (txFastInit = 4 at 1s).
-    let burst_done = "lldp fast-start tx interface=eth1 remaining=0";
-    let (burst_a, burst_b) = (a.count(burst_done), b.count(burst_done));
+    let burst_done = crate::events::RouteQ::keys(
+        "lldp-fast-start-tx",
+        ["lldp fast-start tx interface=eth1 remaining=0".to_string()],
+    );
+    let (burst_a, burst_b) = (a.count_route(&burst_done), b.count_route(&burst_done));
 
     w.link_veths().await?;
     let on = [
@@ -3071,8 +3114,8 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     b.wait_new(&dflt(learned_b(" ttl=121")), base_b, 60).await?;
     // Link start and the new neighbor each open a fast-start burst: all four
     // frames go out within seconds (at 1s spacing), not one per 30s interval.
-    a.wait_new(burst_done, burst_a, 15).await?;
-    b.wait_new(burst_done, burst_b, 15).await?;
+    a.wait_n_route(&burst_done, burst_a, 15).await?;
+    b.wait_n_route(&burst_done, burst_b, 15).await?;
 
     lldp_tagged(w).await?;
 
@@ -3857,7 +3900,7 @@ async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
         pat("bridge-vlan-filtering-applied", &[]),
     );
     absent_through_resync(a, "bridge port vlans applied", applied).await?;
-    a.assert_count_pat(&pat("bridge-vlan-filtering-applied", &[]), filtering)?;
+    a.assert_count_pat(pat("bridge-vlan-filtering-applied", &[]), filtering)?;
 
     a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
     a.wait(&format!(
@@ -5714,7 +5757,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.assert_count_pat(
-        &pat("failed-to-ensure-broadcast-domain-bridge", &[]),
+        pat("failed-to-ensure-broadcast-domain-bridge", &[]),
         failed_before,
     )?;
     a.assert_absent(
@@ -7915,8 +7958,18 @@ pub(super) async fn assert_sandbox(
 /// `nos-ospfd` is checked in `ospf`, `nos-sshd` (exempt, `NoNewPrivs: 0`) in `ssh-hostkey`.
 pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
-    a.wait("starting process=nos-ribd.*sandbox=/usr/local/bin/nos-sandbox-exec")
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "starting",
+            [
+                "starting process=nos-ribd".to_string(),
+                "sandbox=/usr/local/bin/nos-sandbox-exec".to_string(),
+            ],
+        ),
+        0,
+        60,
+    )
+    .await?;
     assert_sandbox(w, "nos-ribd", 1, Some(CAP_EFF_NET_ADMIN_RAW)).await?;
     assert_sandbox(w, "nos-interfaced", 1, Some(CAP_EFF_NET_ADMIN_RAW)).await?;
     assert_sandbox(w, "nos-bgpd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
@@ -7926,7 +7979,10 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-probed", 1, Some(CAP_EFF_NET_RAW)).await?;
     assert_sandbox(w, "nos-relayd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
-    a.assert_absent("exited.*signal: 31", 0).await?;
+    a.assert_count_route(
+        &crate::events::RouteQ::keys("exited", ["exited".to_string(), "signal: 31".to_string()]),
+        0,
+    )?;
     Ok(())
 }
 
@@ -7949,17 +8005,36 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     super::bgp::mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
     let installed = |label: u32, out: &str| {
-        format!("installed mpls ilm route table=rt1 label={label} out={out}")
+        pat(
+            "installed-mpls-ilm-route",
+            &[
+                kv("table", "rt1"),
+                kv("label", &label.to_string()),
+                kv("out", out),
+            ],
+        )
     };
-    a.wait_new(
+    a.wait_n_pat(
+        crate::events::Cursor::START,
         &installed(ILM_SWAP, &format!("\\[\\[{ILM_SWAP_OUT}\\]\\]")),
-        0,
+        1,
         60,
     )
     .await?;
-    a.wait_new(&installed(ILM_PHP, "\\[\\[\\]\\]"), 0, 30)
-        .await?;
-    a.wait_new(&installed(ILM_LOCAL, "\\[\\]"), 0, 30).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &installed(ILM_PHP, "\\[\\[\\]\\]"),
+        1,
+        30,
+    )
+    .await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &installed(ILM_LOCAL, "\\[\\]"),
+        1,
+        30,
+    )
+    .await?;
     // A steady state rewrites nothing: the 10 s re-apply finds each entry in
     // the kernel and in its shadow.
     let steady = a.events.cursor();
@@ -9303,9 +9378,11 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
         w.set_link("router-b", "eth1", true).await?;
         a.wait_connected(OPER_PREFIX).await?;
         a.wait_connected(LOOPBACK_ADDRESS).await?;
-        let lo_withdrawn =
-            format!("connected prefix withdrawn: link down.*prefix={LOOPBACK_ADDRESS}");
-        let lo_base = a.count(&lo_withdrawn);
+        let lo_withdrawn = pat(
+            "connected-prefix-withdrawn-link-down",
+            &[kv("prefix", LOOPBACK_ADDRESS)],
+        );
+        let lo_base = a.count_pat(crate::events::Cursor::START, &lo_withdrawn);
         a.wait_pat(
             crate::events::Cursor::START,
             pat("ignoring-routes-with-linkdown", &[kv("interface", "eth1")]),
@@ -9335,7 +9412,7 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
                 }
                 b.wait_route_pat(d_base, &dropped, 60).await?;
                 a.assert_absent(&installed, install_base).await?;
-                a.assert_absent(&lo_withdrawn, lo_base).await?;
+                a.assert_count_pat(&lo_withdrawn, lo_base)?;
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
                     bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
                 }

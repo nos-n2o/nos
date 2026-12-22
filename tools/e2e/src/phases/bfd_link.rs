@@ -5,6 +5,7 @@ use anyhow::bail;
 use super::bfd::session_on_interface;
 use super::ospf::{bfd_filter, ospfv3, with_base};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Id, A, B};
 use crate::world::World;
 
@@ -111,13 +112,17 @@ fn eth1_flags(id: Id, v4: &str, v6: &str, router_id: &str, ospf: bool) -> Vec<St
 
 async fn scenario(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let full =
-        |l: &str| format!("ospfv3 neighbor reached full link={l} neighbor={OSPFV3_ROUTER_ID_B}");
+    let full = |l: &str| {
+        pat(
+            "ospfv3-neighbor-reached-full",
+            &[kv("link", l), kv("neighbor", OSPFV3_ROUTER_ID_B)],
+        )
+    };
     let down = "bfd session down peer=fe80::[0-9a-f:]* diag=control-detection-time-expired";
     let killing = |l: &str| format!("bfd session down, killing ospfv3 neighbor link={l}");
     let (full0, full1) = (
-        a.count_fresh(&full("eth0.0")).await,
-        a.count_fresh(&full("eth1.0")).await,
+        a.count_pat(crate::events::Cursor::START, full("eth0.0")),
+        a.count_pat(crate::events::Cursor::START, full("eth1.0")),
     );
 
     a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
@@ -140,8 +145,20 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
     share_link_local(w).await?;
     b.provision_flags(&eth1_flags(B, &v4_b, v6_b, OSPFV3_ROUTER_ID_B, true))
         .await?;
-    a.wait_new(&full("eth0.0"), full0, 90).await?;
-    a.wait_new(&full("eth1.0"), full1, 90).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &full("eth0.0"),
+        (full0) + 1,
+        90,
+    )
+    .await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &full("eth1.0"),
+        (full1) + 1,
+        90,
+    )
+    .await?;
 
     log("two sessions to one fe80:: peer, one per arrival interface");
     session_on_interface(a, "eth0", "Up", 30).await?;
@@ -170,7 +187,13 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
     lifted?;
 
     log("drop lifted: eth1.0 is Full and Up again");
-    a.wait_new(&full("eth1.0"), full1 + 1, 90).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &full("eth1.0"),
+        (full1 + 1) + 1,
+        90,
+    )
+    .await?;
     session_on_interface(a, "eth1", "Up", 30).await?;
     session_on_interface(a, "eth0", "Up", 5).await
 }

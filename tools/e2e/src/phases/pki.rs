@@ -722,7 +722,10 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
     }
 
     log("a rejected user and an unsafe name allocate nothing");
-    let allocs = a.count("external user allocated");
+    let allocs = a.count_pat(
+        crate::events::Cursor::START,
+        pat("external-user-allocated", &[]),
+    );
     if a.rest.login("rad-ext", "wrong").await?.is_ok() {
         bail!("a wrong RADIUS password logged in");
     }
@@ -943,8 +946,18 @@ async fn check_uids(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     // log-allow: nos-watchdogd starts nos-configd before nos-logd exists, so this line
     // cannot be a typed event.
-    a.wait("starting process=nos-configd program=/usr/local/bin/nos-configd .*uid=10001 gid=991")
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "starting",
+            [
+                "starting process=nos-configd program=/usr/local/bin/nos-configd".to_string(),
+                "uid=10001 gid=991".to_string(),
+            ],
+        ),
+        0,
+        60,
+    )
+    .await?;
     // `/proc/<pid>/status` is world-readable; the runtime image has no `ps`.
     let uid_of = |comm: &'static str| async move {
         let script = format!(

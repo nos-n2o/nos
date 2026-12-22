@@ -974,10 +974,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, evt = "installed-labelled-route", "installed labelled route");
                 }
                 None => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, evt = "installed-labelled-route", "installed labelled route");
                 }
             }
         } else {
