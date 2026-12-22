@@ -15,8 +15,9 @@ use nos_gnmi::service::Gnmi;
 use nos_pki::testing::shared;
 use nos_proto::bgp::{BgpSessionState, PeerSummary};
 use nos_proto::{
-    BgpEvent, BgpInstance, BgpRequest, InterfaceEvent, InterfaceRequest, IpcCodec, ServiceRef,
-    User, UserRole, WatchdogEvent, WatchdogRequest,
+    BgpEvent, BgpInstance, BgpRequest, InterfaceEvent, InterfaceRequest, IpcCodec, MacsecEvent,
+    MacsecRequest, MacsecStatus, QosEvent, QosRequest, QosStatus, ServiceRef, User, UserRole,
+    VrrpEvent, VrrpRequest, WatchdogEvent, WatchdogRequest,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -147,11 +148,54 @@ fn peer(up: bool) -> PeerSummary {
     }
 }
 
+/// `nos-interfaced`: `GetInterfaces` answers none; `SubscribeLinks` sends a
+/// snapshot, then another each time `links` fires.
+fn interfaced(path: &Path, links: Arc<Notify>) {
+    let listener = shared().identity("interfaced", "").listen(path).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap().handshake().await.unwrap();
+            tokio::spawn(interfaced_connection(stream, links.clone()));
+        }
+    });
+}
+
+async fn interfaced_connection(stream: nos_pki::Stream, links: Arc<Notify>) {
+    let (r, w) = tokio::io::split(stream);
+    let mut reader = FramedRead::new(r, IpcCodec::<InterfaceRequest>::default());
+    let mut writer = FramedWrite::new(w, IpcCodec::<InterfaceEvent>::default());
+    while let Some(Ok(req)) = reader.next().await {
+        match req {
+            InterfaceRequest::GetInterfaces => {
+                if writer
+                    .send(InterfaceEvent::Interfaces(vec![]))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            InterfaceRequest::SubscribeLinks => loop {
+                let snapshot = InterfaceEvent::LinkSnapshot {
+                    observed: true,
+                    links: vec![],
+                };
+                if writer.send(snapshot).await.is_err() {
+                    return;
+                }
+                links.notified().await;
+            },
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
 struct Fixture {
     gnmi: Gnmi,
+    links: Arc<Notify>,
     up: Arc<AtomicBool>,
     change: Arc<Notify>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 #[allow(
@@ -159,6 +203,15 @@ struct Fixture {
     reason = "the spawned fakes need the test runtime"
 )]
 async fn fixture() -> Fixture {
+    fixture_without(&[]).await
+}
+
+/// `fixture`, with the broker not knowing the daemons in `down`.
+#[allow(
+    clippy::unused_async,
+    reason = "the spawned fakes need the test runtime"
+)]
+async fn fixture_without(down: &[ServiceRef]) -> Fixture {
     shared().install("restd", "rt1");
     let dir = tempfile::tempdir().unwrap();
     let config_socket = dir.path().join("config.sock");
@@ -199,18 +252,32 @@ async fn fixture() -> Fixture {
     let (bgp_socket, if_socket) = (dir.path().join("bgp.sock"), dir.path().join("if.sock"));
     let (up, change) = (Arc::new(AtomicBool::new(true)), Arc::new(Notify::new()));
     bgp(&bgp_socket, up.clone(), change.clone());
-    serve(
-        &if_socket,
-        ("interfaced", ""),
-        |req: InterfaceRequest| match req {
-            InterfaceRequest::GetInterfaces => InterfaceEvent::Interfaces(vec![]),
-            other => panic!("unexpected {other:?}"),
-        },
-    );
+    let links = Arc::new(Notify::new());
+    interfaced(&if_socket, links.clone());
+    let paths: Vec<PathBuf> = ["qos", "macsec", "vrrp"]
+        .iter()
+        .map(|n| dir.path().join(format!("{n}.sock")))
+        .collect();
+    serve(&paths[0], ("qosd", ""), |_: QosRequest| {
+        QosEvent::Status(QosStatus { interfaces: vec![] })
+    });
+    serve(&paths[1], ("macsecd", ""), |_: MacsecRequest| {
+        MacsecEvent::Status(MacsecStatus { links: vec![] })
+    });
+    serve(&paths[2], ("vrrpd", ""), |_: VrrpRequest| {
+        VrrpEvent::Routers(vec![])
+    });
     let services: Vec<(ServiceRef, PathBuf)> = vec![
         (ServiceRef::BgpInstance("r1".into()), bgp_socket),
         (ServiceRef::Interfaces, if_socket),
+        (ServiceRef::Qos, paths[0].clone()),
+        (ServiceRef::Macsec, paths[1].clone()),
+        (ServiceRef::Vrrp, paths[2].clone()),
     ];
+    let services: Vec<_> = services
+        .into_iter()
+        .filter(|(s, _)| !down.contains(s))
+        .collect();
     let watchdog_socket = dir.path().join("watchdog.sock");
     serve(
         &watchdog_socket,
@@ -233,7 +300,8 @@ async fn fixture() -> Fixture {
         gnmi: Gnmi::new(Daemons::new(watchdog_socket, config_socket)),
         up,
         change,
-        _dir: dir,
+        links,
+        dir,
     }
 }
 
@@ -743,4 +811,212 @@ async fn subscribe_refuses_what_it_cannot_serve() {
         f.gnmi.subscribe_with(empty).await.err().map(|e| e.code()),
         Some(Code::InvalidArgument)
     );
+}
+
+#[tokio::test]
+async fn every_state_root_is_one_daemon_query() {
+    use pb::get_request::DataType as D;
+    let f = fixture().await;
+    for (root, want) in [
+        ("qos", json!({"interfaces": []})),
+        ("macsec", json!({"links": []})),
+        ("vrrp", json!({"router": []})),
+        ("ospf", json!({"instance": []})),
+        ("interfaces", json!({"interface": []})),
+    ] {
+        let got = get(&f, ADMIN, path(&[(root, &[])]), D::State)
+            .await
+            .unwrap();
+        assert_eq!(got, want, "{root}");
+    }
+}
+
+#[tokio::test]
+async fn a_broker_that_is_down_fails_closed() {
+    let f = fixture().await;
+    let down = Gnmi::new(Daemons::new(
+        f.dir.path().join("nobody.sock"),
+        f.dir.path().join("config.sock"),
+    ));
+    let e = down
+        .capabilities(as_user(ADMIN, pb::CapabilityRequest::default()))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::Unavailable);
+}
+
+#[tokio::test]
+async fn the_listener_binds_what_the_table_pins() {
+    let f = fixture().await;
+    let listener = nos_gnmi::service::listener("rt1".into(), f.gnmi.daemons.clone());
+    assert_eq!(listener.noun, "gnmi api");
+    let want = |table: &'static str| {
+        let (l, d) = (&listener, &f.gnmi.daemons);
+        async move { (l.want)(d, table).await }
+    };
+    let pinned = want("rt1").await;
+    assert_eq!(pinned, Some(Some(("10.9.9.9".parse().unwrap(), 9339))));
+    assert_eq!(want("no-such-table").await, Some(None));
+    // A config that cannot be read keeps the current listener (`None`).
+    let dead = Daemons::new(f.dir.path().join("a.sock"), f.dir.path().join("b.sock"));
+    assert_eq!((listener.want)(&dead, "rt1").await, None);
+}
+
+#[tokio::test]
+async fn on_change_on_the_config_follows_a_commit() {
+    use pb::subscription_list::Mode;
+    let f = fixture().await;
+    let host = path(&[("hostname", &[])]);
+    let mut s = f
+        .gnmi
+        .subscribe_with(subscribe(list(
+            Mode::Stream,
+            vec![sub(host, pb::SubscriptionMode::TargetDefined)],
+        )))
+        .await
+        .unwrap();
+    let first = next(&mut s).await.unwrap();
+    assert_ne!(json_of(&first), json!("changed-by-set"));
+    assert!(next(&mut s).await.is_none());
+    f.gnmi
+        .set(as_user(ADMIN, set_hostname(&json!("changed-by-set"))))
+        .await
+        .unwrap();
+    assert_eq!(
+        json_of(&next(&mut s).await.unwrap()),
+        json!("changed-by-set")
+    );
+}
+
+#[tokio::test]
+async fn on_change_on_interfaces_follows_the_link_stream_without_noise() {
+    use pb::subscription_list::Mode;
+    let f = fixture().await;
+    let mut s = f
+        .gnmi
+        .subscribe_with(subscribe(list(
+            Mode::Stream,
+            vec![sub(
+                path(&[("interfaces", &[])]),
+                pb::SubscriptionMode::OnChange,
+            )],
+        )))
+        .await
+        .unwrap();
+    assert!(next(&mut s).await.is_some());
+    assert!(next(&mut s).await.is_none());
+    // A link event that changes nothing reads the same value: nothing is sent.
+    f.links.notify_waiters();
+    let quiet = tokio::time::timeout(Duration::from_millis(500), s.next()).await;
+    assert!(quiet.is_err(), "an unchanged value was sent");
+}
+
+#[tokio::test]
+async fn a_read_that_fails_ends_the_stream_with_its_status() {
+    use pb::subscription_list::Mode;
+    let f = fixture().await;
+    let bad = path(&[("no-such-config-node", &[])]);
+    // ONCE: the error is the only message.
+    let mut s = f
+        .gnmi
+        .subscribe_with(subscribe(list(
+            Mode::Once,
+            vec![sub(bad.clone(), pb::SubscriptionMode::Sample)],
+        )))
+        .await
+        .unwrap();
+    assert_eq!(s.next().await.unwrap().unwrap_err().code(), Code::NotFound);
+    // STREAM and POLL: the same, before any sync.
+    for mode in [Mode::Stream, Mode::Poll] {
+        let mut s = f
+            .gnmi
+            .subscribe_with(subscribe(list(
+                mode,
+                vec![sub(bad.clone(), pb::SubscriptionMode::Sample)],
+            )))
+            .await
+            .unwrap();
+        assert_eq!(
+            s.next().await.unwrap().unwrap_err().code(),
+            Code::NotFound,
+            "{mode:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_hangs_up_frees_its_stream_slot() {
+    use pb::subscription_list::Mode;
+    let f = fixture().await;
+    let sample = || {
+        vec![sub(
+            path(&[("interfaces", &[])]),
+            pb::SubscriptionMode::Sample,
+        )]
+    };
+    // 256 streams fit, the next is refused; dropping them frees the slots.
+    let mut open = Vec::new();
+    for _ in 0..256 {
+        open.push(
+            f.gnmi
+                .subscribe_with(subscribe(list(Mode::Stream, sample())))
+                .await
+                .unwrap(),
+        );
+    }
+    let full = f
+        .gnmi
+        .subscribe_with(subscribe(list(Mode::Stream, sample())))
+        .await;
+    assert_eq!(full.err().unwrap().code(), Code::ResourceExhausted);
+    drop(open);
+    let mut freed = false;
+    for _ in 0..100 {
+        if f.gnmi
+            .subscribe_with(subscribe(list(Mode::Stream, sample())))
+            .await
+            .is_ok()
+        {
+            freed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(freed, "the slots were not freed");
+}
+
+#[tokio::test]
+async fn a_set_with_scalar_values_and_a_missing_value() {
+    use pb::get_request::DataType as D;
+    let f = fixture().await;
+    let mut req = set_hostname(&json!("x"));
+    req.update[0].val = Some(pb::TypedValue {
+        value: Some(pb::typed_value::Value::StringVal("scalar-host".into())),
+    });
+    f.gnmi.set(as_user(ADMIN, req)).await.unwrap();
+    let host = get(&f, ADMIN, path(&[("hostname", &[])]), D::Config)
+        .await
+        .unwrap();
+    assert_eq!(host, json!("scalar-host"));
+    let mut req = set_hostname(&json!("x"));
+    req.update[0].val = None;
+    assert_eq!(
+        f.gnmi.set(as_user(ADMIN, req)).await.unwrap_err().code(),
+        Code::InvalidArgument
+    );
+}
+
+#[tokio::test]
+async fn a_daemon_that_is_not_running_is_unavailable_and_left_out_of_the_whole_state() {
+    use pb::get_request::DataType as D;
+    let f = fixture_without(&[ServiceRef::Vrrp]).await;
+    let e = get(&f, ADMIN, path(&[("vrrp", &[])]), D::State)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Code::Unavailable);
+    let mut all = path(&[]);
+    all.origin = "nos-state".into();
+    let whole = get(&f, ADMIN, all, D::State).await.unwrap();
+    let roots: Vec<_> = whole.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(roots, ["bgp", "interfaces", "macsec", "ospf", "qos"]);
 }

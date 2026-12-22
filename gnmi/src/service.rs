@@ -311,6 +311,33 @@ impl Gnmi {
     }
 }
 
+/// The listener of one routing table: serves the gNMI service on the address
+/// its `gnmi_api` pins, once it is bound in the table's VRF.
+pub fn listener(table: String, daemons: Daemons) -> nos_daemon::serve::Listener {
+    let want: nos_daemon::serve::Want = Box::new(|d, table| {
+        Box::pin(async move {
+            match d.gnmi_api(table).await {
+                Ok(api) => Some(api.map(|a| (a.address, a.port))),
+                Err(e) => {
+                    tracing::debug!(error = ?e, "could not read config; keeping current listener");
+                    None
+                }
+            }
+        })
+    });
+    nos_daemon::serve::Listener {
+        table,
+        router: tonic::service::Routes::new(pb::g_nmi_server::GNmiServer::new(Gnmi::new(
+            daemons.clone(),
+        )))
+        .into_axum_router(),
+        daemons,
+        noun: "gnmi api",
+        listening_evt: "gnmi-api-listening",
+        want,
+    }
+}
+
 /// One validated `Subscription`.
 struct Sub {
     path: pb::Path,
@@ -814,6 +841,7 @@ async fn edit(
 mod tests {
     use super::*;
     use serde_json::json;
+    use tonic::Code;
 
     #[test]
     fn update_merges_objects_and_replaces_scalars() {
@@ -894,8 +922,79 @@ mod tests {
     }
 
     #[test]
+    fn scalar_and_json_values_are_read_and_the_rest_is_refused() {
+        use pb::typed_value::Value as V;
+        let tv = |v: V| pb::TypedValue { value: Some(v) };
+        assert_eq!(json_of(&tv(V::StringVal("a".into()))).unwrap(), json!("a"));
+        assert_eq!(json_of(&tv(V::BoolVal(true))).unwrap(), json!(true));
+        assert_eq!(json_of(&tv(V::UintVal(7))).unwrap(), json!(7));
+        assert_eq!(json_of(&tv(V::IntVal(-7))).unwrap(), json!(-7));
+        assert_eq!(
+            json_of(&tv(V::JsonVal(b"{\"a\":1}".to_vec()))).unwrap(),
+            json!({"a": 1})
+        );
+        let bad = json_of(&tv(V::JsonIetfVal(b"{".to_vec()))).unwrap_err();
+        assert_eq!(bad.code(), Code::InvalidArgument);
+        let other = json_of(&tv(V::AsciiVal("x".into()))).unwrap_err();
+        assert_eq!(other.code(), Code::Unimplemented);
+        assert_eq!(
+            json_of(&pb::TypedValue::default()).unwrap_err().code(),
+            Code::Unimplemented
+        );
+    }
+
+    #[test]
+    fn a_bad_subscription_list_is_refused_with_its_reason() {
+        use pb::subscription_list::Mode;
+        let one = sub("/bgp", pb::SubscriptionMode::Sample);
+        let bad_mode = pb::SubscriptionList {
+            subscription: vec![one.clone()],
+            mode: 99,
+            ..Default::default()
+        };
+        assert_eq!(
+            Plan::new(&bad_mode).err().unwrap().code(),
+            Code::InvalidArgument
+        );
+        let mut odd = one.clone();
+        odd.mode = 99;
+        let bad_sub = pb::SubscriptionList {
+            subscription: vec![odd],
+            ..Default::default()
+        };
+        assert_eq!(
+            Plan::new(&bad_sub).err().unwrap().code(),
+            Code::InvalidArgument
+        );
+        let many = pb::SubscriptionList {
+            subscription: vec![one; MAX_SUBSCRIPTIONS + 1],
+            mode: Mode::Once as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            Plan::new(&many).err().unwrap().code(),
+            Code::ResourceExhausted
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_answers_wrongly_is_internal_and_a_read_failure_keeps_its_kind() {
+        assert_eq!(
+            call_status(CallError::BadGateway("x".into())).code(),
+            Code::Internal
+        );
+        assert_eq!(
+            read_status(ReadFail::Invalid("x".into())).code(),
+            Code::InvalidArgument
+        );
+        assert_eq!(
+            read_status(ReadFail::Call(CallError::Unavailable("x".into()))).code(),
+            Code::Unavailable
+        );
+    }
+
+    #[test]
     fn errors_map_to_grpc_codes() {
-        use tonic::Code;
         assert_eq!(
             call_status(CallError::Unavailable("x".into())).code(),
             Code::Unavailable

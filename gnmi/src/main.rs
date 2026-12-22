@@ -5,10 +5,7 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::Parser;
 use nos_daemon::pool::Daemons;
-use nos_daemon::serve::{Listener, Want};
 use nos_daemon::{bootstrap, watchdog};
-use nos_gnmi::pb::g_nmi_server::GNmiServer;
-use nos_gnmi::service::Gnmi;
 use nos_proto::{ServiceRef, DEFAULT_LOG_SOCKET, DEFAULT_WATCHDOG_SOCKET};
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -58,27 +55,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let daemons = Daemons::new(args.watchdog_socket, config_socket);
-    let want: Want = Box::new(|d, table| {
-        Box::pin(async move {
-            match d.gnmi_api(table).await {
-                Ok(api) => Some(api.map(|a| (a.address, a.port))),
-                Err(e) => {
-                    tracing::debug!(error = ?e, "could not read config; keeping current listener");
-                    None
-                }
-            }
-        })
-    });
-    let router =
-        tonic::service::Routes::new(GNmiServer::new(Gnmi::new(daemons.clone()))).into_axum_router();
-    let listener = Listener {
-        table: args.table,
-        daemons,
-        router,
-        noun: "gnmi api",
-        listening_evt: "gnmi-api-listening",
-        want,
-    };
+    let listener = nos_gnmi::service::listener(args.table, daemons);
     let task = tokio::spawn(listener.run(shutdown_rx.clone()));
 
     wait_for_shutdown_signal()

@@ -159,7 +159,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 make check   # build + fmt + clippy + test (matches CI's fast jobs)
 make fix     # auto-fix formatting and clippy-fixable lints
 make help    # list all available targets
-make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excluded: tools/e2e, the Linux drivers, raw-socket FFI (see below)
+make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excluded: tools/e2e, the Linux drivers, raw-socket FFI, generated gNMI protos (see below)
 ```
 
 - User-visible change: add one line to `CHANGELOG.md` (Unreleased); label a PR `no-changelog` to skip the CI warning.

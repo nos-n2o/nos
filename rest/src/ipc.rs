@@ -3,7 +3,7 @@
 //! HTTP statuses, plus the REST-only login gate.
 
 use std::ops::Deref;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use nos_daemon::pool::CallError;
@@ -58,21 +58,6 @@ impl Daemons {
     /// The login lockout gate, for `login::follow_policy`.
     pub fn login_gate(&self) -> Arc<crate::login::LoginGate> {
         self.login_gate.clone()
-    }
-
-    /// See `nos_daemon::pool::Daemons::call`.
-    pub async fn call<Req, Ev>(
-        &self,
-        socket: &Path,
-        role: impl AsRef<str>,
-        name: &str,
-        req: Req,
-    ) -> ApiResult<Ev>
-    where
-        Req: Serialize,
-        Ev: DeserializeOwned,
-    {
-        Ok(self.inner.call(socket, role, name, req).await?)
     }
 
     /// Resolves `service` through the watchdog broker, then `call`s it.
