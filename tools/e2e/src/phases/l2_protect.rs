@@ -504,7 +504,6 @@ async fn storm(w: &World) -> anyhow::Result<()> {
     a.established().await?;
 
     log("storm control action shutdown: the first excess err-disables the port");
-    let before_shutdown = a.events.cursor();
     configure(
         a,
         Protect {
@@ -513,16 +512,8 @@ async fn storm(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    a.wait_ms(
-        before_shutdown,
-        "storm-control-installed",
-        &[
-            ("interface".to_string(), "eth1".to_string()),
-            ("class".to_string(), "broadcast".to_string()),
-        ],
-        90,
-    )
-    .await?;
+    // Only the action changed: the filter stays, so no new install event; the
+    // err-disable below is the marker.
     let _ = send_and_count(w, "eth1", "eth2", 2000, 0, "0200000004", BCAST, true, 8).await;
     a.wait_state("/v1/interfaces/eth1", 30, |j| {
         j["err_disabled"] == true
