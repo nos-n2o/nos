@@ -590,6 +590,10 @@ mod tests {
             super::super::REST_API_LABEL
         );
         assert_eq!(
+            label(list_node("routing_tables"), "gnmi_api"),
+            super::super::GNMI_API_LABEL
+        );
+        assert_eq!(
             label(list_node("routing_tables"), "ssh_server"),
             super::super::SSH_SERVER_LABEL
         );

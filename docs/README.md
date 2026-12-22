@@ -51,6 +51,7 @@ Per-protocol guides:
 - [OSPF (OSPFv2)](protocols/ospf.md): instances, areas, profiles, point-to-point and LAN links, loopbacks, authentication, ASBR, ABR, loop-free alternates
 - [OSPFv3](protocols/ospfv3.md): the IPv6 differences, RFC 7166 authentication, extended LSAs, and what is not supported yet
 - [Routing tables, static routes and redistribution](protocols/routing-tables.md)
+- [gNMI](protocols/gnmi.md): Capabilities, Get, Set and Subscribe over mutual TLS
 - [Interfaces, subinterfaces and loopbacks](protocols/interfaces.md)
 - [L2 switching: broadcast domains, switching profiles and SVIs](protocols/l2-switching.md)
 - [Port aggregation and LACP](protocols/port-aggregation-lacp.md)

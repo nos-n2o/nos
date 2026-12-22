@@ -22,6 +22,17 @@ thiserror          = { workspace = true }
 anyhow             = { workspace = true }
 serde              = { workspace = true }
 
+bytes              = { workspace = true }
+socket2            = { workspace = true, optional = true }
+axum               = { workspace = true, optional = true }
+hyper              = { version = "1", features = ["server", "http1", "http2"], optional = true }
+hyper-util         = { version = "0.1", features = ["server-auto", "server-graceful", "tokio", "http1", "http2", "service"], optional = true }
+tower              = { version = "0.5", features = ["util"], optional = true }
+
+[features]
+# The VRF-bound mTLS HTTP listener `nos-restd` and `nos-gnmid` share (#1776).
+serve = ["dep:socket2", "dep:axum", "dep:hyper", "dep:hyper-util", "dep:tower"]
+
 [dev-dependencies]
 libc     = { workspace = true }
 nos-pki  = { workspace = true, features = ["testing"] }

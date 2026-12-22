@@ -10,6 +10,12 @@ workspace = true
 
 [dependencies]
 nos-proto     = { workspace = true }
+nos-gnmi      = { workspace = true }
+# The gNMI client (#1776): `transport` only for `Channel::connect_with_connector` over our own
+# rustls stream (PQ-only, the REST client certificate); this crate is a test harness.
+tonic         = { workspace = true, features = ["transport"] }
+tower         = { version = "0.5", features = ["util"] }
+hyper-util    = { version = "0.1", features = ["tokio"] }
 nos-provision = { path = "../nos-provision", version = "0.1.0" }
 tokio         = { workspace = true, features = ["signal", "process"] }
 futures       = { workspace = true }

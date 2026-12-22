@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-21 {
+  revision 2026-12-22 {
     description "Generated.";
   }
 
@@ -1107,6 +1107,17 @@ module nos-config {
           type inet:ip-address;
           description "Add a static End.X SID cross-connecting to a neighbour.";
         }
+      }
+    }
+    container gnmi_api {
+      description "Serve gNMI on an address inside this routing table.";
+      leaf address {
+        type inet:ip-address;
+        description "Serve gNMI on an address inside this routing table.";
+      }
+      leaf port {
+        type uint16;
+        description "Serve gNMI on an address inside this routing table.";
       }
     }
   }

@@ -938,6 +938,10 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Serve the REST API on an address inside this routing table.",
             "Makes nos-watchdogd run nos-restd for this routing table, listening on the given address (and port, default 8080) inside the table's VRF over mutual TLS. `delete` stops it.",
         ),
+        Topic::RoutingTableGnmiApi => (
+            "Serve gNMI on an address inside this routing table.",
+            "Makes nos-watchdogd run nos-gnmid for this routing table, listening on the given address (and port, default 9339) inside the table's VRF over mutual TLS (the same client certificates as the REST API). `delete` stops it.",
+        ),
         Topic::RoutingTableSshServer => (
             "Serve SSH on an address inside this routing table.",
             "Makes nos-watchdogd run nos-sshd for this routing table, listening on the given address (and port, default 22) inside the table's VRF. `delete` stops it.",

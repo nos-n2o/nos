@@ -126,6 +126,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Qosd
                     // A recreated macsec link kills the EAPOL socket (#1847).
                     | Role::Macsecd
+                    // gNMI ON_CHANGE of interface state (#1776).
+                    | Role::Restd
             )
         }
         InterfaceRequest::SetStpPortStates(_) | InterfaceRequest::FlushFdb { .. } => {
@@ -925,6 +927,7 @@ mod authz_tests {
                         | Role::Ribd
                         | Role::Bgpd
                         | Role::Vrrpd
+                        | Role::Restd
                 ),
                 "{role:?} subscribe"
             );

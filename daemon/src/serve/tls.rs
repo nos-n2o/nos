@@ -13,7 +13,7 @@ use nos_proto::{WatchdogEvent, WatchdogRequest};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
-use crate::ipc::Daemons;
+use crate::pool::Daemons;
 
 /// How soon to retry a failed renewal.
 const RETRY: Duration = Duration::from_secs(10);
@@ -69,7 +69,7 @@ pub async fn start(
             wait = match request(&daemons, address).await {
                 Ok(next) => match renewing.set_certificate(&next.cert, &next.key) {
                     Ok(()) => {
-                        info!(%address, "rest listener certificate renewed");
+                        info!(%address, "listener certificate renewed");
                         next.lifetime / 2
                     }
                     Err(e) => {

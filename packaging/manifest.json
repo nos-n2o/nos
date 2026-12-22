@@ -30,6 +30,7 @@
     "nos-bfdd": { "caps": ["net_raw", "net_bind_service"], "mode": "0750", "group": "nos" },
     "nos-fdbd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-restd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
+    "nos-gnmid": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-sshd": {},
     "nos": { "mode": "2755", "group": "nos" },
     "nos-nscd": { "libc": "musl" }

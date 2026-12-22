@@ -313,6 +313,14 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"address":"10.50.0.2","port":
 
 The port defaults to 8080; add `port <port>` to change it. Enabling it on a management routing table, logging in and certificates are covered in [The REST API](../api.md#enabling-the-api) and [System](system.md#the-rest-api).
 
+### Run gNMI in a routing table
+
+```
+lab-1(api)> set routing-table rt1 gnmi address 10.50.0.2
+```
+
+The port defaults to 9339. Same rules as the REST API: one address in the table's VRF, mutual TLS with the REST client certificate. See [gNMI](gnmi.md).
+
 ### Run SSH in a routing table
 
 SSH is enabled per routing table like the REST API, on one address of that table:
@@ -413,6 +421,7 @@ A routing table's fields. CLI forms are shown absolute; the relative form, valid
 | redistribute | `set routing-table <t> redistribute bgp\|ospf [policy <p>]` / `delete … redistribute` | `routing-table/{t}/redistribute`, `{"from":"Static","to":"Bgp","policy":null}` | one rule, unset | source and target instances set on the table; policy exists | Advertises the static routes into BGP, or as OSPF AS-external LSAs | `show route <t>` on the peer, `show ospf database` |
 | redistribute policy | `… redistribute <x> policy <p>` | `routing-table/{t}/redistribute/policy`, `"no-lab"` | name, unset (everything redistributed) | policy definition, `accept-all` or `deny-all` | Filters and rewrites what is redistributed | as above |
 | rest-api | `set routing-table <t> rest-api address <ip> [port <n>]` / `delete … rest-api` | `routing-table/{t}/rest-api`, `{"address":"10.50.0.2","port":8080}` | unset; port 8080 | unicast address; port 1-65535 | Runs the REST API on that address in this VRF | `show log nos-restd[<t>]` |
+| gnmi | `set routing-table <t> gnmi address <ip> [port <n>]` / `delete … gnmi` | `routing-table/{t}/gnmi_api`, `{"address":"10.50.0.2","port":9339}` | unset; port 9339 | unicast address; port 1-65535 | Runs `nos-gnmid` on that address in this VRF ([gNMI](gnmi.md)) | `show log nos-gnmid[<t>]` |
 | ssh-server | `set routing-table <t> ssh-server address <ip> [port <n>]` / `delete … ssh-server` | `routing-table/{t}/ssh-server`, `{"address":"10.50.0.2","port":22}` | unset; port 22 | unicast address; port 1-65535 | Will run `nos-sshd` on that address in this VRF; no effect until the daemon ships (#994, #995) | none yet |
 | import routing-table | `set routing-table <t> import routing-table <from> [policy <p>] [distance <n>] [tag <n>]` / `delete … import routing-table <from>` | `routing-table/{t}/import-route/{from}`, `{"from":"red","policy":null,"distance":null,"tag":null}` | list, empty; distance 200 | `<from>` exists, is not `<t>`, listed once; policy exists; distance and tag not 0 | Leaks `<from>`'s best routes into `<t>` (see [Leak routes](#leak-routes-between-routing-tables)) | `show route <t>` |
 | vpn rd | `set routing-table <t> vpn rd <rd>` / `delete … vpn rd` | `routing-table/{t}/vpn/rd`, `"65000:1"` | `asn:nn` or `a.b.c.d:nn`, unset | required once any `vpn` field is set; unique across tables' `vpn rd` and `evpn rd` | `nos-bgpd` of `vpn bgp-instance` imports into this table and exports its routes under this RD | `show config` |
