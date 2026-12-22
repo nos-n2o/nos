@@ -19,6 +19,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **OSPF flood counters**: `show ospf interface` and `show ospfv3 interface` (and `GET /v1/ospf/interfaces`, `/v1/ospfv3/interfaces`) list `lsu_floods` and `lsas_flooded`, monotonic counts of the LSU flood operations a link sent and the LSAs they carried (#2035).
 - **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035). Bursts of kernel route changes and per-item milestones are sent in batches (`RouteChangedBatch`, `evt_key`): a 75,000-route install is a few hundred events and none is shed.
 
+- **OSPFv3 SRv6 locators** (RFC 9513): `nos-ospfv3d` advertises the `srv6-locator` of the routing tables that name the instance (Locator LSA, SRv6 Capabilities TLV, a router prefix), installs the locator routes of its neighbours and re-originates them across an ABR. See [OSPFv3](docs/protocols/ospfv3.md#advertise-an-srv6-locator-rfc-9513).
+
 ### Fixed
 
 - A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).

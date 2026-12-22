@@ -164,6 +164,9 @@ pub const LSA_TYPE_NETWORK: u16 = SCOPE_AREA | 2;
 /// RFC 7770 §3 Router Information LSA — area-scoped, function code 12, U-bit
 /// set (the type is not one this crate decodes: the body stays `Opaque`, #1815).
 pub const LSA_TYPE_ROUTER_INFO: u16 = U_BIT | SCOPE_AREA | 0x0C;
+/// RFC 9513 `SRv6` Locator LSA — area-scoped, function code 42, U-bit set; the
+/// body stays `Opaque` (`crate::srv6`, #2029).
+pub const LSA_TYPE_SRV6_LOCATOR: u16 = U_BIT | SCOPE_AREA | 0x2A;
 /// RFC 5340 §A.4.5 Inter-Area-Prefix-LSA — area-scoped, function code 3.
 pub const LSA_TYPE_INTER_AREA_PREFIX: u16 = SCOPE_AREA | 3;
 /// RFC 5340 §A.4.6 Inter-Area-Router-LSA — area-scoped, function code 4.
@@ -1675,6 +1678,7 @@ mod tests {
     #[test]
     fn the_router_info_lsa_is_a_known_scope_and_opaque() {
         assert_eq!(LSA_TYPE_ROUTER_INFO, 0xA00C);
+        assert_eq!(LSA_TYPE_SRV6_LOCATOR, 0xA02A);
         assert!(!is_as_scope(LSA_TYPE_ROUTER_INFO));
         assert!(!is_link_local_scope(LSA_TYPE_ROUTER_INFO));
         assert!(in_area_scope(LSA_TYPE_ROUTER_INFO, true, false));

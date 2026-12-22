@@ -697,6 +697,13 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     } = wanted;
     links.set_bfd(bfd_wants);
     links.set_sr(sr_settings(&own.segment_routing, flex_attrs));
+    links.set_srv6(
+        cfg.routing_tables
+            .iter()
+            .filter(|t| t.ospfv3_instances.iter().any(|i| i == instance))
+            .flat_map(|t| t.srv6_locators.iter().cloned())
+            .collect(),
+    );
     links.set_ipv4_af(is_ipv4_af(&cfg, instance));
     links
         .set_virtual_links(virtual_links(&own.areas, &cfg, instance))

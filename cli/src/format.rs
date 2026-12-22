@@ -2705,6 +2705,7 @@ const OSPFV3_TYPES: &[(u16, &str)] = &[
     (0xa027, "e-nssa"),
     (0x8028, "e-link"),
     (0xa029, "e-intra-area-prefix"),
+    (0xa02a, "srv6-locator"),
 ];
 
 /// `OSPFv3` LS type name from its function code (RFC 5340 A.4.2.1, RFC 8362
@@ -4130,6 +4131,7 @@ mod tests {
     fn ospfv3_lsa_type_names_and_parse() {
         assert_eq!(ospfv3_lsa_type_name(0x2001), "router");
         assert_eq!(ospfv3_lsa_type_name(0xa029), "e-intra-area-prefix");
+        assert_eq!(ospfv3_lsa_type_name(0xa02a), "srv6-locator");
         assert_eq!(ospfv3_lsa_type_name(0x1234), "0x1234");
         assert_eq!(parse_ospfv3_lsa_type("LINK"), Ok(8));
         assert_eq!(parse_ospfv3_lsa_type("0x2001"), Ok(0x2001));
