@@ -723,20 +723,24 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 /// Polls router-a's `GET /v1/bgp/routes` until `GR_B_PREFIX` is (or is not)
 /// held from router-b.
 async fn gr_b_route(a: &Router, held: bool) -> anyhow::Result<()> {
-    for _ in 0..30 {
-        let routes = a.bgp_routes_walk("r1", None).await?;
-        let has = routes
-            .iter()
-            .any(|r| r["prefix"] == GR_B_PREFIX && r["peer"] == IP_B.s());
-        if has == held {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "router-a: {GR_B_PREFIX} from router-b never {}",
-        if held { "held" } else { "gone" }
+    crate::poll::until(
+        30,
+        &format!(
+            "router-a: {GR_B_PREFIX} from router-b never {}",
+            if held { "held" } else { "gone" }
+        ),
+        || async {
+            let routes = a.bgp_routes_walk("r1", None).await?;
+            let has = routes
+                .iter()
+                .any(|r| r["prefix"] == GR_B_PREFIX && r["peer"] == IP_B.s());
+            if has == held {
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
     )
+    .await
 }
 
 /// RFC 9494 long-lived graceful restart between the two nos routers (#1786):
@@ -10166,14 +10170,18 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     // `nos-fdbd` deletes the device on SIGINT, after its own log forwarding has
     // already shut down — so, like the `rest` phase's teardown checks, read the
     // container's stdout (which carries ANSI colour, hence two separate checks).
-    for _ in 0..30 {
-        let logs = w.dock.logs("router-a").await?;
-        if logs.contains("deleted vxlan device") && logs.contains(&vxlan) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("nos-fdbd never logged deleting {vxlan}")
+    crate::poll::until(
+        30,
+        &format!("nos-fdbd never logged deleting {vxlan}"),
+        || async {
+            let logs = w.dock.logs("router-a").await?;
+            if logs.contains("deleted vxlan device") && logs.contains(&vxlan) {
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
+    )
+    .await
 }
 
 /// `evpn-fdb`, MAC mobility across a withdraw (#1785, #1784): the scripted
@@ -10263,13 +10271,13 @@ const GOBGP_DF_ELECTION_REJECT: &str = "unknown evpn subtype: 6";
 /// Waits for GoBGP to log rejecting one more of router-a's Type-4 routes than
 /// `base` (see `GOBGP_DF_ELECTION_REJECT`): the evidence a Type-4 was sent.
 async fn wait_gobgp_type4(w: &World, base: usize) -> anyhow::Result<()> {
-    for _ in 0..30 {
+    crate::poll::until(30, "GoBGP never logged receiving (and rejecting) router-a's Type-4 with its DF Election community", || async {
         if gobgp_type4_count(w).await? > base {
-            return Ok(());
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("GoBGP never logged receiving (and rejecting) router-a's Type-4 with its DF Election community")
+        Ok(None::<()>)
+    })
+    .await
 }
 
 async fn gobgp_type4_count(w: &World) -> anyhow::Result<usize> {

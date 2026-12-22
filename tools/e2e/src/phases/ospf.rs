@@ -819,14 +819,18 @@ async fn wait_pref(
     source: &str,
     want: u8,
 ) -> anyhow::Result<()> {
-    for _ in 0..30 {
-        let shown = r.routes_walk("rt1", None).await?;
-        if pref(&shown, source) == Some(want.into()) {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("router-b: show route {ASBR_PREFIX} never showed {source} at {want}")
+    crate::poll::until(
+        30,
+        &format!("router-b: show route {ASBR_PREFIX} never showed {source} at {want}"),
+        || async {
+            let shown = r.routes_walk("rt1", None).await?;
+            if pref(&shown, source) == Some(want.into()) {
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
+    )
+    .await
 }
 
 /// #1517, RFC 2328 §13.3/§13.6: a new LSA is flooded the moment it is
@@ -2731,12 +2735,13 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
         None,
     )
     .await?;
-    for _ in 0..60 {
+    crate::poll::until(60, "the awaited state", || async {
         if b.rt1_has(OSPF_GR_LOOPBACK_ADDRESS, "Ospf").await? {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
 
     let signal = pat(
         "ospf-lls-restart-signal",
@@ -4877,12 +4882,13 @@ pub async fn ospfv3_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&with_base(A, a_flags)).await?;
     // #1751: with hello 1 router-b's adjacency would start its exchange before
     // router-a holds every AS-external LSA, and a short summary fits one chunk.
-    for _ in 0..60 {
+    crate::poll::until(60, "the awaited state", || async {
         if a.count(originated) >= originated0 + OSPFV3_SPLIT_ROUTES {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
     b.provision_flags(&with_base(
         B,
         mtu(ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)),
@@ -8236,12 +8242,13 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_n_pat(crate::events::Cursor::START, &full_on_a, (again_a0) + 1, 60)
         .await?;
-    for _ in 0..60 {
+    crate::poll::until(60, "the awaited state", || async {
         if b.rt1_has(OSPFV3_LOOPBACK_ADDRESS, "Ospf").await? {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
 
     // Scoped to the restarter on the p2p link (#886).
     let torn = format!(
@@ -8426,12 +8433,13 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         OSPFV3_PROFILE,
     ]))
     .await?;
-    for _ in 0..60 {
+    crate::poll::until(60, "the awaited state", || async {
         if a.rt1_has(OSPFV3_LFA_LOOPBACK_ADDRESS, "Ospf").await? {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
     let (in_p, out_p) = (
         "ospfv3 restart mode: entered neighbors=[0-9]* remaining_secs=[0-9]* unplanned=true",
         "ospfv3 restart mode: exited reason=complete",
@@ -9758,12 +9766,13 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
 
     // §12.4.1.4: router-b's Router-LSA carries a /32 stub for its own bridge
     // address (the subnet stub is gone), which router-a's SPF turns into a route.
-    for _ in 0..60 {
+    crate::poll::until(60, "the awaited state", || async {
         if a.rt1_has(&stub, "Ospf").await? {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
     if !a.rt1_has(&stub, "Ospf").await? {
         bail!("router-a never learned router-b's {stub} stub over point-to-multipoint");
     }

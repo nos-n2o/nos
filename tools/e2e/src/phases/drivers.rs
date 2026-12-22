@@ -3548,21 +3548,25 @@ async fn radv_heard_by_b(
     r: &Router,
     ok: impl Fn(u16, nos_proto::schema::RaPreference) -> bool,
 ) -> anyhow::Result<()> {
-    for _ in 0..30 {
-        let heard = radv_eth1(r).await?.and_then(|l| {
-            l.foreign_routers
-                .first()
-                .map(|f| (f.router_lifetime, f.preference))
-        });
-        if heard.is_some_and(|(l, p)| ok(l, p)) {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: the peer's RA never showed the expected lifetime/preference",
-        r.name()
+    crate::poll::until(
+        30,
+        &format!(
+            "{}: the peer's RA never showed the expected lifetime/preference",
+            r.name()
+        ),
+        || async {
+            let heard = radv_eth1(r).await?.and_then(|l| {
+                l.foreign_routers
+                    .first()
+                    .map(|f| (f.router_lifetime, f.preference))
+            });
+            if heard.is_some_and(|(l, p)| ok(l, p)) {
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
     )
+    .await
 }
 
 /// `eth1`'s entry of `GET /v1/ipv6/router-advertisements`, if it advertises.
@@ -5906,14 +5910,18 @@ async fn wait_docker_log(
     needle: &str,
     secs: u64,
 ) -> anyhow::Result<()> {
-    for _ in 0..secs {
-        if w.dock.logs(container).await?.contains(needle) {
-            log(format!("{container}: saw '{needle}'"));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{container}: no '{needle}' in its logs within {secs}s")
+    crate::poll::until(
+        secs,
+        &format!("{container}: no '{needle}' in its logs within {secs}s"),
+        || async {
+            if w.dock.logs(container).await?.contains(needle) {
+                log(format!("{container}: saw '{needle}'"));
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
+    )
+    .await
 }
 
 pub async fn rest(w: &mut World) -> anyhow::Result<()> {
@@ -7403,19 +7411,23 @@ pub(super) async fn wait_router_a_log(
     pattern: &str,
     before: usize,
 ) -> anyhow::Result<()> {
-    for _ in 0..60 {
-        if plain_docker_logs(w, "router-a")
-            .await?
-            .matches(pattern)
-            .count()
-            > before
-        {
-            log(format!("router-a: saw '{pattern}'"));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("nos-logd never logged '{pattern}'")
+    crate::poll::until(
+        60,
+        &format!("nos-logd never logged '{pattern}'"),
+        || async {
+            if plain_docker_logs(w, "router-a")
+                .await?
+                .matches(pattern)
+                .count()
+                > before
+            {
+                log(format!("router-a: saw '{pattern}'"));
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
+    )
+    .await
 }
 
 pub(super) async fn router_a_log_count(w: &World, pattern: &str) -> anyhow::Result<usize> {
@@ -7452,15 +7464,19 @@ async fn tls_server(w: &World, name: &str, port: u16, extra: &[&str]) -> anyhow:
 /// producing `nos-configd` info lines until a connected sink forwards one.
 async fn expect_tls_delivery(w: &World, file: &str) -> anyhow::Result<()> {
     let before = collected(w, file).await?.len();
-    for _ in 0..30 {
-        w.a()?.provision(&["--hostname", SYSLOG_HOSTNAME]).await?;
-        if collected(w, file).await?.len() > before {
-            log(format!("collector {file}: a line arrived over tls"));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("collector {file}: no line arrived over tls")
+    crate::poll::until(
+        30,
+        &format!("collector {file}: no line arrived over tls"),
+        || async {
+            w.a()?.provision(&["--hostname", SYSLOG_HOSTNAME]).await?;
+            if collected(w, file).await?.len() > before {
+                log(format!("collector {file}: a line arrived over tls"));
+                return Ok(Some(()));
+            }
+            Ok(None::<()>)
+        },
+    )
+    .await
 }
 
 /// The handshake was refused: `nos-logd` logs it and no collector file grows.

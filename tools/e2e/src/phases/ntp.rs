@@ -231,12 +231,13 @@ pub async fn ntp(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     ctl(w, 123, "badauth", "off").await?;
-    for _ in 0..120 {
+    crate::poll::until(120, "the awaited state", || async {
         if w.dock.logs(NTP_STUB).await?.matches("nts-ke ok").count() > kes {
-            break;
+            return Ok(Some(()));
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+        Ok(None::<()>)
+    })
+    .await?;
     if w.dock.logs(NTP_STUB).await?.matches("nts-ke ok").count() <= kes {
         bail!("no new NTS-KE after the bad authenticator");
     }
