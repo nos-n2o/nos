@@ -5,7 +5,6 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - `0.1.0` is the first release.
 - Add one line for each user-visible PR, at the end of its category. Do not list internal refactors.
 - When a release is cut, rename `Unreleased` to the version and date, and start a new empty `Unreleased` above it.
-- LACP: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it (no detection-time expiry on the peer).
 - Upgrade procedure and compatibility: [`docs/upgrade.md`](docs/upgrade.md).
 
 ## Unreleased
@@ -23,6 +22,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
+- **e2e ratchet** (#2035): most `nos-e2e` log-regex checks and sleeps are now typed `/v1/events` waits or REST state; 1,503 log calls and 263 sleeps remain, each file with its reason in `tools/e2e/log-allow.txt`; the rest is #2051.
+- **LACP micro-BFD**: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it, so the peer sees no detection-time expiry (#2035).
 - A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
 
