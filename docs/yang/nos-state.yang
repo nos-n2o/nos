@@ -1,0 +1,71 @@
+module nos-state {
+  yang-version 1.1;
+  namespace "urn:nos:params:xml:ns:yang:nos-state";
+  prefix nss;
+
+  description
+    "NOS operational state as nos-gnmid serves it (origin nos-state, #1776).
+     Each top-level container is one root of gnmi/src/model.rs (Root) and
+     is the JSON of one daemon reply type, the same JSON the matching
+     /v1 show route returns (docs/openapi.json). Only the list keys are
+     modelled here: the other leaves are the reply type's fields.";
+
+  revision 2026-12-22 {
+    description "First version.";
+  }
+
+  container interfaces {
+    config false;
+    description "GET /v1/interfaces (nos-interfaced). ON_CHANGE: link changes.";
+    list interface {
+      key "name";
+      leaf name { type string; }
+    }
+  }
+
+  container bgp {
+    config false;
+    description "GET /v1/bgp/summary, per instance (nos-bgpd). ON_CHANGE: peer state changes.";
+    list instance {
+      key "name";
+      leaf name { type string; }
+      list neighbor {
+        key "remote_address";
+        leaf remote_address { type string; }
+        leaf state { type string; description "Idle, OpenSent, OpenConfirm, Established."; }
+      }
+    }
+  }
+
+  container ospf {
+    config false;
+    description "GET /v1/ospf/neighbors, per instance (nos-ospfd).";
+    list instance {
+      key "name";
+      leaf name { type string; }
+      list neighbor {
+        key "router_id";
+        leaf router_id { type string; }
+      }
+    }
+  }
+
+  container qos {
+    config false;
+    description "GET /v1/qos (nos-qosd).";
+  }
+
+  container macsec {
+    config false;
+    description "GET /v1/macsec (nos-macsecd). Never a key.";
+  }
+
+  container vrrp {
+    config false;
+    description "GET /v1/vrrp (nos-vrrpd).";
+    list router {
+      key "name";
+      leaf name { type string; }
+    }
+  }
+}

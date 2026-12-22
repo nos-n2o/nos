@@ -538,3 +538,25 @@ async fn show_bmp_for_another_instance_is_an_error() {
     .unwrap();
     assert!(matches!(next_event(&mut r).await, Some(BgpEvent::Error(_))));
 }
+
+/// `SubscribePeers` (#1776): a person gets a snapshot at once and then silence
+/// until something changes; closing the connection ends the stream; any other
+/// role is refused with no reply.
+#[tokio::test]
+async fn subscribe_peers_sends_a_snapshot_and_follows_the_client() {
+    let (_tmp, path, _server) = start();
+    for role in Role::ALL {
+        let (mut r, mut w) = connect_as(&path, role).await;
+        w.send(BgpRequest::SubscribePeers).await.unwrap();
+        if is_person(role) {
+            assert!(
+                matches!(next_event(&mut r).await, Some(BgpEvent::PeerSnapshot(p)) if p.is_empty()),
+                "{role:?}"
+            );
+            // No peer changed: nothing more is sent.
+            assert!(stays_open(&mut r).await, "{role:?}");
+        } else {
+            assert!(next_event(&mut r).await.is_none(), "{role:?} was answered");
+        }
+    }
+}

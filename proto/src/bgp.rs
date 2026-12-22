@@ -1049,6 +1049,11 @@ pub enum BgpRequest {
     /// from. `nos-bgpd` holds those updates until it has reconciled that
     /// version, so a route never meets the previous policy. Appended last.
     RedistributeVersion(u64),
+    /// Streaming (#1776, `nos-gnmid`): replies `BgpEvent::PeerSnapshot` at
+    /// once and again whenever a peer's state, or the peer set, changes, until
+    /// the client closes the connection. The client never writes again.
+    /// Appended last.
+    SubscribePeers,
 }
 
 /// Position in `show bgp ipv4|ipv6 labeled-unicast`: peer, prefix.
@@ -1245,6 +1250,8 @@ pub enum BgpEvent {
         /// Pass back as `after`; `None` when this was the last page.
         next: Option<LabeledRouteCursor>,
     },
+    /// Reply to `SubscribePeers` (#1776): every peer's current summary.
+    PeerSnapshot(Vec<PeerSummary>),
 }
 
 /// Connection state of one `bmp-station`.

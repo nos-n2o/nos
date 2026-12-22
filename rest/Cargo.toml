@@ -16,7 +16,7 @@ tracing            = { workspace = true }
 clap               = { workspace = true }
 anyhow             = { workspace = true }
 nos-proto          = { workspace = true, features = ["openapi"] }
-nos-daemon         = { workspace = true }
+nos-daemon         = { workspace = true, features = ["serve"] }
 tokio-util         = { workspace = true }
 futures            = { workspace = true }
 serde              = { workspace = true }

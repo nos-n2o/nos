@@ -19,7 +19,7 @@ use axum::extract::{Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use nos_proto::{Actor, UserRole, WatchdogEvent, WatchdogRequest};
+use nos_proto::Actor;
 use utoipa::openapi::security::SecurityScheme;
 
 use crate::error::ApiError;
@@ -27,15 +27,7 @@ use crate::ipc::Daemons;
 
 pub const LOGIN_PATH: &str = "/v1/login";
 
-/// The user named by the client certificate this request's connection
-/// presented, and that certificate's hex serial; `None`s if it presented none.
-/// Set per connection by the listener.
-/// The third field is the role claim (#1360): what the certificate's SAN
-/// carries when the listener builds it; `client_auth` replaces it with the
-/// watchdog's server-side one (and refuses a mismatch), so a handler only
-/// ever sees a verified claim.
-#[derive(Clone, Debug)]
-pub struct PeerUser(pub Option<String>, pub Option<String>, pub Option<UserRole>);
+pub use nos_daemon::serve::PeerUser;
 
 /// The `nos_proto::Actor` `nos-configd` is told about: the user, plus the
 /// verified RADIUS role claim.
@@ -83,48 +75,15 @@ pub async fn client_auth(State(daemons): State<Daemons>, req: Request, next: Nex
     if req.method() == Method::POST && req.uri().path() == LOGIN_PATH {
         return next.run(req).await;
     }
-    let Some(PeerUser(Some(user), Some(serial), cert_claim)) =
-        req.extensions().get::<PeerUser>().cloned()
-    else {
-        return unauthorized();
+    let peer = req.extensions().get::<PeerUser>().cloned();
+    let verified = match nos_daemon::serve::verify(&daemons.pool(), peer).await {
+        Ok(p) => p,
+        Err(nos_daemon::serve::AuthFail::Unauthorized) => return unauthorized(),
+        Err(nos_daemon::serve::AuthFail::Call(e)) => return ApiError::from(e).into_response(),
     };
-    // The REST CA has no CRL: the watchdog knows which certificates are live
-    // (a password change or user removal drops them) and the role RADIUS
-    // granted that login (#1360).
-    let claim = match daemons
-        .broker(WatchdogRequest::RestCertCheck {
-            user: user.clone(),
-            serial: serial.clone(),
-        })
-        .await
-    {
-        Ok(WatchdogEvent::RestSessionLive { claim }) => claim,
-        Ok(WatchdogEvent::Denied(_)) => return unauthorized(),
-        Ok(other) => return crate::ipc::unexpected("nos-watchdogd", &other).into_response(),
-        Err(e) => return e.into_response(),
-    };
-    // Both copies must agree (the certificate's SAN and the watchdog's
-    // session): restd never asserts a role the certificate does not hold.
-    if cert_claim != claim {
-        tracing::warn!(user = ?user, "rest certificate role claim differs from the session's, refused");
-        return unauthorized();
-    }
     let mut req = req;
-    match daemons.user_exists(&user).await {
-        // A local user is decided locally: the claim is dropped.
-        Ok(true) => {
-            req.extensions_mut()
-                .insert(PeerUser(Some(user.clone()), Some(serial), None));
-        }
-        // No local entry: only a claimed (RADIUS) session gets in.
-        Ok(false) if claim.is_some() => {
-            req.extensions_mut()
-                .insert(PeerUser(Some(user.clone()), Some(serial), claim));
-        }
-        Ok(false) => return unauthorized(),
-        Err(e) => return e.into_response(),
-    }
-    tracing::info!(user = ?user, method = %req.method(), path = %req.uri().path(), evt = "rest-request", "rest request");
+    tracing::info!(user = ?verified.0.as_deref().unwrap_or_default(), method = %req.method(), path = %req.uri().path(), evt = "rest-request", "rest request");
+    req.extensions_mut().insert(verified);
     next.run(req).await
 }
 

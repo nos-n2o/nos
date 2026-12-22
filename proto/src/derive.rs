@@ -165,6 +165,7 @@ mod tests {
             description: None,
             rest_api: None,
             ssh_server: None,
+            gnmi_api: None,
             evpn: crate::schema::RoutingTableEvpn::default(),
             vpn: crate::schema::RoutingTableVpn::default(),
             distance: crate::schema::RoutingTableDistance::default(),

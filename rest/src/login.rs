@@ -49,9 +49,7 @@ const MAX_FAILED_LOGINS_PER_IP: u32 = 20;
 /// window).
 const MAX_TRACKED_IPS: usize = 4096;
 
-/// The peer address of the connection a request arrived on.
-#[derive(Clone, Copy)]
-pub struct ClientIp(pub IpAddr);
+pub use nos_daemon::serve::ClientIp;
 
 /// Logins in flight to the watchdog at once, across all usernames. Above its
 /// own limit so the watchdog stays the real bound; this only stops `nos-restd`

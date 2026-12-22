@@ -439,6 +439,15 @@ impl ConfigStore {
             .and_then(|t| t.rest_api.clone())
     }
 
+    /// `gnmi_api` pinned to routing table `table` in the running config (#1776).
+    pub async fn gnmi_api(&self, table: &str) -> Option<nos_proto::GnmiApi> {
+        let r = self.0.running.read().await;
+        r.routing_tables
+            .iter()
+            .find(|t| t.name == table)
+            .and_then(|t| t.gnmi_api.clone())
+    }
+
     fn diff_subscribers(&self) -> std::sync::MutexGuard<'_, HashMap<ViewClass, usize>> {
         self.0
             .diff_subscribers
@@ -2004,6 +2013,7 @@ mod tests {
                     description: None,
                     rest_api: None,
                     ssh_server: None,
+                    gnmi_api: None,
                     evpn: nos_proto::RoutingTableEvpn::default(),
                     vpn: nos_proto::RoutingTableVpn::default(),
                     distance: nos_proto::RoutingTableDistance::default(),

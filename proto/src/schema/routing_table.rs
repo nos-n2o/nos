@@ -213,6 +213,49 @@ fn rest_api_valid(rest_api: Option<&RestApi>) -> garde::Result {
     Ok(())
 }
 
+/// Where `nos-gnmid` listens for a routing table (#1776): one specific
+/// address inside the table's VRF, no wildcard, like `RestApi`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct GnmiApi {
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cli(topic = RoutingTableGnmiApi)]
+    /// Address the gNMI listener binds inside the VRF; no wildcard.
+    pub address: IpAddr,
+    #[cli(topic = RoutingTableGnmiApi)]
+    /// TCP port of the gNMI listener.
+    pub port: u16,
+}
+
+/// The placeholder a new `GnmiApi` starts from (`edit` on a missing one).
+impl Default for GnmiApi {
+    fn default() -> Self {
+        GnmiApi {
+            address: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            port: GNMI_API_PORT_DEFAULT,
+        }
+    }
+}
+
+/// Default `GnmiApi.port`: the IANA-registered gNMI port.
+pub const GNMI_API_PORT_DEFAULT: u16 = 9339;
+
+fn gnmi_api_valid(gnmi_api: Option<&GnmiApi>) -> garde::Result {
+    let Some(g) = gnmi_api else {
+        return Ok(());
+    };
+    if g.address.is_unspecified() || g.address.is_multicast() {
+        return Err(garde::Error::new(
+            "gnmi address must be a specific unicast address",
+        ));
+    }
+    if g.port == 0 {
+        return Err(garde::Error::new("gnmi port must be 1-65535"));
+    }
+    Ok(())
+}
+
 /// Where `nos-sshd` listens for a routing table: one specific address inside
 /// the table's VRF. Same stance as `RestApi`: no wildcard, whether the address
 /// exists is operational state, not validated at commit.
@@ -620,6 +663,12 @@ pub struct RoutingTable {
     #[garde(skip)]
     #[cli(topic = RoutingTableSrv6Locator, words = "srv6-locator")]
     pub srv6_locators: Vec<Srv6Locator>,
+    /// Pins a `nos-gnmid` to this table (#1776), listening on `gnmi_api.address`
+    /// inside its VRF. Appended: `serde(default)` keeps older config loading.
+    #[serde(default)]
+    #[garde(custom(|r: &Option<GnmiApi>, _ctx: &Config| gnmi_api_valid(r.as_ref())))]
+    #[cli(topic = RoutingTableGnmiApi, words = "gnmi")]
+    pub gnmi_api: Option<GnmiApi>,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -1170,6 +1219,7 @@ mod tests {
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
+            gnmi_api: None,
             evpn: crate::schema::RoutingTableEvpn::default(),
             vpn: RoutingTableVpn::default(),
             ospfv3_instances: Vec::new(),
@@ -2114,5 +2164,25 @@ mod ssh_server_tests {
     fn ssh_server_defaults_to_none_when_absent() {
         let t: RoutingTable = serde_json::from_str(r#"{"name":"rt1"}"#).unwrap();
         assert_eq!(t.ssh_server, None);
+    }
+}
+
+#[cfg(test)]
+mod gnmi_api_tests {
+    use super::*;
+
+    #[test]
+    fn gnmi_api_validator() {
+        let g = |a: &str, port| GnmiApi {
+            address: a.parse().unwrap(),
+            port,
+        };
+        assert!(gnmi_api_valid(None).is_ok());
+        assert!(gnmi_api_valid(Some(&g("10.0.0.1", 9339))).is_ok());
+        for bad in ["0.0.0.0", "::", "224.0.0.1"] {
+            assert!(gnmi_api_valid(Some(&g(bad, 9339))).is_err(), "{bad}");
+        }
+        assert!(gnmi_api_valid(Some(&g("10.0.0.1", 0))).is_err());
+        assert_eq!(GnmiApi::default().port, GNMI_API_PORT_DEFAULT);
     }
 }

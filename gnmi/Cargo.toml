@@ -1,0 +1,47 @@
+[package]
+name    = "nos-gnmi"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-dylib = { workspace = true, optional = true }
+nos-pki            = { workspace = true }
+nos-proto          = { workspace = true }
+nos-daemon         = { workspace = true, features = ["serve"] }
+tokio              = { workspace = true, features = ["signal"] }
+tokio-util         = { workspace = true }
+tracing            = { workspace = true }
+clap               = { workspace = true }
+anyhow             = { workspace = true }
+futures            = { workspace = true }
+serde              = { workspace = true }
+serde_json         = { workspace = true }
+axum               = { workspace = true }
+tonic              = { workspace = true }
+tonic-prost        = { workspace = true }
+prost              = { workspace = true }
+prost-types        = { workspace = true }
+
+[build-dependencies]
+protox             = "0.10"
+tonic-prost-build  = { version = "0.14", default-features = false }
+
+[features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
+
+[[bin]]
+name = "nos-gnmid"
+path = "src/main.rs"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+nos-pki    = { workspace = true, features = ["testing"] }
+nos-config = { path = "../config", version = "0.1.0" }
+tempfile   = { workspace = true }

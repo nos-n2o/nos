@@ -10,6 +10,9 @@ pub mod config;
 pub mod dns;
 pub mod ipc;
 pub mod liveness;
+pub mod pool;
+#[cfg(feature = "serve")]
+pub mod serve;
 pub mod vrf;
 pub mod watchdog;
 
