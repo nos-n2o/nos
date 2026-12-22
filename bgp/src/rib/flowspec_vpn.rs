@@ -136,9 +136,9 @@ impl BgpRib {
                         h.vpn_flow_post(from, &c, Some(&route));
                     }
                     if id == 0 {
-                        info!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, "flowspec route learned");
+                        info!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, evt_key = "*", evt = "flowspec-route-learned", "flowspec route learned");
                     } else {
-                        info!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, path_id = id, "flowspec route learned");
+                        info!(peer = %from, family = %family, rd = %format_rd(&n.rd), route = %n.flow, path_id = id, evt_key = "*", evt = "flowspec-route-learned", "flowspec route learned");
                     }
                 }
             }
@@ -160,9 +160,9 @@ impl BgpRib {
             .is_some();
         if removed {
             if c.1 == 0 {
-                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), route = %(k.1).1, "flowspec route withdrawn");
+                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), route = %(k.1).1, evt_key = "*", evt = "flowspec-route-withdrawn", "flowspec route withdrawn");
             } else {
-                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), route = %(k.1).1, path_id = c.1, "flowspec route withdrawn");
+                info!(peer = %peer, family = %k.0, rd = %format_rd(&(k.1).0), route = %(k.1).1, path_id = c.1, evt_key = "*", evt = "flowspec-route-withdrawn", "flowspec route withdrawn");
             }
             if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                 h.vpn_flow_post(peer, c, None);
@@ -476,10 +476,10 @@ impl BgpRib {
             }
             match id {
                 Some(id) => {
-                    info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, path_id = id, "flowspec route advertised");
+                    info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, path_id = id, evt_key = "*", evt = "flowspec-route-advertised", "flowspec route advertised");
                 }
                 None => {
-                    info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, "flowspec route advertised");
+                    info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, evt_key = "*", evt = "flowspec-route-advertised", "flowspec route advertised");
                 }
             }
             sent.insert(ck, adv.clone());
@@ -487,11 +487,11 @@ impl BgpRib {
         }
         if add_path {
             for id in freed.into_iter().rev() {
-                info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, path_id = id, "flowspec route advertisement withdrawn");
+                info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, path_id = id, evt_key = "*", evt = "flowspec-route-advertisement-withdrawn", "flowspec route advertisement withdrawn");
                 tx.send(OutboundUpdate::WithdrawVpnFlowspec(k.clone(), Some(id)));
             }
         } else if !announced && (had_sent || (force && negotiated)) {
-            info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, "flowspec route advertisement withdrawn");
+            info!(peer = %peer, family = %k.0, rd = %fmt_rd, route = %(k.1).1, evt_key = "*", evt = "flowspec-route-advertisement-withdrawn", "flowspec route advertisement withdrawn");
             tx.send(OutboundUpdate::WithdrawVpnFlowspec(k.clone(), None));
         }
         if !sent.is_empty() {

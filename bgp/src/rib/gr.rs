@@ -528,7 +528,7 @@ impl BgpRib {
         for key in set {
             if let Some(EvpnRoute { nlri, .. }) = self.evpn_adj_rib_in.remove(peer, &key) {
                 count += 1;
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                     h.evpn_post(peer, &nlri, None);
                 }
@@ -726,7 +726,7 @@ impl BgpRib {
         info!(peer = %peer, family = %family, evt = "received-end-of-rib", "received end-of-rib");
         if self.gr_deadline.contains_key(&peer) {
             let count = self.purge_stale(peer, family);
-            info!(peer = %peer, family = %family, count, "bgp: purged stale routes after end-of-rib");
+            info!(peer = %peer, family = %family, count, evt_key = "*", evt = "purged-stale-routes-after-end-of-rib", "bgp: purged stale routes after end-of-rib");
             self.gr_timer_done(peer, family);
         }
         // After the purge, so the deferral's initial updates don't carry
@@ -974,7 +974,7 @@ impl BgpRib {
             }
         } else if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             for EvpnRoute { nlri, .. } in routes.values() {
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
             self.settle_mobility();
         }

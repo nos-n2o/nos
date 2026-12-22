@@ -305,7 +305,7 @@ fn log_change(table: &str, prefix: IpNet, old: Option<&VpnRoute>, new: Option<&V
         (None, Some(r)) => {
             // One line per next hop, the single-path format unchanged.
             for p in &r.paths {
-                info!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route imported");
+                info!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, evt_key = "*", evt = "vpn-route-imported", "vpn route imported");
             }
         }
         (Some(b), Some(r)) if b != r => {
@@ -313,7 +313,9 @@ fn log_change(table: &str, prefix: IpNet, old: Option<&VpnRoute>, new: Option<&V
                 debug!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route import changed");
             }
         }
-        (Some(_), None) => info!(table = %table, prefix = %prefix, "vpn route unimported"),
+        (Some(_), None) => {
+            info!(table = %table, prefix = %prefix, evt_key = "*", evt = "vpn-route-unimported", "vpn route unimported");
+        }
         _ => {}
     }
 }

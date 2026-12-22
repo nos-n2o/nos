@@ -856,7 +856,7 @@ async fn run_station(hub: Arc<Hub>, cfg: StationCfg, shared: Arc<Shared>) {
             }
         };
         backoff = BACKOFF_INITIAL;
-        info!(station = %cfg.name, address = %cfg.addr, "bmp station connected");
+        info!(station = %cfg.name, address = %cfg.addr, evt = "bmp-station-connected", "bmp station connected");
         shared.set_state(BmpStationState::Connected, None);
         let ended = session(&hub, &cfg, &shared, stream).await;
         lock(&shared.q).connected = false;

@@ -354,6 +354,18 @@ impl<S: tracing::Subscriber> Layer<S> for ForwardingLayer {
         // `evt_key` it is a per-item milestone, batched and never shed.
         if let (Some(name), Some(q)) = (visitor_evt, EVENTS.get()) {
             match visitor_key {
+                // `evt_key = "*"`: the key is the whole log line (message, then `k=v` fields),
+                // so a phase matches the same tokens the plain stdout shows (#2035).
+                Some(key) if key == "*" => {
+                    let mut line = entry.message.clone();
+                    for (k, v) in &entry.fields {
+                        line.push(' ');
+                        line.push_str(k);
+                        line.push('=');
+                        line.push_str(v);
+                    }
+                    q.batch(&name, line);
+                }
                 Some(key) => q.batch(&name, key),
                 None => q.push(
                     EventKind::Milestone {

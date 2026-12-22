@@ -2106,13 +2106,17 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
     .await?;
 
     log("router-b stays on version 1: router-a downgrades to v1 and the ports still bundle");
-    let down = "lacp sent version changed interface=eth1 version=1";
-    let down_base = a.count(down);
+    let down = pat(
+        "lacp-sent-version-changed",
+        &[kv("interface", "eth1"), kv("version", "1")],
+    );
+    let down_base = a.count_pat(crate::events::Cursor::START, &down);
     let (pa, ba) = state(a, "PartnerV1");
     let steer_base = a.events.cursor();
     a.provision(&flags("2", "c-vlan", None)).await?;
     b.provision(&flags("1", "unspecified", None)).await?;
-    a.wait_new(down, down_base, 90).await?;
+    a.wait_n_pat(crate::events::Cursor::START, &down, (down_base) + 1, 90)
+        .await?;
     a.wait_new(&pa, ba, 90).await?;
     wait_lacp_aggregate(a, "V1Partner and Distributing", agreement_is("V1Partner")).await?;
     // Steering needs no agreement; the collection filter stays off.
@@ -2133,12 +2137,16 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
     }
 
     log("router-b back on v2 with a different explicit map: digest mismatch, plain hashing");
-    let up = "lacp sent version changed interface=eth1 version=2";
-    let up_base = a.count(up);
+    let up = pat(
+        "lacp-sent-version-changed",
+        &[kv("interface", "eth1"), kv("version", "2")],
+    );
+    let up_base = a.count_pat(crate::events::Cursor::START, &up);
     let (pa, ba) = state(a, "Mismatch reason=digest");
     b.provision(&flags("2", "c-vlan", Some("0-99:eth1,100-4095:eth2")))
         .await?;
-    a.wait_new(up, up_base, 90).await?;
+    a.wait_n_pat(crate::events::Cursor::START, &up, (up_base) + 1, 90)
+        .await?;
     a.wait_new(&pa, ba, 90).await?;
     wait_lacp_aggregate(a, "Mismatch and Distributing", agreement_is("Mismatch")).await?;
     let s = lacp_aggregate(a).await?;
@@ -2679,13 +2687,22 @@ async fn dump_micro_bfd_state(w: &World) {
 
 pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let enslaved = |iface: &str| format!("enslaved interface to bond interface={iface} bond=bond");
-    let released =
-        |iface: &str| format!("removed interface from master enslavement interface={iface}");
+    let enslaved = |iface: &str| {
+        pat(
+            "enslaved-interface-to-bond",
+            &[kv("interface", iface), kv("bond", "bond")],
+        )
+    };
+    let released = |iface: &str| {
+        pat(
+            "removed-interface-from-master-enslavement",
+            &[kv("interface", iface)],
+        )
+    };
     let mut enslave_base = Vec::new();
     for r in [a, b] {
         for iface in ["eth1", "eth2"] {
-            enslave_base.push(r.count(&enslaved(iface)));
+            enslave_base.push(r.count_pat(crate::events::Cursor::START, enslaved(iface)));
         }
     }
     w.link_veths().await?;
@@ -2731,8 +2748,13 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     let mut base = enslave_base.into_iter();
     for r in [a, b] {
         for iface in ["eth1", "eth2"] {
-            r.wait_new(&enslaved(iface), base.next().unwrap_or(0), 60)
-                .await?;
+            r.wait_n_pat(
+                crate::events::Cursor::START,
+                &enslaved(iface),
+                (base.next().unwrap_or(0)) + 1,
+                60,
+            )
+            .await?;
         }
     }
 
@@ -2781,10 +2803,10 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     let down_eth2 = format!("{down} member=eth2");
     let (down2, rel2, rel1, up2, ens2) = (
         a.count(&down_eth2),
-        a.count(&released("eth2")),
-        a.count(&released("eth1")),
+        a.count_pat(crate::events::Cursor::START, released("eth2")),
+        a.count_pat(crate::events::Cursor::START, released("eth1")),
         a.count_pat(crate::events::Cursor::START, &up_eth2),
-        a.count(&enslaved("eth2")),
+        a.count_pat(crate::events::Cursor::START, enslaved("eth2")),
     );
     super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth2", "clsact"]).await?;
     let dropped = super::bfd::tc(
@@ -2798,10 +2820,16 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     let result = async {
         dropped?;
         a.wait_new(&down_eth2, down2, 10).await?;
-        a.wait_new(&released("eth2"), rel2, 10).await?;
+        a.wait_n_pat(
+            crate::events::Cursor::START,
+            &released("eth2"),
+            (rel2) + 1,
+            10,
+        )
+        .await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Down")], 10).await?;
         // eth1 rides the same BFD member push that released eth2.
-        a.assert_absent(&released("eth1"), rel1).await
+        a.assert_count_pat(&released("eth1"), rel1)
     }
     .await;
     // Lift it whatever happened, so a failure does not leave the lab broken.
@@ -2812,7 +2840,13 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     log("filter lifted: eth2 is Up again and rejoins the bond");
     a.wait_n_pat(crate::events::Cursor::START, &up_eth2, (up2) + 1, 30)
         .await?;
-    a.wait_new(&enslaved("eth2"), ens2, 30).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &enslaved("eth2"),
+        (ens2) + 1,
+        30,
+    )
+    .await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
 
     // #693: a deleted and recreated member leaves the receive sockets on a
@@ -2827,7 +2861,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
             ),
         ),
         a.count_pat(crate::events::Cursor::START, &up_eth2),
-        a.count(&enslaved("eth2")),
+        a.count_pat(crate::events::Cursor::START, enslaved("eth2")),
     );
     w.dock
         .ip(
@@ -2850,7 +2884,13 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_pat(crate::events::Cursor::START, &up_eth2, (up2) + 1, 30)
         .await?;
-    a.wait_new(&enslaved("eth2"), ens2, 30).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        &enslaved("eth2"),
+        (ens2) + 1,
+        30,
+    )
+    .await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
 
     log("removing the aggregate stops the sessions");

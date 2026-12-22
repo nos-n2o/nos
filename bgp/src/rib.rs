@@ -2258,12 +2258,12 @@ impl BgpRib {
             .flat_map(HashMap::into_keys)
             .collect();
         for k in flows {
-            info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route withdrawn");
+            info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-withdrawn", "flowspec route withdrawn");
             self.select_flow(&k);
         }
         if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             for EvpnRoute { nlri, .. } in routes.values() {
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
         }
         self.settle_mobility();

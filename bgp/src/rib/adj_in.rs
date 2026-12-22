@@ -190,7 +190,7 @@ pub(super) fn learn_evpn(
             if let Some(h) = bmp {
                 h.evpn_post(from, nlri, Some(&route));
             }
-            info!(peer = %from, route_type = nlri.route_type(), route = %nlri, next_hop = %mp.next_hop, local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&communities)), "evpn route learned");
+            info!(peer = %from, route_type = nlri.route_type(), route = %nlri, next_hop = %mp.next_hop, local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
         }
     }
 }
@@ -262,7 +262,7 @@ pub(super) fn learn_flowspec(
             if let Some(h) = rx.bmp {
                 h.flow_post(from, &k, Some(&route));
             }
-            info!(peer = %from, family = %family, route = %nlri, "flowspec route learned");
+            info!(peer = %from, family = %family, route = %nlri, evt_key = "*", evt = "flowspec-route-learned", "flowspec route learned");
         }
     }
     keys
@@ -872,7 +872,7 @@ impl BgpRib {
                 .remove(from, &nlri.route_key())
                 .is_some();
             if removed {
-                info!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                     h.evpn_post(from, nlri, None);
                 }
@@ -896,7 +896,7 @@ impl BgpRib {
             if self.remove_path(from, prefix, id).is_none() {
                 bump(&mut self.stats_mut(from).dup_withdraw, 1);
             } else {
-                debug!(peer = %from, path_id = id, "bgp: withdrew path for {prefix} from adj-rib-in");
+                debug!(peer = %from, path_id = id, evt_key = "*", evt = "adj-rib-in-withdrew-path", "bgp: withdrew path for {prefix} from adj-rib-in");
                 touched.insert(prefix);
                 self.damping
                     .flap(from, prefix, WITHDRAW_PENALTY, Instant::now());
@@ -1134,7 +1134,7 @@ impl BgpRib {
     ) {
         for &(prefix, id) in announced {
             if self.remove_path(from, prefix, id).is_some() {
-                debug!(peer = %from, path_id = id, "bgp: withdrew path for {prefix} from adj-rib-in");
+                debug!(peer = %from, path_id = id, evt_key = "*", evt = "adj-rib-in-withdrew-path", "bgp: withdrew path for {prefix} from adj-rib-in");
                 touched.insert(prefix);
             }
         }
@@ -1165,7 +1165,7 @@ impl BgpRib {
                 .remove(from, &nlri.route_key())
                 .is_some()
             {
-                info!(peer = %from, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                     h.evpn_post(from, nlri, None);
                 }

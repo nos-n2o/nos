@@ -2698,15 +2698,15 @@ impl Fdb {
                 true
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = "*", evt = "vxlan-mac-installed", "vxlan mac installed");
                 true
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), "remote mac group installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), evt_key = "*", evt = "remote-mac-group-installed", "remote mac group installed");
                 true
             }
             (Ok(()), Installed::Neigh { mac, ip, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, "remote neighbour installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, evt_key = "*", evt = "remote-neighbour-installed", "remote neighbour installed");
                 true
             }
             (Ok(()), Installed::Flood { vtep }) => {
@@ -2801,13 +2801,13 @@ impl Fdb {
                 info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = format!("domain={} mac={} vtep={vtep}", self.domain, format_mac(*mac)), evt = "remote-mac-removed", "remote mac removed");
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = "*", evt = "vxlan-mac-removed", "vxlan mac removed");
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), "remote mac group removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), evt_key = "*", evt = "remote-mac-group-removed", "remote mac group removed");
             }
             (Ok(()), Installed::Neigh { mac, ip, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, "remote neighbour removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, evt_key = "*", evt = "remote-neighbour-removed", "remote neighbour removed");
             }
             (Ok(()), Installed::Flood { vtep }) => {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry removed");

@@ -819,7 +819,8 @@ impl LinuxRibDriver {
     /// route), so a caller replacing must remove the old one.
     #[allow(
         clippy::too_many_arguments,
-        reason = "one install request; a struct would only rename the arguments"
+        clippy::too_many_lines,
+        reason = "one install request, one kernel round trip; a struct would only rename the arguments"
     )]
     async fn add_route(
         &self,
@@ -960,6 +961,12 @@ impl LinuxRibDriver {
                     prefix,
                     true,
                     Some((format!("{source:?}"), backup, false, hops.len())),
+                    RouteMore {
+                        gateway: show_gateways(hops.iter().map(|h| &h.gateway)),
+                        replaced: replace,
+                        grouped: gid.is_some(),
+                        ..RouteMore::default()
+                    },
                 );
             }
             let labels: Vec<_> = hops.iter().map(|h| &h.labels).collect();
@@ -2941,6 +2948,10 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
                 prefix,
                 false,
                 Some((String::new(), backup, false, 0)),
+                RouteMore {
+                    gateway: gateway.clone(),
+                    ..RouteMore::default()
+                },
             );
         }
     }

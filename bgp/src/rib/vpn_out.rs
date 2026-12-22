@@ -217,9 +217,9 @@ impl BgpRib {
         let removed = self.vpn_adj_rib_in.remove(peer, c).is_some();
         if removed {
             if c.1 == 0 {
-                info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route withdrawn");
+                info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, evt_key = "*", evt = "vpn-route-withdrawn", "vpn route withdrawn");
             } else {
-                info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, "vpn route withdrawn");
+                info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, evt_key = "*", evt = "vpn-route-withdrawn", "vpn route withdrawn");
             }
             if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                 h.vpn_post(peer, c, None);
@@ -460,10 +460,10 @@ impl BgpRib {
             }
             match id {
                 Some(id) => {
-                    info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, labels = ?adv.labels, next_hop = %adv.route.next_hop, path_id = id, "vpn route advertised");
+                    info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, labels = ?adv.labels, next_hop = %adv.route.next_hop, path_id = id, evt_key = "*", evt = "vpn-route-advertised", "vpn route advertised");
                 }
                 None => {
-                    info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, labels = ?adv.labels, next_hop = %adv.route.next_hop, "vpn route advertised");
+                    info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, labels = ?adv.labels, next_hop = %adv.route.next_hop, evt_key = "*", evt = "vpn-route-advertised", "vpn route advertised");
                 }
             }
             sent.insert(pk, adv.clone());
@@ -471,11 +471,11 @@ impl BgpRib {
         }
         if add_path {
             for id in freed.into_iter().rev() {
-                info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, path_id = id, "vpn route advertisement withdrawn");
+                info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, path_id = id, evt_key = "*", evt = "vpn-route-advertisement-withdrawn", "vpn route advertisement withdrawn");
                 tx.send(OutboundUpdate::WithdrawVpn(*k, Some(id)));
             }
         } else if !announced && (had_sent || (force && negotiated)) {
-            info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, "vpn route advertisement withdrawn");
+            info!(peer = %peer, family = %family, rd = %fmt_rd, prefix = %k.1, evt_key = "*", evt = "vpn-route-advertisement-withdrawn", "vpn route advertisement withdrawn");
             tx.send(OutboundUpdate::WithdrawVpn(*k, None));
         }
         if !sent.is_empty() {

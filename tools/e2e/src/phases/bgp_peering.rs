@@ -374,7 +374,8 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
             asns.len()
         )
     };
-    let learned = |p: &str| format!("loc-rib best path for {p} updated");
+    let learned =
+        |p: &str| crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{p} ")]);
 
     log("defaults: router-b's route reaches ExaBGP as [ASN_A, ASN_B]; both looped routes dropped");
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_B]), 0, None).await?;
@@ -382,7 +383,7 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
         "dropping bgp update: as_path already contains our own asn .*peer={IP_G}"
     ))
     .await?;
-    if a.count(&learned(ALLOWAS_TWICE_PREFIX)) != 0 {
+    if a.count_route(&learned(ALLOWAS_TWICE_PREFIX)) != 0 {
         bail!("{ALLOWAS_TWICE_PREFIX} stored without allowas-in");
     }
 
@@ -392,9 +393,10 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&a_flags(IP_G.s(), &["--allowas-in", "2", "--as-override"]))
         .await?;
     a.wait_pat(before, &est, 60).await?;
-    a.wait(&learned(ALLOWAS_TWICE_PREFIX)).await?;
+    a.wait_n_route(&learned(ALLOWAS_TWICE_PREFIX), 0, 60)
+        .await?;
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_A]), seen, None).await?;
-    if a.count(&learned(ALLOWAS_THRICE_PREFIX)) != 0 {
+    if a.count_route(&learned(ALLOWAS_THRICE_PREFIX)) != 0 {
         bail!("{ALLOWAS_THRICE_PREFIX} stored with allowas-in 2");
     }
 
@@ -411,7 +413,7 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&a_flags(IP_G.s(), &["--default-originate-ipv4"]))
         .await?;
     b.wait_rt1_candidate("0.0.0.0/0", "Bgp", 60).await?;
-    if a.count(&learned("0.0.0.0/0")) != 0 {
+    if a.count_route(&learned("0.0.0.0/0")) != 0 {
         bail!("router-a has a default in its own Loc-RIB");
     }
     Ok(())
