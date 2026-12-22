@@ -76,6 +76,9 @@ pub struct Context<'a> {
     /// and Inter-Area-Router-LSAs are not examined (§16.2) — only §16.3's
     /// `transit_summaries` reads the former.
     pub skip_summaries: bool,
+    /// The area is an NSSA: only there are NSSA locator route types (5, 6, RFC 9513)
+    /// routed.
+    pub nssa: bool,
     /// The first hops in the transit area toward each virtual link's
     /// endpoint (`virtual_next_hops`): the next hops of a type-4 edge out of
     /// root.
@@ -706,6 +709,7 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
         collect_external_route(&graph, &routers, &inter_area_routers, asbr, e, &mut out);
     }
 
+    collect_locator_routes(&graph, &routers, &inter_area_routers, lsas, ctx, &mut out);
     crate::sr::attach_labels(root, &links, &crate::sr::SrDb::from_lsas(lsas), &mut out);
     let alternates = alternates(root, &routers, &networks, &links);
     for route in out.values_mut() {
@@ -1445,6 +1449,112 @@ fn collect_external_route(
         route.tag = e.route_tag.filter(|&t| t != 0);
         insert_best(out, prefix_key(e.prefix), route);
     }
+}
+
+/// RFC 9513 section 5: the route of every Locator TLV of a reachable router.
+/// A SID is never installed. A prefix advertisement of the same path class
+/// wins over the locator; algorithms other than 0 (Flex-Algo) are skipped.
+/// `ponytail:` a locator route has no SR labels and no tag.
+fn collect_locator_routes(
+    graph: &Reach,
+    routers: &Routers,
+    inter_area_routers: &[(Ipv4Addr, &InterAreaRouterLsaBody)],
+    lsas: &[std::sync::Arc<Lsa>],
+    ctx: &Context,
+    out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
+) {
+    use crate::srv6::{
+        METRIC_UNREACHABLE, RT_EXT1, RT_EXT2, RT_INTER, RT_INTRA, RT_NSSA1, RT_NSSA2,
+    };
+    for (adv, loc) in crate::srv6::parse_locators(lsas) {
+        if adv == graph.root || loc.algorithm != 0 || loc.metric == METRIC_UNREACHABLE {
+            continue;
+        }
+        let key = prefix_key(loc.prefix);
+        let route = match loc.route_type {
+            RT_INTRA => graph
+                .router(adv)
+                .map(|via| route_via(loc.prefix, via, loc.metric, adv)),
+            RT_INTER if !ctx.skip_summaries => graph.router(adv).map(|via| {
+                route_via(loc.prefix, via, loc.metric, adv).classed(PathClass::Inter, 0)
+            }),
+            RT_EXT1 | RT_EXT2 | RT_NSSA1 | RT_NSSA2 => {
+                let nssa_type = matches!(loc.route_type, RT_NSSA1 | RT_NSSA2);
+                let e2 = matches!(loc.route_type, RT_EXT2 | RT_NSSA2);
+                (nssa_type == ctx.nssa || !nssa_type)
+                    .then(|| asbr_distance(graph, routers, inter_area_routers, adv))
+                    .flatten()
+                    .map(|(via, egress)| {
+                        let class = if e2 {
+                            PathClass::External2
+                        } else {
+                            PathClass::External1
+                        };
+                        route_via(loc.prefix, via, loc.metric, egress)
+                            .classed(class, if e2 { loc.metric } else { 0 })
+                    })
+            }
+            _ => None,
+        };
+        if let Some(route) = route
+            && out.get(&key).is_none_or(|e| e.class != route.class)
+        {
+            insert_best(out, key, route);
+        }
+    }
+}
+
+/// One Locator TLV an ABR re-originates (`LinkManager::originate_inter_area_lsas`).
+pub struct LocatorOffer {
+    pub locator: crate::srv6::Locator,
+    /// The metric to advertise: the ABR's distance plus the TLV's for route
+    /// types 1 and 2; the TLV's own for the external types, which do not add.
+    pub metric: u32,
+}
+
+/// One area's Locator TLVs for an ABR to pass on (RFC 9513 section 7):
+/// intra-area ones (route type 1, root's own included), the backbone's
+/// inter-area ones (type 2, `ctx.backbone`, never root's own) and the
+/// external types 3 and 4 of an ASBR of the area. `ponytail:` the ASBR test
+/// stops an ABR copying another ABR's copy back; types 5 and 6 are never
+/// passed on (RFC 3101 translation of a Locator LSA is not specified).
+pub fn locator_offers(
+    root: Ipv4Addr,
+    lsas: &[std::sync::Arc<Lsa>],
+    ctx: &Context,
+) -> Vec<LocatorOffer> {
+    use crate::srv6::{METRIC_UNREACHABLE, RT_EXT1, RT_EXT2, RT_INTER, RT_INTRA};
+    let live = live_lsas(lsas);
+    let (routers, networks, _) = routers_networks_links(&live);
+    let (dist, _) = run_dijkstra(root, &routers, &networks, None, ctx);
+    let mut out = Vec::new();
+    for (adv, loc) in crate::srv6::parse_locators(&live) {
+        if loc.algorithm != 0 || loc.metric == METRIC_UNREACHABLE {
+            continue;
+        }
+        let d = dist.get(&Vertex::Router(adv)).copied();
+        let metric = match loc.route_type {
+            RT_INTRA => d.map(|d| d.saturating_add(loc.metric)),
+            RT_INTER if ctx.backbone && adv != root => d.map(|d| d.saturating_add(loc.metric)),
+            RT_EXT1 | RT_EXT2
+                if adv != root
+                    && d.is_some()
+                    && routers
+                        .get(&adv)
+                        .is_some_and(|r| r.flags & lsa::ROUTER_FLAG_E != 0) =>
+            {
+                Some(loc.metric)
+            }
+            _ => None,
+        };
+        if let Some(metric) = metric {
+            out.push(LocatorOffer {
+                locator: loc,
+                metric,
+            });
+        }
+    }
+    out
 }
 
 fn prefix_key(prefix: Ipv6Net) -> (Ipv6Addr, u8) {
@@ -3204,6 +3314,153 @@ mod tests {
         assert_eq!(r.next_hops.len(), 3);
         assert_eq!(r.backup_next_hop, None);
         assert_ne!(r.backup_next_hop, Some(a6("fe80::2")));
+    }
+
+    /// RFC 9513 locators (#2029): routes from Locator TLVs.
+    mod srv6 {
+        use super::*;
+        use crate::srv6::{self, Locator};
+
+        const LOC: &str = "fc00:0:2::/48";
+
+        fn tlv(rt: u8, metric: u32) -> Locator {
+            Locator {
+                route_type: rt,
+                algorithm: 0,
+                options: 0,
+                metric,
+                prefix: LOC.parse().unwrap(),
+                end_sid: Some(("fc00:0:2::1".parse().unwrap(), None)),
+            }
+        }
+
+        fn locator_lsa(router: Ipv4Addr, t: &Locator) -> Arc<Lsa> {
+            Arc::new(Lsa {
+                header: header(
+                    lsa::LSA_TYPE_SRV6_LOCATOR,
+                    Ipv4Addr::new(0, 0, 0, 1),
+                    router,
+                ),
+                body: LsaBody::Opaque(srv6::locator_lsa_body(t)),
+            })
+        }
+
+        /// r1 - r2 (cost 3), r2 an ASBR when `asbr`, holding `t`.
+        fn lsas(t: &Locator, asbr: bool) -> Vec<Arc<Lsa>> {
+            let (r1, r2) = (router_id(1), router_id(2));
+            let mut r2_lsa = (*router_lsa(r2, vec![p2p(r1, 1, 1, 3)])).clone();
+            if asbr {
+                let LsaBody::Router(b) = &mut r2_lsa.body else {
+                    unreachable!()
+                };
+                b.flags |= lsa::ROUTER_FLAG_E;
+            }
+            vec![
+                router_lsa(r1, vec![p2p(r2, 1, 1, 3)]),
+                Arc::new(r2_lsa),
+                link_lsa(r1, 1, "fe80::1".parse().unwrap()),
+                link_lsa(r2, 1, "fe80::2".parse().unwrap()),
+                locator_lsa(r2, t),
+            ]
+        }
+
+        fn only(l: &[Arc<Lsa>], ctx: &Context) -> Vec<RouteEntry> {
+            compute_in(router_id(1), l, ctx)
+        }
+
+        #[test]
+        fn a_locator_without_a_prefix_installs_an_intra_area_route() {
+            let routes = only(&lsas(&tlv(1, 10), false), &Context::default());
+            assert_eq!(routes.len(), 1, "{routes:?}");
+            assert_eq!(routes[0].prefix, LOC.parse::<Ipv6Net>().unwrap());
+            assert_eq!(routes[0].class, PathClass::Intra);
+            assert_eq!(routes[0].metric, 13);
+            assert_eq!(routes[0].advertising_router(), Some(router_id(2)));
+        }
+
+        #[test]
+        fn the_prefix_advertisement_wins_and_one_route_remains() {
+            let mut l = lsas(&tlv(1, 10), false);
+            l.push(router_prefix_lsa(
+                router_id(2),
+                vec![(LOC.parse().unwrap(), 10)],
+            ));
+            let routes = only(&l, &Context::default());
+            assert_eq!(routes.len(), 1, "{routes:?}");
+            assert_eq!(routes[0].metric, 13);
+        }
+
+        #[test]
+        fn unreachable_metric_and_other_algorithms_are_skipped() {
+            let mut t = tlv(1, srv6::METRIC_UNREACHABLE);
+            assert_eq!(only(&lsas(&t, false), &Context::default()), []);
+            t.metric = 10;
+            t.algorithm = 128;
+            assert_eq!(only(&lsas(&t, false), &Context::default()), []);
+        }
+
+        #[test]
+        fn inter_area_type_via_the_abr_unless_summaries_are_skipped() {
+            let l = lsas(&tlv(2, 10), false);
+            let routes = only(&l, &Context::default());
+            assert_eq!(routes[0].class, PathClass::Inter);
+            assert_eq!(routes[0].metric, 13);
+            let skip = Context {
+                skip_summaries: true,
+                ..Context::default()
+            };
+            assert_eq!(only(&l, &skip), []);
+        }
+
+        #[test]
+        fn external_types_follow_the_as_external_metric_rules() {
+            for (rt, class, e2, nssa) in [
+                (3, PathClass::External1, 0, false),
+                (4, PathClass::External2, 10, false),
+                (5, PathClass::External1, 0, true),
+                (6, PathClass::External2, 10, true),
+            ] {
+                let l = lsas(&tlv(rt, 10), true);
+                let ctx = Context {
+                    nssa,
+                    ..Context::default()
+                };
+                let routes = only(&l, &ctx);
+                assert_eq!(routes.len(), 1, "type {rt}: {routes:?}");
+                assert_eq!(routes[0].class, class);
+                assert_eq!(routes[0].e2_metric, e2);
+                assert_eq!(routes[0].metric, 13, "type {rt}");
+                // NSSA types only count inside an NSSA.
+                if rt > 4 {
+                    assert!(only(&l, &Context::default()).is_empty(), "type {rt}");
+                }
+            }
+            // No E-bit, no ASBR, no route.
+            assert_eq!(only(&lsas(&tlv(3, 10), false), &Context::default()), []);
+        }
+
+        #[test]
+        fn offers_pass_on_intra_and_external_but_not_nssa_or_own_inter() {
+            let ctx = Context::default();
+            let offers =
+                |t: Locator, asbr: bool| locator_offers(router_id(1), &lsas(&t, asbr), &ctx);
+            assert_eq!(offers(tlv(1, 10), false)[0].metric, 13);
+            assert_eq!(offers(tlv(3, 10), true)[0].metric, 10);
+            assert!(offers(tlv(3, 10), false).is_empty());
+            assert!(offers(tlv(5, 10), true).is_empty());
+            assert!(
+                offers(tlv(2, 10), false).is_empty(),
+                "type 2 only in the backbone"
+            );
+            let bb = Context {
+                backbone: true,
+                ..Context::default()
+            };
+            assert_eq!(
+                locator_offers(router_id(1), &lsas(&tlv(2, 10), false), &bb)[0].metric,
+                13
+            );
+        }
     }
 
     /// RFC 8666 segment routing (#1815): SIDs, labels and flexible algorithms.

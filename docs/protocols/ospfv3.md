@@ -293,7 +293,7 @@ ospfv3 instance o1:
 - One `srgb` line per router that advertises one, one `prefix-sid` line per SPF-algorithm Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included. Without any SR state the command prints `no segment routing state`.
 - The router logs `ospfv3 sr capabilities received router=… algorithms=… srgb=…` once per change of a peer, and `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
 
-Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6 (an OSPFv3 locator is tracked in #2029; [SRv6](srv6.md)); an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
+Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6 prefix SIDs ([SRv6 locators](#advertise-an-srv6-locator-rfc-9513) are built); an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
 
 ### Run a flexible algorithm (RFC 9350)
 
@@ -316,6 +316,29 @@ commit
 Not supported: prefix metrics per algorithm (FAPM/FAAM), SRLG, any LFA for an algorithm, broadcast links, ingress steering.
 
 Verified by the `ospfv3-sr` e2e phase (which also covers [segment routing](#run-segment-routing-rfc-8666)).
+
+### Advertise an SRv6 locator (RFC 9513)
+
+An instance advertises the SRv6 locators of the routing tables that name it, so the PEs of an [SRv6 VPN](srv6.md) reach each other's SIDs without IS-IS or static routes. It works in legacy, sparse and full extended-LSA mode.
+
+```
+configure underlay
+set routing-table underlay ospfv3-instance o1
+set routing-table underlay srv6-locator loc1 prefix fc00:0:1::/48
+set routing-table underlay srv6-locator loc1 block-len 32
+set routing-table underlay srv6-locator loc1 node-len 16
+set routing-table underlay srv6-locator loc1 end true
+commit
+```
+
+- Per locator and attached area: one SRv6 Locator LSA (`0xa02a`, `show ospfv3 database` type `srv6-locator`) with route type 1, algorithm 0, metric 10 and the End SID with its SID Structure; a router prefix for the locator in the Intra-Area-Prefix-LSA; and the SRv6 Capabilities TLV in the Router Information LSA (also originated when segment routing is off).
+- A receiver installs a route to the locator from either the prefix or the Locator TLV (the prefix wins when both exist), as intra-area (type 1) or inter-area (type 2). A SID learned from another router is never installed. Algorithms other than 0 are skipped.
+- An ABR re-originates a locator into its other areas as route type 2, with the metric of its cheapest path to the locator. Types 3 and 4 (external) are copied unchanged into every non-stub area; types 5 and 6 (NSSA) are routed inside the NSSA only and never re-originated. A locator inside an `area-range` is summarized with its prefix: no Locator LSA is re-originated for it.
+- Milestones in `GET /v1/events`: `ospfv3-srv6-locator-originated` (`area`, `prefix`, `route_type`, `metric`) and `ospfv3-srv6-locator-received` (`router_id`, `prefix`, `route_type`, `metric`).
+- Not built: Flex-Algo locators, a per-locator metric, translating types 5 and 6 at an NSSA border.
+- No daemon originates route types 3 to 6 yet, so those paths are only unit-tested.
+
+Verified by the `srv6-ospfv3` (two PEs, data plane) and `srv6-ospfv3-abr` (ABR re-origination) e2e phases.
 
 ### Restart without dropping routes (RFC 5187)
 

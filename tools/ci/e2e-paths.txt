@@ -98,7 +98,7 @@ tools/e2e/src/phases/vpnflow_add_path.py multi-vpn
 
 # Protocol areas.
 ospf/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
-ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
+ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop multi-vpn
 isis/ isis isis-ext
 spf/ isis isis-ext ospf-resilience ospf-area
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop

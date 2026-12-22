@@ -6733,7 +6733,7 @@ pub async fn ospfv3_abr_transit(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// Tears the `abr_transit_up` topology down again.
-async fn abr_transit_down(w: &mut World) {
+pub(super) async fn abr_transit_down(w: &mut World) {
     w.remove(C).await;
     w.dock.network_disconnect(NET_OSPFV3_A1, "router-b").await;
     w.dock.network_remove(NET_OSPFV3_A1).await;
@@ -6741,7 +6741,7 @@ async fn abr_transit_down(w: &mut World) {
 
 /// Brings the three-router `ospfv3-abr-transit` topology up to Full on both
 /// links (shared by `ospfv3-flood`).
-async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
+pub(super) async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
     w.require_ipv6().await?;
     if !w.dock.network_exists(NET_OSPFV3_A1).await {
         w.dock

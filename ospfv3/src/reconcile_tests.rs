@@ -420,6 +420,27 @@ async fn resync_stub_area_marks_the_link_and_feeds_the_manager() {
 }
 
 #[tokio::test]
+async fn resync_feeds_the_srv6_locators_of_the_tables_naming_the_instance() {
+    let mut cfg = p2p_cfg();
+    let loc = nos_proto::Srv6Locator {
+        name: "loc1".into(),
+        prefix: "fc00:0:1::/48".parse().unwrap(),
+        block_len: 32,
+        node_len: 16,
+        ..Default::default()
+    };
+    cfg.routing_tables = vec![nos_proto::RoutingTable {
+        name: "rt1".into(),
+        ospfv3_instances: vec!["i1".into()],
+        srv6_locators: vec![loc.clone()],
+        ..Default::default()
+    }];
+    let mut e = Env::ready(cfg);
+    e.resync().await;
+    assert_eq!(e.links.srv6_locators(), vec![loc]);
+}
+
+#[tokio::test]
 async fn resync_nssa_area_marks_the_link_and_feeds_the_manager() {
     let mut cfg = p2p_cfg();
     cfg.ospfv3_instances[0].areas = vec![Ospfv3Area {

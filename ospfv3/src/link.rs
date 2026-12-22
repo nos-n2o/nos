@@ -2628,6 +2628,10 @@ pub struct LinkManager {
     /// labels, each flexible algorithm's FAD router last logged, and the SR
     /// capabilities last logged per router (#1815).
     sr: std::sync::Mutex<crate::sr::SrSettings>,
+    /// The `SRv6` locators this instance advertises (`set_srv6`, every resync, #2029),
+    /// and the Locator TLVs already announced as milestones (`note_srv6`).
+    srv6: std::sync::Mutex<Vec<nos_proto::Srv6Locator>>,
+    srv6_seen: std::sync::Mutex<HashSet<(bool, Ipv4Addr, Ipv6Net, u8)>>,
     adj_labels: std::sync::Mutex<crate::sr::AdjLabels>,
     flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
     sr_seen: std::sync::Mutex<sr_mgr::SrSeen>,
@@ -2687,7 +2691,7 @@ pub struct NssaSettings {
 
 /// Every LS type this router originates in either RFC 8362 mode — the only
 /// ones `withdraw_undesired` ever flushes (never a Grace-LSA).
-const OWNED_TYPES: [u16; 17] = [
+const OWNED_TYPES: [u16; 18] = [
     lsa::LSA_TYPE_ROUTER,
     lsa::LSA_TYPE_NETWORK,
     lsa::LSA_TYPE_LINK,
@@ -2705,6 +2709,7 @@ const OWNED_TYPES: [u16; 17] = [
     lsa::LSA_TYPE_NSSA,
     lsa::LSA_TYPE_E_NSSA,
     lsa::LSA_TYPE_ROUTER_INFO,
+    lsa::LSA_TYPE_SRV6_LOCATOR,
 ];
 
 /// See `LinkManager::lsids`: `(ID, asked for since the last prune)` per key.
@@ -3097,6 +3102,8 @@ impl LinkManager {
             active_ranges: std::sync::Mutex::new(HashMap::new()),
             max_metric: std::sync::Mutex::new(MaxMetric::default()),
             sr: std::sync::Mutex::new(crate::sr::SrSettings::default()),
+            srv6: std::sync::Mutex::new(Vec::new()),
+            srv6_seen: std::sync::Mutex::new(HashSet::new()),
             adj_labels: std::sync::Mutex::new(crate::sr::AdjLabels::default()),
             flex_state: std::sync::Mutex::new(BTreeMap::new()),
             sr_seen: std::sync::Mutex::new(BTreeMap::new()),
@@ -3546,7 +3553,17 @@ impl LinkManager {
 
             // RFC 8666 §4 (RFC 7770): the SR-Algorithm, SID/Label Range and
             // FAD TLVs, one RI LSA per area.
-            if sr_on && let Some(body) = sr.ri_body(self.ri_capabilities()) {
+            // RFC 9513 section 3: the SRv6 Capabilities TLV rides in the same LSA.
+            let mut ri = sr_on.then(|| sr.ri_body(self.ri_capabilities())).flatten();
+            if !self.srv6_locators().is_empty() {
+                let body = ri.get_or_insert_with(|| {
+                    let mut b = Vec::new();
+                    nos_ospf_common::sr::put_tlv(&mut b, 1, &self.ri_capabilities().to_be_bytes());
+                    b
+                });
+                crate::srv6::put_capabilities(body);
+            }
+            if let Some(body) = ri {
                 done.insert(install_self_originated(
                     &mut lsdb,
                     local_router_id,
@@ -3750,6 +3767,15 @@ impl LinkManager {
                     e.sub_tlvs = sr.prefix_sid_tlvs(&e.prefix);
                 }
             }
+            // RFC 9513 section 5: a locator is also an ordinary prefix.
+            for l in self.srv6_locators() {
+                router_prefixes.push(IntraAreaPrefixEntry {
+                    options: 0,
+                    metric: crate::srv6::LOCATOR_METRIC,
+                    prefix: l.prefix,
+                    sub_tlvs: Vec::new(),
+                });
+            }
             if !router_prefixes.is_empty() {
                 done.insert(install_self_originated(
                     &mut lsdb,
@@ -3871,6 +3897,9 @@ impl LinkManager {
         // Per source area: what it offers, and its own intra-area view (what
         // a destination area reaches itself is never summarized into it).
         let mut views = Vec::new();
+        // RFC 9513: the Locator TLVs of each source area an ABR passes on. A
+        // locator inside an `area-range` is summarized with its prefix.
+        let mut loc_views: Vec<(Ipv4Addr, Vec<spf::LocatorOffer>)> = Vec::new();
         // Distance only, so no virtual next hops: the far end of a virtual
         // link summarizes the backbone into its other areas.
         let ctx = |area_id: &Ipv4Addr| spf::Context {
@@ -3897,6 +3926,14 @@ impl LinkManager {
                 (prefixes, v.asbrs.clone(), v)
             };
             views.push((*area_id, prefixes, asbrs, own));
+            let mut offers = spf::locator_offers(local_router_id, &lsas, &ctx(area_id));
+            offers.retain(|o| {
+                o.locator.route_type > crate::srv6::RT_INTER
+                    || !area_ranges
+                        .iter()
+                        .any(|(r, _)| r.contains(&o.locator.prefix))
+            });
+            loc_views.push((*area_id, offers));
         }
         *self.active_ranges.lock().unwrap() = active_ranges;
         // RFC 8666 §8: an ABR advertises the Prefix-SID of a summarized
@@ -3968,6 +4005,43 @@ impl LinkManager {
                 prefixes.insert(Ipv6Net::default(), cost);
             }
             let mut desired = Vec::new();
+            // Cheapest offer per locator prefix: types 1 and 2 leave as type 2
+            // with the summed metric, 3 and 4 unchanged (they add nothing).
+            let mut locators: HashMap<Ipv6Net, crate::srv6::Locator> = HashMap::new();
+            let in_own = |p: Ipv6Net| own.is_some_and(|v| v.prefixes.iter().any(|(q, _)| *q == p));
+            for (src, offers) in &loc_views {
+                for o in offers {
+                    let external = o.locator.route_type > crate::srv6::RT_INTER;
+                    let blocked = if external {
+                        src == dest || stub.is_some()
+                    } else {
+                        src == dest
+                            || (!src.is_unspecified() && !dest.is_unspecified())
+                            || stub.is_some_and(|(import, _)| !import)
+                            || in_own(o.locator.prefix)
+                    };
+                    if blocked {
+                        continue;
+                    }
+                    let mut out = o.locator.clone();
+                    out.metric = o.metric;
+                    if !external {
+                        out.route_type = crate::srv6::RT_INTER;
+                    }
+                    let e = locators.entry(out.prefix).or_insert_with(|| out.clone());
+                    if out.metric < e.metric {
+                        *e = out;
+                    }
+                }
+            }
+            for (prefix, tlv) in locators {
+                let lsid = self.lsid(lsa::LSA_TYPE_SRV6_LOCATOR, prefix).await;
+                desired.push((
+                    lsa::LSA_TYPE_SRV6_LOCATOR,
+                    lsid,
+                    LsaBody::Opaque(crate::srv6::locator_lsa_body(&tlv)),
+                ));
+            }
             for (prefix, metric) in prefixes.into_iter().filter(|(_, m)| *m < 0x00FF_FFFF) {
                 let metric = if infinity { 0x00FF_FFFF } else { metric };
                 let lsid = self.lsid(lsa::LSA_TYPE_INTER_AREA_PREFIX, prefix).await;
@@ -4332,6 +4406,8 @@ impl LinkManager {
         self.originate_link_lsas(local_router_id, &mut done).await;
         self.originate_intra_area_prefix_lsas(local_router_id, &mut done)
             .await;
+        self.originate_srv6_locator_lsas(local_router_id, &mut done)
+            .await;
         self.originate_inter_area_lsas(local_router_id, &mut done)
             .await;
         self.originate_as_external_lsas(local_router_id, &mut done)
@@ -4358,6 +4434,92 @@ impl LinkManager {
             &done.as_scope,
         );
         self.prune_lsids().await;
+        self.note_srv6(local_router_id).await;
+    }
+
+    /// The resolved `SRv6` locators (`reconcile`, every resync).
+    pub fn set_srv6(&self, locators: Vec<nos_proto::Srv6Locator>) {
+        *self.srv6.lock().unwrap() = locators;
+    }
+
+    pub(crate) fn srv6_locators(&self) -> Vec<nos_proto::Srv6Locator> {
+        self.srv6.lock().unwrap().clone()
+    }
+
+    /// RFC 9513: one Locator LSA per attached area and own locator (route
+    /// type 1, algorithm 0), with the End SID and its structure.
+    async fn originate_srv6_locator_lsas(&self, local_router_id: Ipv4Addr, done: &mut Originated) {
+        let locators = self.srv6_locators();
+        if locators.is_empty() {
+            return;
+        }
+        let areas = self.attached_areas().await;
+        for area_id in areas {
+            let lsdb = self.lsdb_for(area_id).await;
+            let mut lsdb = lsdb.lock().await;
+            let done = done.areas.entry(area_id).or_default();
+            for l in &locators {
+                let tlv = crate::srv6::Locator {
+                    route_type: crate::srv6::RT_INTRA,
+                    algorithm: 0,
+                    options: 0,
+                    metric: crate::srv6::LOCATOR_METRIC,
+                    prefix: l.prefix,
+                    end_sid: l.end.then(|| l.sid(1)).flatten().map(|sid| {
+                        (
+                            sid,
+                            Some([
+                                l.block_len,
+                                l.node_len,
+                                l.function_bits(),
+                                l.argument_bits(),
+                            ]),
+                        )
+                    }),
+                };
+                let lsid = self.lsid(lsa::LSA_TYPE_SRV6_LOCATOR, l.prefix).await;
+                done.insert(install_self_originated(
+                    &mut lsdb,
+                    local_router_id,
+                    lsa::LSA_TYPE_SRV6_LOCATOR,
+                    lsid,
+                    LsaBody::Opaque(crate::srv6::locator_lsa_body(&tlv)),
+                ));
+            }
+        }
+    }
+
+    /// One milestone per Locator TLV first seen: originated by this router
+    /// into an area, or received from another one. Forgets the ones gone.
+    async fn note_srv6(&self, local_router_id: Ipv4Addr) {
+        let areas: Vec<(Ipv4Addr, Arc<Mutex<Lsdb>>)> = self
+            .lsdbs
+            .lock()
+            .await
+            .iter()
+            .map(|(a, l)| (*a, Arc::clone(l)))
+            .collect();
+        let mut now = HashSet::new();
+        for (area, lsdb) in areas {
+            let lsas = lsdb.lock().await.all();
+            for (adv, tlv) in crate::srv6::parse_locators(&lsas) {
+                let own = adv == local_router_id;
+                let key = (
+                    own,
+                    if own { area } else { adv },
+                    tlv.prefix,
+                    tlv.route_type,
+                );
+                if now.insert(key) && self.srv6_seen.lock().unwrap().insert(key) {
+                    if own {
+                        info!(area = %area, prefix = %tlv.prefix, route_type = tlv.route_type, metric = tlv.metric, evt = "ospfv3-srv6-locator-originated", "ospfv3 srv6 locator originated");
+                    } else {
+                        info!(router_id = %adv, prefix = %tlv.prefix, route_type = tlv.route_type, metric = tlv.metric, evt = "ospfv3-srv6-locator-received", "ospfv3 srv6 locator received");
+                    }
+                }
+            }
+        }
+        self.srv6_seen.lock().unwrap().retain(|k| now.contains(k));
     }
 
     /// The config a running link was started with (`None` once stopped), so
@@ -4772,6 +4934,7 @@ impl LinkManager {
                 backbone,
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
+                nssa,
             };
             if ctx.skip_summaries {
                 transit.extend(spf::transit_summaries(router_id, &lsas));
@@ -9359,6 +9522,138 @@ pub(crate) mod tests {
                 .all(|r| r.prefix != loopback && r.prefix != external),
             "{routes:?}"
         );
+    }
+
+    fn locator(prefix: &str) -> nos_proto::Srv6Locator {
+        nos_proto::Srv6Locator {
+            name: "loc1".into(),
+            prefix: prefix.parse().unwrap(),
+            block_len: 32,
+            node_len: 16,
+            end: true,
+            ..Default::default()
+        }
+    }
+
+    async fn locator_tlvs(
+        m: &LinkManager,
+        area: Ipv4Addr,
+    ) -> Vec<(Ipv4Addr, crate::srv6::Locator)> {
+        let lsas = m.lsdb_for(area).await.lock().await.all();
+        crate::srv6::parse_locators(&lsas)
+    }
+
+    /// #2029: an own locator is a Locator LSA (type 1, metric 10, End SID),
+    /// an RI LSA with the `SRv6` Capabilities TLV (SR off) and a router prefix;
+    /// removing it flushes all three.
+    #[tokio::test]
+    async fn own_locator_originates_lsa_ri_and_prefix_and_flushes() {
+        let manager = LinkManager::new(1, None, nos_ospf_common::boot::BootCounter::in_memory());
+        let router_id = id(1);
+        manager
+            .reconcile(vec![link("eth0.0", 10)], HashMap::new(), router_id)
+            .await;
+        manager.set_srv6(vec![locator("fc00:0:1::/48")]);
+        manager.originate_all(router_id).await;
+        let area = Ipv4Addr::UNSPECIFIED;
+        let tlvs = locator_tlvs(&manager, area).await;
+        assert_eq!(tlvs.len(), 1);
+        let (adv, t) = &tlvs[0];
+        assert_eq!(*adv, router_id);
+        assert_eq!(
+            (t.route_type, t.algorithm, t.metric),
+            (crate::srv6::RT_INTRA, 0, 10)
+        );
+        assert_eq!(
+            t.end_sid.unwrap().0,
+            "fc00:0:1:1::".parse::<Ipv6Addr>().unwrap()
+        );
+        let lsas = manager.lsdb_for(area).await.lock().await.all();
+        let ri = lsas
+            .iter()
+            .find(|l| l.header.lsa_type == lsa::LSA_TYPE_ROUTER_INFO)
+            .expect("RI LSA without SR");
+        let LsaBody::Opaque(b) = &ri.body else {
+            panic!("opaque")
+        };
+        assert!(nos_ospf_common::sr::tlvs(b)
+            .unwrap()
+            .iter()
+            .any(|(t, _)| *t == 20));
+        let iap = lsas
+            .iter()
+            .find_map(|l| match &l.body {
+                LsaBody::IntraAreaPrefix(p) => Some(p),
+                _ => None,
+            })
+            .unwrap();
+        let e = iap
+            .prefixes
+            .iter()
+            .find(|p| p.prefix == "fc00:0:1::/48".parse().unwrap())
+            .expect("locator as prefix");
+        assert_eq!((e.options, e.metric), (0, 10));
+
+        manager.set_srv6(Vec::new());
+        manager.originate_all(router_id).await;
+        assert_eq!(locator_tlvs(&manager, area).await, []);
+        let lsas = manager.lsdb_for(area).await.lock().await.all();
+        assert!(lsas.iter().all(
+            |l| l.header.lsa_type != lsa::LSA_TYPE_ROUTER_INFO || l.header.age >= lsa::MAX_AGE
+        ));
+    }
+
+    /// #2029: a (area 1) - b (ABR) - c (area 0): b re-originates a's locator
+    /// into area 0 as route type 2 with metric = its cost to a + 10, and
+    /// flushes it when a drops the locator; none goes back into area 1.
+    #[tokio::test(start_paused = true)]
+    async fn abr_reoriginates_a_locator_as_inter_area_and_flushes_it() {
+        let wire = Arc::new(wire::Wire::default());
+        let (a, b, c) = (router(&wire), router(&wire), router(&wire));
+        let (area0, area1) = (Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(0, 0, 0, 1));
+        let seg = |n: u8, net: u8, area_id: Ipv4Addr| LinkConfig {
+            area_id,
+            prefixes: vec![format!("2001:db8:{net}::{n}/64").parse().unwrap()],
+            ..wired_link(n, NetworkType::PointToPoint)
+        };
+        let cost = u32::from(seg(1, 1, area1).cost);
+        a.set_srv6(vec![locator("fc00:0:1::/48")]);
+        a.reconcile(vec![seg(1, 1, area1)], HashMap::new(), id(1))
+            .await;
+        b.reconcile(
+            vec![seg(2, 1, area1), seg(3, 2, area0)],
+            HashMap::new(),
+            id(2),
+        )
+        .await;
+        c.reconcile(vec![seg(4, 2, area0)], HashMap::new(), id(3))
+            .await;
+        settle(90).await;
+
+        let got = locator_tlvs(&c, area0).await;
+        let (adv, t) = got.iter().find(|(a, _)| *a == id(2)).expect("from the ABR");
+        assert_eq!(*adv, id(2));
+        assert_eq!(t.route_type, crate::srv6::RT_INTER);
+        assert_eq!(t.metric, cost + 10);
+        assert!(t.end_sid.is_some());
+        assert!(
+            locator_tlvs(&a, area1)
+                .await
+                .iter()
+                .all(|(adv, _)| *adv == id(1)),
+            "nothing is re-originated into the source area"
+        );
+        let routes = c.compute_routes().await;
+        assert!(routes
+            .iter()
+            .any(|r| r.prefix == "fc00:0:1::/48".parse::<Ipv6Net>().unwrap()));
+
+        a.set_srv6(Vec::new());
+        a.reconcile(vec![seg(1, 1, area1)], HashMap::new(), id(1))
+            .await;
+        settle(90).await;
+        assert_eq!(locator_tlvs(&c, area0).await, []);
+        assert_eq!(locator_tlvs(&b, area1).await, []);
     }
 
     /// #610: two non-backbone areas and no backbone: no B-bit, no summaries.
