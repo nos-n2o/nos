@@ -1299,6 +1299,35 @@ pub struct Args {
     #[arg(long)]
     pub vpn_clear: bool,
 
+    /// `SRv6` (#1862): a locator of `--routing-table` with this name; also
+    /// needs `--srv6-prefix`.
+    #[arg(long)]
+    pub srv6_locator: Option<String>,
+
+    /// The locator prefix (block + node bits).
+    #[arg(long)]
+    pub srv6_prefix: Option<ipnet::Ipv6Net>,
+
+    /// Locator block length (default 32).
+    #[arg(long, default_value_t = 32)]
+    pub srv6_block_len: u8,
+
+    /// Locator node length (default 16).
+    #[arg(long, default_value_t = 16)]
+    pub srv6_node_len: u8,
+
+    /// Install the locator's `End` SID.
+    #[arg(long)]
+    pub srv6_end: bool,
+
+    /// A static `End.X` of the locator: `<interface>=<ipv6 neighbour>`.
+    #[arg(long)]
+    pub srv6_end_x: Vec<String>,
+
+    /// `--vpn-table` exports with an End.DT46 SID of this locator, not a label.
+    #[arg(long)]
+    pub vpn_srv6_locator: Option<String>,
+
     /// Adds this address to `--vpn-table`'s loopback (`loopback-<vpn-table>`,
     /// ensured): a connected route in the VRF to export.
     #[arg(long)]
@@ -2770,6 +2799,44 @@ fn distance_ops(args: &Args) -> Vec<ConfigOp> {
     })]
 }
 
+/// `--srv6-locator` and friends: the locator of `--routing-table`.
+fn srv6_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
+    let (Some(name), Some(prefix)) = (&args.srv6_locator, args.srv6_prefix) else {
+        return Ok(Vec::new());
+    };
+    let end_x = args
+        .srv6_end_x
+        .iter()
+        .map(|s| {
+            let (interface, nh) = s
+                .split_once('=')
+                .with_context(|| format!("--srv6-end-x {s:?}: expected <interface>=<address>"))?;
+            Ok(nos_proto::Srv6EndX {
+                interface: interface.to_string(),
+                next_hop: nh.parse().with_context(|| format!("--srv6-end-x {s:?}"))?,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(vec![
+        ConfigOp::RoutingTable(RoutingTableOp::Ensure {
+            name: args.routing_table.clone(),
+        }),
+        ConfigOp::RoutingTable(RoutingTableOp::SetSrv6Locators {
+            name: args.routing_table.clone(),
+            locators: vec![nos_proto::Srv6Locator {
+                name: name.clone(),
+                prefix,
+                block_len: args.srv6_block_len,
+                node_len: args.srv6_node_len,
+                function_len: None,
+                argument_len: None,
+                end: args.srv6_end,
+                end_x,
+            }],
+        }),
+    ])
+}
+
 fn vpn_table_ops(args: &Args) -> Vec<ConfigOp> {
     let name = || args.vpn_table.clone();
     let op = |o| ConfigOp::RoutingTable(o);
@@ -2787,6 +2854,7 @@ fn vpn_table_ops(args: &Args) -> Vec<ConfigOp> {
         op(RoutingTableOp::SetVpn {
             name: name(),
             vpn: nos_proto::RoutingTableVpn {
+                srv6_locator: args.vpn_srv6_locator.clone(),
                 rd: Some(rd.clone()),
                 route_targets_import: args.vpn_rt_import.clone(),
                 route_targets_export: args.vpn_rt_export.clone(),
@@ -5046,6 +5114,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     ops.extend(evpn_ops(args)?);
     ops.extend(mcast_ops(args));
     ops.extend(l3vni_ops(args)?);
+    ops.extend(srv6_ops(args)?);
     ops.extend(vpn_ops(args));
     ops.extend(distance_ops(args));
     // After `--l3vni*`, which ensures the table.

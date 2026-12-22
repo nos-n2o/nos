@@ -7706,7 +7706,7 @@ fn dp_labelled(prefix: &str, label: u32, pe: &str) -> String {
 }
 
 /// A data-plane PE's base flags: the session to the other PE and `--vpn`.
-fn dp_base(id: Id) -> Vec<String> {
+pub(super) fn dp_base(id: Id) -> Vec<String> {
     let mut f = id.base_flags();
     f.push("--vpn".into());
     f
@@ -7715,7 +7715,7 @@ fn dp_base(id: Id) -> Vec<String> {
 /// A data-plane PE's whole config: `dp_base` plus `VPN_TABLE` (its RD, the
 /// shared RT both ways) with its CE-facing `eth1` in it at `l3_address`
 /// (`--l3vni-interface` only puts eth1 in the table here: no L3 VNI).
-fn dp_pe(id: Id, rd: &str, l3_address: &str, extra: &[&str]) -> Vec<String> {
+pub(super) fn dp_pe(id: Id, rd: &str, l3_address: &str, extra: &[&str]) -> Vec<String> {
     let mut f = dp_base(id);
     f.extend(strings(&[
         "--vpn-table",
@@ -7767,13 +7767,24 @@ pub(crate) async fn mpls_ready(w: &World, routers: &[&str]) -> anyhow::Result<()
 /// `v6` gives the CEs IPv6 addresses (and the PEs IPv6 `eth1` addresses)
 /// instead of IPv4: the VPN session itself stays IPv4.
 async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
+    vpn_dp_setup_with(w, v6, false).await
+}
+
+/// `vpn_dp_setup`, with `srv6` the PEs export over `SRv6` (#1862,
+/// `super::srv6`) instead of MPLS: no label waits, the `SRv6` sysctls instead
+/// of the MPLS ones, a locator and an IS-IS underlay in each PE's config.
+pub(super) async fn vpn_dp_setup_with(w: &mut World, v6: bool, srv6: bool) -> anyhow::Result<()> {
     w.start_many(vec![(A, Some(dp_base(A)), &[]), (B, Some(dp_base(B)), &[])])
         .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
 
-    mpls_ready(w, &["router-a", "router-b"]).await?;
+    if srv6 {
+        super::srv6::srv6_ready(w, &["router-a", "router-b"]).await?;
+    } else {
+        mpls_ready(w, &["router-a", "router-b"]).await?;
+    }
 
     log("a CE host behind each PE, each on its own network and subnet");
     w.dock.ensure_helper_image(HOST_IMAGE).await?;
@@ -7876,16 +7887,30 @@ async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
     }
 
     log("each PE's VRF gets vpn and its CE-facing eth1");
-    a.provision_flags(&dp_pe(A, VPN_RD_A, &sites[0].7, &[]))
-        .await?;
-    b.provision_flags(&dp_pe(B, VPN_RD_B, &sites[1].7, &[]))
-        .await?;
-    a.wait(&dp_pop(VPN_LABEL)).await?;
-    b.wait(&dp_pop(VPN_LABEL)).await?;
-    a.wait(&dp_labelled(sites[0].6, VPN_LABEL, IP_B.s()))
-        .await?;
-    b.wait(&dp_labelled(sites[1].6, VPN_LABEL, IP_A.s()))
-        .await?;
+    if srv6 {
+        let (fa, fb) = (super::srv6::pe_flags(0), super::srv6::pe_flags(1));
+        let (ra, rb): (Vec<&str>, Vec<&str>) = (
+            fa.iter().map(String::as_str).collect(),
+            fb.iter().map(String::as_str).collect(),
+        );
+        let (ca, cb) = (a.events.cursor(), b.events.cursor());
+        a.provision_flags(&dp_pe(A, VPN_RD_A, &sites[0].7, &ra))
+            .await?;
+        b.provision_flags(&dp_pe(B, VPN_RD_B, &sites[1].7, &rb))
+            .await?;
+        super::srv6::wait_up(a, b, (ca, cb), (sites[0].6, sites[1].6)).await?;
+    } else {
+        a.provision_flags(&dp_pe(A, VPN_RD_A, &sites[0].7, &[]))
+            .await?;
+        b.provision_flags(&dp_pe(B, VPN_RD_B, &sites[1].7, &[]))
+            .await?;
+        a.wait(&dp_pop(VPN_LABEL)).await?;
+        b.wait(&dp_pop(VPN_LABEL)).await?;
+        a.wait(&dp_labelled(sites[0].6, VPN_LABEL, IP_B.s()))
+            .await?;
+        b.wait(&dp_labelled(sites[1].6, VPN_LABEL, IP_A.s()))
+            .await?;
+    }
     if v6 {
         // #1969: the PE's eth1 address (`nos-interfaced`) can land after the CE's
         // first NS: the CE's neighbour entry for the PE then sits in FAILED, the
@@ -7899,7 +7924,7 @@ async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
 }
 
 /// Removes `vpn_dp_setup`'s hosts and networks.
-async fn vpn_dp_teardown(w: &World) {
+pub(super) async fn vpn_dp_teardown(w: &World) {
     for host in [CE_HOST, H_HOST] {
         w.dock.container_remove(host).await;
     }
@@ -10251,7 +10276,7 @@ fn bond_flags(name: &str, esi: bool, member: &str) -> Vec<String> {
 }
 
 /// Runs a shell script in an end-host container; errors on a non-zero exit.
-async fn host_sh(w: &World, host: &str, script: &str) -> anyhow::Result<String> {
+pub(super) async fn host_sh(w: &World, host: &str, script: &str) -> anyhow::Result<String> {
     let (code, out) = w.dock.exec(host, &["sh", "-c", script]).await?;
     if code != 0 {
         bail!("{host}: `{script}` exited {code}: {}", out.trim());
@@ -11677,7 +11702,7 @@ async fn bridge_port_state(
 /// A ping that needs over `SLOW_PING` tries dumps the CE's and its PE's
 /// addresses, neighbours and routes once (#1969), so a slow data plane names
 /// its cause in the log instead of only failing.
-async fn ping_until(w: &World, host: &str, ip: &str, secs: u32) -> anyhow::Result<()> {
+pub(super) async fn ping_until(w: &World, host: &str, ip: &str, secs: u32) -> anyhow::Result<()> {
     const SLOW_PING: u32 = 4;
     let mut last = String::new();
     let mut dumped = false;

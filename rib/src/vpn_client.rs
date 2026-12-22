@@ -61,6 +61,7 @@ mod tests {
 
     fn route(prefix: &str, label: u32) -> VpnPrefix {
         VpnPrefix {
+            srv6: None,
             rd: [0, 0, 0, 0, 0, 0, 0, 1],
             prefix: prefix.parse().unwrap(),
             labels: vec![label],

@@ -1168,6 +1168,7 @@ mod tests {
             e.pending_restart = Some((Phase::Restarting, true));
             e.set_config(
                 Some(InstanceCfg {
+                    srv6_locators: Vec::new(),
                     system_id: SystemId([0, 0, 0, 0, 0, 1]),
                     areas: vec![vec![0x49, 0, 1]],
                     hostname: None,

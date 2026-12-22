@@ -316,6 +316,9 @@ impl BgpRib {
         let local = |r: VpnPrefix| {
             let mut route = decision::redistributed_route();
             route.extended_communities = r.ext_communities;
+            if let Some(sid) = &r.srv6 {
+                route.unknown = std::sync::Arc::from([crate::vpn::srv6::encode(sid)]);
+            }
             (
                 (r.rd, r.prefix),
                 VpnRoute {
@@ -337,6 +340,7 @@ impl BgpRib {
                 if let Some(old) = slot.get(&k)
                     && old.labels == v.labels
                     && old.route.extended_communities == v.route.extended_communities
+                    && old.route.unknown == v.route.unknown
                 {
                     v.route.received_at = old.route.received_at;
                 }

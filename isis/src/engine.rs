@@ -68,6 +68,8 @@ pub struct InstanceCfg {
     pub lfa: bool,
     /// RFC 7490 remote LFA.
     pub remote_lfa: bool,
+    /// `SRv6` locators of the instance's routing table (RFC 9352, #1862).
+    pub srv6_locators: Vec<ipnet::Ipv6Net>,
 }
 
 /// What a circuit tells the engine about itself.
@@ -1333,6 +1335,7 @@ mod tests {
 
     fn cfg(n: u8) -> InstanceCfg {
         InstanceCfg {
+            srv6_locators: Vec::new(),
             system_id: sid(n),
             areas: vec![vec![0x49, 0, 1]],
             hostname: Some(format!("r{n}")),

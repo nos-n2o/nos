@@ -645,6 +645,7 @@ async fn isis_remote_lfa_without_sr_asks_for_the_tunnel_device() {
 fn vpn_cfg(label: Option<u32>) -> Config {
     let mut cfg = base_cfg();
     cfg.routing_tables[0].vpn = nos_proto::RoutingTableVpn {
+        srv6_locator: None,
         rd: Some("65000:1".into()),
         route_targets_import: vec![],
         route_targets_export: vec!["65000:1".into()],

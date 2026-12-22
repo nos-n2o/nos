@@ -188,3 +188,9 @@ A `PushBgpRoutes` `Full` larger than one frame arrives as `FullPart`s plus a clo
 - A lost source keeps the leaked routes (reconnect with backoff up to 30 s); the owner leaves with the import (`retain_igp_owners`). Each import is also a startup-hold source (`configured_igp_owners`).
 - A leaked route never resolves a next hop (`resolving_best`) and is never redistributed.
 
+## SRv6 (#1862)
+
+- `RibDriver::sync_srv6(table, sids)` converges the `seg6local` routes this table owns: `End` and `End.X` of its locators (in its own table), `End.DT46` of its VPN (in the underlay table, `vrftable` = this table). Routes carry protocol 201, so the `apply` dump-diff (protocol 200) never touches them; the driver keeps the installed `(table, SID)` list per caller and removes what a later call leaves out. Log milestones `srv6-sid-installed` and `srv6-sid-removed`.
+- The VRF SID function is the allocated VPN label (`vpn::resolve`), so a VRF with `vpn srv6 locator` still allocates a label but skips `sync_mpls` and exports `labels=[3]` (implicit null) with the SID.
+- A `Vpn` path with an SID becomes a `NextHop` built by `NextHop::srv6`: `labels` hold `SRV6_LABEL_MARK` then the four 32-bit words of the SID (`ponytail:` a field of its own when a hop needs both labels and an SID). `build_route` installs it as `encap seg6 mode encap.red segs 1 [ SID ]` (never a nexthop group) and emits `RouteChanged`; `labels_of` reads it back.
+- Needed sysctls: `net.vrf.strict_mode` and `net.ipv6.conf.all.seg6_enabled` (read, written only when 0).

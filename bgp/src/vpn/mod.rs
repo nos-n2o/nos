@@ -5,6 +5,7 @@
 
 mod ext_comm;
 mod nlri;
+pub mod srv6;
 mod vrf;
 
 pub use crate::evpn::{format_ext_community, format_rd, Rd};

@@ -940,6 +940,7 @@ mod tests {
         }];
         let mut cfg = config_with(vec![agg]);
         cfg.routing_tables = vec![crate::schema::RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,

@@ -171,7 +171,7 @@ fn pes_of(imports: Option<&HashMap<String, VpnImport>>) -> HashSet<IpAddr> {
     imports
         .into_iter()
         .flat_map(HashMap::values)
-        .flat_map(|i| i.paths.iter().map(|p| p.pe))
+        .flat_map(|i| i.paths.iter().map(|p| p.srv6.map_or(p.pe, IpAddr::V6)))
         .collect()
 }
 
@@ -273,11 +273,13 @@ fn build_route(
         .paths
         .iter()
         .filter_map(|p| {
-            let Some(hop) = resolved.get(&p.pe) else {
+            // An SRv6 path is reached through its SID's locator route.
+            let Some(hop) = resolved.get(&p.srv6.map_or(p.pe, IpAddr::V6)) else {
                 debug!(table = %table, prefix = %prefix, next_hop = %p.pe, "vpn route withheld, pe next hop unresolved in the underlay");
                 return None;
             };
             Some(VpnPath {
+                srv6_sid: p.srv6,
                 pe_next_hop: p.pe,
                 rd: format_rd(&p.rd),
                 gateway: hop.gateway,
@@ -408,6 +410,7 @@ mod tests {
 
     fn path(pe: &str, label: u32) -> VpnImportPath {
         VpnImportPath {
+            srv6: None,
             pe: ip(pe),
             labels: vec![label],
             rd: [0, 0, 0xfd, 0xe9, 0, 0, 0, 1],
@@ -505,6 +508,7 @@ mod tests {
         assert_eq!(
             r.paths,
             vec![VpnPath {
+                srv6_sid: None,
                 pe_next_hop: ip("192.0.2.1"),
                 rd: "65001:1".to_string(),
                 gateway: ip("10.0.0.1"),

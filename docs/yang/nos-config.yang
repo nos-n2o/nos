@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-20 {
+  revision 2026-12-21 {
     description "Generated.";
   }
 
@@ -898,6 +898,10 @@ module nos-config {
         type string;
         description "Set the Site of Origin of the table's CE site.";
       }
+      leaf srv6_locator {
+        type string;
+        description "Export the table's VPN routes over SRv6 with a SID of a locator.";
+      }
     }
     container distance {
       description "Set the administrative distance of each route source in this table.";
@@ -1060,6 +1064,48 @@ module nos-config {
         leaf peg {
           type boolean;
           description "Act as PIM/EVPN Gateway (RFC 9625 section 6.1.4).";
+        }
+      }
+    }
+    list srv6_locators {
+      key "name";
+      description "Define an SRv6 locator of the table (RFC 8986).";
+      leaf name {
+        type string;
+      }
+      leaf prefix {
+        type inet:ip-prefix;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      leaf block_len {
+        type uint8;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      leaf node_len {
+        type uint8;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      leaf function_len {
+        type uint8;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      leaf argument_len {
+        type uint8;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      leaf end {
+        type boolean;
+        description "Define an SRv6 locator of the table (RFC 8986).";
+      }
+      list end_x {
+        key "interface";
+        description "Add a static End.X SID cross-connecting to a neighbour.";
+        leaf interface {
+          type string;
+        }
+        leaf next_hop {
+          type inet:ip-address;
+          description "Add a static End.X SID cross-connecting to a neighbour.";
         }
       }
     }

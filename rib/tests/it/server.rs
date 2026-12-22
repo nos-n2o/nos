@@ -540,6 +540,7 @@ async fn push_vpn_full_past_max_frame_is_chunked_and_applied_atomically() {
         .map(|i| VpnRoute {
             prefix: nos_proto::IpNet::new(v6(i), 112).unwrap(),
             paths: vec![VpnPath {
+                srv6_sid: None,
                 pe_next_hop: v6(N + 1),
                 rd: "4294967295:65535".into(),
                 gateway: v6(N + 2),

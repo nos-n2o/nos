@@ -116,6 +116,7 @@ mod tests {
         RoutingTable {
             name: name.to_string(),
             vpn: RoutingTableVpn {
+                srv6_locator: None,
                 rd: Some(format!("65000:{}", name.len())),
                 route_targets_import: import.iter().map(ToString::to_string).collect(),
                 route_targets_export: vec!["65000:9".to_string()],

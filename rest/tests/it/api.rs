@@ -2230,6 +2230,7 @@ async fn bgp_vpn_routes_pass_the_family_and_rd_through() {
             limit,
         } => BgpEvent::VpnRoutesPage {
             routes: vec![nos_proto::VpnRouteSummary {
+                srv6_sid: None,
                 peer: "192.0.2.1".parse().unwrap(),
                 rd: rd.unwrap_or_default(),
                 prefix: family.to_string(),

@@ -476,6 +476,7 @@ mod vpn_staging_tests {
 
     fn route(i: u8) -> VpnPrefix {
         VpnPrefix {
+            srv6: None,
             rd: [0; 8],
             prefix: nos_proto::IpNet::new([10, i, 0, 0].into(), 24).unwrap(),
             labels: vec![1000],

@@ -40,6 +40,8 @@ pub struct VpnImportPath {
     pub pe: IpAddr,
     pub labels: Vec<u32>,
     pub rd: Rd,
+    /// The `SRv6` service SID of the path (RFC 9252), when it carries one.
+    pub srv6: Option<std::net::Ipv6Addr>,
 }
 
 /// A path a VRF refused by Site of Origin: (table, RD, prefix, Site of Origin).
@@ -198,15 +200,16 @@ impl BgpRib {
                 pe: r.route.next_hop?,
                 labels: r.labels.clone(),
                 rd: k.0,
+                srv6: crate::vpn::srv6::decode(&r.route.unknown).map(|s| s.sid),
             };
             if !paths
                 .iter()
-                .any(|p| (p.pe, &p.labels) == (path.pe, &path.labels))
+                .any(|p| (p.pe, &p.labels, p.srv6) == (path.pe, &path.labels, path.srv6))
             {
                 paths.push(path);
             }
         }
-        paths.sort_by(|a, b| (a.pe, &a.labels).cmp(&(b.pe, &b.labels)));
+        paths.sort_by(|a, b| (a.pe, &a.labels, a.srv6).cmp(&(b.pe, &b.labels, b.srv6)));
         Some(VpnImport { paths })
     }
 }
