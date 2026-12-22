@@ -11060,7 +11060,7 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&fb(&[])).await?;
     // A bridge built from nothing (`ospfv3` starts a fresh lab) can miss the
     // first 10 s reconcile tick, and the 40 s wait timer follows: over 60 s.
-    a.wait_n_pat(crate::events::Cursor::START, &full, 1, 90)
+    a.wait_n_pat(crate::events::Cursor::START, &full, 1, 150)
         .await?;
     let (before, rejects) = (
         a.count_pat(crate::events::Cursor::START, &full),
@@ -11068,11 +11068,11 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     );
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
-    a.wait_new(&reject, rejects, 90).await?;
+    a.wait_new(&reject, rejects, 150).await?;
     a.assert_count_pat(&full, before)?;
     log("eth0 mtu 1400 on router-b too");
     b.provision_flags(&fb(&["--mtu", "1400"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 90)
+    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 150)
         .await?;
     log("clearing both eth0 mtus");
     let before = a.count_pat(crate::events::Cursor::START, &full);
@@ -11105,15 +11105,15 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     );
     a.provision_flags(&fa(&["--clear-mtu"])).await?;
     b.provision_flags(&fb(&["--clear-mtu"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 90)
+    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 150)
         .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &full_b, (before_b) + 1, 90)
+    b.wait_n_pat(crate::events::Cursor::START, &full_b, (before_b) + 1, 150)
         .await?;
     // The restarted bridge links must have left Waiting (DR/BDR elected)
     // before the next phase starts.
-    b.wait_n_pat(crate::events::Cursor::START, &dr, (dr0) + 1, 90)
+    b.wait_n_pat(crate::events::Cursor::START, &dr, (dr0) + 1, 150)
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &backup, (backup0) + 1, 90)
+    a.wait_n_pat(crate::events::Cursor::START, &backup, (backup0) + 1, 150)
         .await?;
     // The bridge MTU reaches each daemon a resync or two apart, and every
     // change restarts the link into Waiting: leave only once no link

@@ -32,6 +32,21 @@ s.bind(("eth2", 0x8809))
 # With argument "tagged" the same LACPDUs carry an in-band 802.1Q tag (vlan 100),
 # which the veth moves into skb metadata: nos-lacpd must ignore them (#690).
 tag = struct.pack(">HH", 0x8100, 100) if sys.argv[1:] == ["tagged"] else b""
+
+
+def send_retry(frame):
+    # ENETDOWN (100) / ENOBUFS (105): the veth is still cycling or its tx queue is full right
+    # after a bond change; the frame is the stimulus, so send it again.
+    for _ in range(50):
+        try:
+            return s.send(frame)
+        except OSError as e:
+            if e.errno not in (100, 105):
+                raise
+            time.sleep(0.2)  # pace: send retry interval is the stimulus
+    return s.send(frame)
+
+
 for _ in range(4 if tag else 10):
-    s.send(dst + mac + tag + struct.pack(">H", 0x8809) + pdu)
+    send_retry(dst + mac + tag + struct.pack(">H", 0x8809) + pdu)
     time.sleep(1)  # pace: send interval is the stimulus

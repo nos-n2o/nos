@@ -90,7 +90,8 @@ ospf-opaque 150
 ospfv3 180
 ospfv3-asbr 120
 ospfv3-graceful-restart 190
-ospfv3-mtu-mismatch 180
+# ospfv3-mtu-mismatch: the bridge adjacency waits out the 40 s wait timer after each restart; the failure bound is 150 s per wait (#2035)
+ospfv3-mtu-mismatch 300
 ospfv3-instance-id 190
 ospfv3-bfd 210
 ospfv3-dr 70
