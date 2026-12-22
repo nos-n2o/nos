@@ -4370,6 +4370,21 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPF_ROUTER_ID),
         ],
     );
+    // The helper only helps a neighbour it holds Full: a must be Full with b, and b with a and
+    // FRR, before b restarts (the old log barrier gave this time by accident).
+    let full_ab = pat(
+        "ospf-neighbor-reached-full",
+        &[
+            kv("link", &format!("broadcast-domain:{BD}")),
+            kv("neighbor", OSPF_ROUTER_ID_B),
+        ],
+    );
+    a.wait_pat(crate::events::Cursor::START, &full_ab, 90)
+        .await?;
+    b.wait_pat(crate::events::Cursor::START, &full_f, 90)
+        .await?;
+    b.wait_pat(crate::events::Cursor::START, &full_a, 90)
+        .await?;
     let (dr0, other0, out0, ff0, fa0, helped0) = (
         b.count_pat(crate::events::Cursor::START, &dr_pat),
         b.count_pat(crate::events::Cursor::START, &dr_other),

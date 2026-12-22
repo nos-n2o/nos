@@ -359,7 +359,12 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         "a listener on bd-c behind router-a: {G_LOCAL} is routed locally, router-b gets no copy"
     ));
     join(w, a, RCV_C, &["igmp3", HL, "10.203.0.9", G_LOCAL], G_LOCAL).await?;
-    let (got, ttl) = stream(w, (SRC, HL), (RCV_C, HL), SOURCE, G_LOCAL, 50).await?;
+    let (mut got, mut ttl) = stream(w, (SRC, HL), (RCV_C, HL), SOURCE, G_LOCAL, 50).await?;
+    if got == 0 {
+        // The first packets of a new (S,G) wait for the RPF lookup and the mroute install
+        // (the IPv6 step below repeats the stream the same way): send the stream once more.
+        (got, ttl) = stream(w, (SRC, HL), (RCV_C, HL), SOURCE, G_LOCAL, 50).await?;
+    }
     if got < 47 || ttl != 7 {
         bail!("router-a's bd-c listener got {got} of 50 packets with ttl {ttl} (want ttl 7)");
     }

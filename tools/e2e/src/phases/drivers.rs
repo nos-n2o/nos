@@ -1197,8 +1197,11 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // The injector sends from router-b's eth1: it must be settled too, or the
     // send fails ENETDOWN while the bond re-enslavement still cycles the link
     // (#1332, run 4). The script also retries ENETDOWN.
-    lacp_settled(a, 0).await?;
-    lacp_settled(b, 0).await?;
+    // timer: `nos-lacpd` coalesces member pushes to one per second (`PUSH_COALESCE`), so a
+    // member change decided before the settle can still reach `nos-interfaced` up to 1 s
+    // later: hold 1.5 s before the cursor below.
+    lacp_settled(a, 1500).await?;
+    lacp_settled(b, 1500).await?;
     let loop_pattern = pat(
         "lacp-loopback-detected-ignoring-own-lacpdus",
         &[kv("interface", "eth1")],
