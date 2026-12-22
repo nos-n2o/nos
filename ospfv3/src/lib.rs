@@ -23,6 +23,7 @@ pub mod server;
 pub mod socket;
 pub mod spf;
 pub mod sr;
+pub mod srv6;
 
 /// Daemon name in the shared `link_client` log lines.
 pub const DAEMON: &str = "ospfv3";

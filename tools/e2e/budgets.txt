@@ -44,6 +44,7 @@ flowspec 80
 vpn 150
 vpn-export 70
 vpn-export-chunked 70
+srv6-ospfv3 240
 evpn-fdb 120
 evpn-esi 190
 evpn-esi-srl 240
@@ -75,6 +76,7 @@ ospf-aging 80
 ospf-throttle 210
 ospf-push-chunked 80
 ospfv3-lsinfinity-asbr 90
+srv6-ospfv3-abr 150
 ospfv3-flood 170
 ospf-stub 140
 ospf-nssa 140

@@ -7767,20 +7767,26 @@ pub(crate) async fn mpls_ready(w: &World, routers: &[&str]) -> anyhow::Result<()
 /// `v6` gives the CEs IPv6 addresses (and the PEs IPv6 `eth1` addresses)
 /// instead of IPv4: the VPN session itself stays IPv4.
 async fn vpn_dp_setup(w: &mut World, v6: bool) -> anyhow::Result<()> {
-    vpn_dp_setup_with(w, v6, false).await
+    vpn_dp_setup_with(w, v6, None).await.map(|_| ())
 }
 
 /// `vpn_dp_setup`, with `srv6` the PEs export over `SRv6` (#1862,
 /// `super::srv6`) instead of MPLS: no label waits, the `SRv6` sysctls instead
-/// of the MPLS ones, a locator and an IS-IS underlay in each PE's config.
-pub(super) async fn vpn_dp_setup_with(w: &mut World, v6: bool, srv6: bool) -> anyhow::Result<()> {
+/// of the MPLS ones, a locator and the given underlay (IS-IS or `OSPFv3`,
+/// #2029) in each PE's config. Returns each PE's event cursor from before the
+/// PE config, so a caller can wait on what the setup caused.
+pub(super) async fn vpn_dp_setup_with(
+    w: &mut World,
+    v6: bool,
+    srv6: Option<super::srv6::Underlay>,
+) -> anyhow::Result<(crate::events::Cursor, crate::events::Cursor)> {
     w.start_many(vec![(A, Some(dp_base(A)), &[]), (B, Some(dp_base(B)), &[])])
         .await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
 
-    if srv6 {
+    if srv6.is_some() {
         super::srv6::srv6_ready(w, &["router-a", "router-b"]).await?;
     } else {
         mpls_ready(w, &["router-a", "router-b"]).await?;
@@ -7887,13 +7893,16 @@ pub(super) async fn vpn_dp_setup_with(w: &mut World, v6: bool, srv6: bool) -> an
     }
 
     log("each PE's VRF gets vpn and its CE-facing eth1");
-    if srv6 {
-        let (fa, fb) = (super::srv6::pe_flags(0), super::srv6::pe_flags(1));
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
+    if let Some(underlay) = srv6 {
+        let (fa, fb) = (
+            super::srv6::pe_flags(0, underlay),
+            super::srv6::pe_flags(1, underlay),
+        );
         let (ra, rb): (Vec<&str>, Vec<&str>) = (
             fa.iter().map(String::as_str).collect(),
             fb.iter().map(String::as_str).collect(),
         );
-        let (ca, cb) = (a.events.cursor(), b.events.cursor());
         a.provision_flags(&dp_pe(A, VPN_RD_A, &sites[0].7, &ra))
             .await?;
         b.provision_flags(&dp_pe(B, VPN_RD_B, &sites[1].7, &rb))
@@ -7920,7 +7929,7 @@ pub(super) async fn vpn_dp_setup_with(w: &mut World, v6: bool, srv6: bool) -> an
             ping_until(w, host, gw6.s(), 30).await?;
         }
     }
-    Ok(())
+    Ok((ca, cb))
 }
 
 /// Removes `vpn_dp_setup`'s hosts and networks.

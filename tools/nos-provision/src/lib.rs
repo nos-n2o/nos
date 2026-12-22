@@ -1328,6 +1328,10 @@ pub struct Args {
     #[arg(long)]
     pub vpn_srv6_locator: Option<String>,
 
+    /// Removes every locator of `--routing-table` (#2029).
+    #[arg(long)]
+    pub srv6_clear: bool,
+
     /// Adds this address to `--vpn-table`'s loopback (`loopback-<vpn-table>`,
     /// ensured): a connected route in the VRF to export.
     #[arg(long)]
@@ -2801,6 +2805,17 @@ fn distance_ops(args: &Args) -> Vec<ConfigOp> {
 
 /// `--srv6-locator` and friends: the locator of `--routing-table`.
 fn srv6_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
+    if args.srv6_clear {
+        return Ok(vec![
+            ConfigOp::RoutingTable(RoutingTableOp::Ensure {
+                name: args.routing_table.clone(),
+            }),
+            ConfigOp::RoutingTable(RoutingTableOp::SetSrv6Locators {
+                name: args.routing_table.clone(),
+                locators: Vec::new(),
+            }),
+        ]);
+    }
     let (Some(name), Some(prefix)) = (&args.srv6_locator, args.srv6_prefix) else {
         return Ok(Vec::new());
     };
