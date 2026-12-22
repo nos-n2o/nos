@@ -1,3 +1,4 @@
+use crate::driver::srv6;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -801,6 +802,49 @@ fn evpn_target(rib: &Rib) -> EvpnTarget {
     }
 }
 
+/// The local SIDs of `table` (#1862): `End` and `End.X` of its locators, and
+/// the End.DT46 SID of its own VPN, looked up in the underlay.
+fn srv6_sids(cfg: &Config, table: &str, vpn: Option<&vpn::VrfExport>) -> Vec<srv6::LocalSid> {
+    let mut out = Vec::new();
+    for l in cfg
+        .routing_tables
+        .iter()
+        .filter(|t| t.name == table)
+        .flat_map(|t| &t.srv6_locators)
+    {
+        if l.end {
+            out.extend(l.sid(1).map(|sid| srv6::LocalSid {
+                sid,
+                action: srv6::SidAction::End,
+                in_table: None,
+            }));
+        }
+        for (i, x) in l.end_x.iter().enumerate() {
+            let (std::net::IpAddr::V6(next_hop), Some(sid)) =
+                (x.next_hop, u32::try_from(i + 2).ok().and_then(|f| l.sid(f)))
+            else {
+                continue;
+            };
+            out.push(srv6::LocalSid {
+                sid,
+                action: srv6::SidAction::EndX {
+                    next_hop,
+                    interface: x.interface.clone(),
+                },
+                in_table: None,
+            });
+        }
+    }
+    if let Some((v, sid)) = vpn.and_then(|v| Some((v, v.srv6?.sid))) {
+        out.push(srv6::LocalSid {
+            sid,
+            action: srv6::SidAction::Dt46,
+            in_table: v.underlay.clone(),
+        });
+    }
+    out
+}
+
 /// What `vpn_client` exports (`vpn::originated`), once `vpn` resolves, its
 /// label is known and the driver programmed it (`RibDriver::sync_mpls`: a
 /// label the kernel cannot pop would black-hole the traffic, so nothing is
@@ -816,14 +860,24 @@ async fn vpn_export(
     let resolved = vpn::resolve(cfg, table, |reserved| {
         crate::driver::table_registry::ensure_label(registry, table, reserved)
     });
+    let sids = srv6_sids(cfg, table, resolved.as_ref().ok().and_then(Option::as_ref));
+    let srv6_ok = match driver.sync_srv6(table, &sids).await {
+        Ok(()) => true,
+        Err(e) => {
+            error!(table = %table, error = %e, "srv6 sids not programmed, vpn export withheld");
+            false
+        }
+    };
     let mpls = match &resolved {
-        Ok(v) => v.as_ref().map(|v| Mpls {
+        Ok(v) => v.as_ref().filter(|v| v.srv6.is_none()).map(|v| Mpls {
             label: v.label,
             underlay: v.underlay.clone(),
         }),
         Err(_) => None,
     };
-    let programmed = if resolved.is_ok() {
+    let programmed = if matches!(&resolved, Ok(Some(v)) if v.srv6.is_some()) {
+        srv6_ok
+    } else if resolved.is_ok() {
         match driver.sync_mpls(table, mpls.as_ref()).await {
             Ok(()) => true,
             Err(e) => {
@@ -1580,6 +1634,7 @@ mod tests {
     #[test]
     fn no_redistribute_rule_publishes_bgp_instance_with_empty_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1609,6 +1664,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1651,6 +1707,7 @@ mod tests {
     #[test]
     fn active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1702,6 +1759,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv6_routes_too() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1795,6 +1853,7 @@ mod tests {
     #[test]
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1825,6 +1884,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1873,6 +1933,7 @@ mod tests {
             metric_type: None,
         };
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -1917,6 +1978,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -2175,6 +2237,7 @@ mod tests {
     #[test]
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,
@@ -2221,6 +2284,7 @@ mod tests {
     #[test]
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
             description: None,

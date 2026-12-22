@@ -156,6 +156,13 @@ pub enum RoutingTableOp {
         /// Name of the routing table this op targets.
         name: String,
     },
+    /// Sets (replaces) the table's `SRv6` locators (#1862).
+    SetSrv6Locators {
+        /// Name of the routing table this op targets.
+        name: String,
+        /// The locators; an empty list removes them.
+        locators: Vec<crate::schema::Srv6Locator>,
+    },
     /// Sets (replaces) the table's whole administrative-distance section.
     SetDistance {
         /// Name of the routing table this op targets.
@@ -317,6 +324,12 @@ impl RoutingTableOp {
                 find_table_mut(config, name)?.vpn = vpn.clone();
                 Ok(())
             }
+            RoutingTableOp::SetSrv6Locators { name, locators } => {
+                find_table_mut(config, name)?
+                    .srv6_locators
+                    .clone_from(locators);
+                Ok(())
+            }
             RoutingTableOp::SetDistance { name, distance } => {
                 find_table_mut(config, name)?.distance = distance.clone();
                 Ok(())
@@ -346,6 +359,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
@@ -381,6 +395,7 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             routing_tables: vec![RoutingTable {
+                srv6_locators: Vec::new(),
                 import_routes: Vec::new(),
                 multicast_routing: crate::schema::MulticastRouting::default(),
                 description: None,

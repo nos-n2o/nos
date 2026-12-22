@@ -174,6 +174,7 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         sr: cfg.segment_routing.clone(),
         lfa: cfg.lfa,
         remote_lfa: cfg.remote_lfa,
+        srv6_locators: cfg.srv6_locators.clone(),
     })
 }
 
@@ -312,6 +313,7 @@ mod tests {
 
     fn cfg() -> InstanceCfg {
         InstanceCfg {
+            srv6_locators: Vec::new(),
             system_id: SystemId([0, 0, 0, 0, 0, 1]),
             areas: vec![vec![0x49, 0, 1]],
             hostname: Some("r1".into()),

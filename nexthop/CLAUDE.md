@@ -12,6 +12,8 @@ Hand-encoded Linux nexthop netlink over a plain `NETLINK_ROUTE` socket (`netlink
 - Decoding skips unknown attributes (the kernel adds them); MPLS labels are read only when `NHA_ENCAP_TYPE` is `LWTUNNEL_ENCAP_MPLS`.
 
 ## uapi values (private `consts.rs`)
+`seg6.rs` (#1862) is the pure `seg6local` `RTA_ENCAP` encoder (`End`, `End.X`, `End.DT46`; `netlink-packet-route` has no such variant): `local_attrs`, `local_encap`, `parse_local`.
+
 
 | Value | Header |
 |---|---|

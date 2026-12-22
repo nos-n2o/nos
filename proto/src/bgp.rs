@@ -561,6 +561,10 @@ pub struct VpnRouteSummary {
     /// can send several copies of one (RD, prefix) (#1133).
     #[serde(default)]
     pub path_id: Option<u32>,
+    /// The `SRv6` service SID of the path (RFC 9252), when it carries one.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub srv6_sid: Option<std::net::Ipv6Addr>,
 }
 
 /// One RFC 8277 labeled-unicast path, for `show bgp ipv4|ipv6 labeled-unicast`.
@@ -817,6 +821,24 @@ pub struct VpnPrefix {
     pub labels: Vec<u32>,
     /// The export Route Targets as RFC 4360 extended communities.
     pub ext_communities: Vec<u64>,
+    /// The VRF's `SRv6` service SID (RFC 9252, #1862), sent in the BGP
+    /// Prefix-SID attribute; `labels` then holds implicit null.
+    pub srv6: Option<Srv6Sid>,
+}
+
+/// An `SRv6` SID with its structure (RFC 9252 section 3.2.1), in bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Srv6Sid {
+    /// The SID.
+    pub sid: std::net::Ipv6Addr,
+    /// Locator block length.
+    pub block_len: u8,
+    /// Locator node length.
+    pub node_len: u8,
+    /// Function length.
+    pub function_len: u8,
+    /// Argument length.
+    pub argument_len: u8,
 }
 
 /// `RedistributeVpnPrefixes`' payload: `Full` on connect, then `Add`/`Remove`.
@@ -1499,6 +1521,7 @@ mod tests {
 
     fn vpn(i: u8, rts: usize) -> VpnPrefix {
         VpnPrefix {
+            srv6: None,
             rd: [0, 0, 0, 0, 0, 0, 0, 1],
             prefix: IpNet::new(IpAddr::from([10, i, 0, 0]), 24).unwrap(),
             labels: vec![1000],

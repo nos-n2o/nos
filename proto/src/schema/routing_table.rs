@@ -328,6 +328,107 @@ pub struct RoutingTableVpn {
     #[serde(default)]
     #[cli(topic = RoutingTableVpnSiteOfOrigin, words = "site-of-origin")]
     pub site_of_origin: Option<String>,
+    /// Name of a `Srv6Locator` of the underlay table (the one of
+    /// `bgp_instance`): the table's routes are exported with an End.DT46 SID
+    /// of that locator instead of an MPLS label (RFC 9252, #1862).
+    #[serde(default)]
+    #[cli(topic = RoutingTableVpnSrv6Locator, words = "srv6 locator")]
+    pub srv6_locator: Option<String>,
+}
+
+/// The placeholder a new `Srv6EndX` starts from.
+impl Default for Srv6EndX {
+    fn default() -> Self {
+        Self {
+            interface: String::new(),
+            next_hop: IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+        }
+    }
+}
+
+/// An `SRv6` locator (RFC 8986 section 3.1) of a routing table: a /N IPv6
+/// prefix the node owns, split into block, node, function and argument parts.
+/// SIDs are the locator prefix plus a function number.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]
+pub struct Srv6Locator {
+    /// Locator name; the key.
+    #[cli(key)]
+    pub name: String,
+    /// The locator prefix (block + node bits), for example `fc00:0:1::/48`.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ipv6_net))]
+    #[cli(topic = RoutingTableSrv6Locator)]
+    pub prefix: ipnet::Ipv6Net,
+    /// Bits of the SID block (RFC 8986 section 3.1): 1-64.
+    #[cli(topic = RoutingTableSrv6Locator)]
+    pub block_len: u8,
+    /// Bits of the node part; `block-len + node-len` is the prefix length.
+    #[cli(topic = RoutingTableSrv6Locator)]
+    pub node_len: u8,
+    /// Bits of the function part (default 16).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6Locator)]
+    pub function_len: Option<u8>,
+    /// Bits of the argument part (default 0).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6Locator)]
+    pub argument_len: Option<u8>,
+    /// Install the node SID `End` (function 1).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6Locator, words = "end")]
+    pub end: bool,
+    /// Static `End.X` SIDs, one per adjacency (function 2 and up, in order).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6EndX, words = "end-x")]
+    pub end_x: Vec<Srv6EndX>,
+}
+
+impl Srv6Locator {
+    /// `function_len`, default 16.
+    #[must_use]
+    pub fn function_bits(&self) -> u8 {
+        self.function_len.unwrap_or(16)
+    }
+
+    /// `argument_len`, default 0.
+    #[must_use]
+    pub fn argument_bits(&self) -> u8 {
+        self.argument_len.unwrap_or(0)
+    }
+
+    /// The SID of `function` in this locator (RFC 8986): the prefix with the
+    /// function number written right after the node bits. `None` when the
+    /// number does not fit `function_len`.
+    #[must_use]
+    pub fn sid(&self, function: u32) -> Option<std::net::Ipv6Addr> {
+        let net = self.prefix;
+        let f = u32::from(self.function_bits());
+        if f == 0 || f > 32 || (f < 32 && function >> f != 0) {
+            return None;
+        }
+        let at = u32::from(self.block_len) + u32::from(self.node_len);
+        let shift = 128u32.checked_sub(at + f)?;
+        Some(std::net::Ipv6Addr::from(
+            u128::from(net.network()) | (u128::from(function) << shift),
+        ))
+    }
+}
+
+/// One static `End.X` SID of a locator: cross-connect to a neighbour over an
+/// interface of the table.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct Srv6EndX {
+    /// The interface the packet leaves over; the key.
+    #[cli(key)]
+    pub interface: String,
+    /// The neighbour's IPv6 address on that interface.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cli(topic = RoutingTableSrv6EndX)]
+    pub next_hop: IpAddr,
 }
 
 /// Administrative distance per route source (lower wins between sources of
@@ -514,6 +615,11 @@ pub struct RoutingTable {
     #[garde(skip)]
     #[cli(topic = RoutingTableMulticastRouting, words = "multicast-routing")]
     pub multicast_routing: crate::schema::MulticastRouting,
+    /// `SRv6` locators of this table (#1862); checked by `valid_srv6_locators`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RoutingTableSrv6Locator, words = "srv6-locator")]
+    pub srv6_locators: Vec<Srv6Locator>,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -662,6 +768,7 @@ pub(crate) fn valid_redistribute_rules(tables: &[RoutingTable], ctx: &Config) ->
     }
     for table in tables {
         valid_table_evpn(table, ctx)?;
+        valid_srv6_locators(table, ctx)?;
         valid_table_vpn(table, ctx)?;
         valid_route_imports(table, tables, ctx)?;
     }
@@ -900,6 +1007,19 @@ fn valid_table_vpn(table: &RoutingTable, ctx: &Config) -> garde::Result {
         return err("vpn bgp-instance must be the underlay's, not this table's own");
     }
     let others = || ctx.routing_tables.iter().filter(|t| t.name != table.name);
+    if let Some(loc) = &v.srv6_locator {
+        if v.label.is_some() {
+            return err("vpn srv6 locator and label are exclusive");
+        }
+        let found = ctx
+            .routing_tables
+            .iter()
+            .filter(|t| t.bgp_instance.as_ref() == Some(instance))
+            .any(|t| t.srv6_locators.iter().any(|l| &l.name == loc));
+        if !found {
+            return err("vpn srv6 locator is not a locator of the underlay table");
+        }
+    }
     if let Some(label) = v.label {
         if !(16..=0x000f_ffff).contains(&label) {
             return err("vpn label must be between 16 and 1048575");
@@ -911,6 +1031,53 @@ fn valid_table_vpn(table: &RoutingTable, ctx: &Config) -> garde::Result {
     let rd_of = |s: &Option<String>| s.as_deref().and_then(crate::evpn_id::parse_rd);
     if others().any(|t| rd_of(&t.vpn.rd) == Some(rd) || rd_of(&t.evpn.rd) == Some(rd)) {
         return err("vpn rd is already used by another routing table");
+    }
+    Ok(())
+}
+
+/// The table's `SRv6` locators (#1862): IPv6 prefix, the four lengths sum to
+/// at most 128 and `block + node` is the prefix length, no two locators
+/// overlap, every `End.X` names a distinct interface with an IPv6 next hop.
+fn valid_srv6_locators(table: &RoutingTable, _ctx: &Config) -> garde::Result {
+    let err = |m: &str| Err(garde::Error::new(m.to_string()));
+    for (i, l) in table.srv6_locators.iter().enumerate() {
+        let net = l.prefix;
+        if l.name.is_empty() || table.srv6_locators[..i].iter().any(|o| o.name == l.name) {
+            return err("srv6 locator names must be unique and not empty");
+        }
+        let (b, n, f, a) = (
+            u32::from(l.block_len),
+            u32::from(l.node_len),
+            u32::from(l.function_bits()),
+            u32::from(l.argument_bits()),
+        );
+        if !(1..=64).contains(&b) || n == 0 || f == 0 || f > 32 || b + n + f + a > 128 {
+            return err("srv6 locator needs block-len 1-64, node-len and function-len 1+, function-len at most 32, and block+node+function+argument at most 128");
+        }
+        if b + n != u32::from(net.prefix_len()) {
+            return err("srv6 locator block-len + node-len must equal the prefix length");
+        }
+        if net.network() != net.addr() {
+            return err("srv6 locator prefix has host bits set");
+        }
+        if table.srv6_locators[..i]
+            .iter()
+            .any(|o| o.prefix.contains(&net.network()) || net.contains(&o.prefix.network()))
+        {
+            return err("srv6 locators of one table must not overlap");
+        }
+        if l.end_x.iter().any(|x| !x.next_hop.is_ipv6())
+            || l.end_x
+                .iter()
+                .enumerate()
+                .any(|(j, x)| l.end_x[..j].iter().any(|y| y.interface == x.interface))
+        {
+            return err("srv6 end-x needs one next-hop per interface");
+        }
+        // function 1 is End, End.X take 2.., the rest is the VRFs' pool.
+        if f < 32 && l.end_x.len() + 2 >= (1usize << f) {
+            return err("srv6 end-x does not fit function-len");
+        }
     }
     Ok(())
 }
@@ -996,6 +1163,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
+            srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
             description: None,
@@ -1012,6 +1180,58 @@ mod tests {
             static_routing_instance: sri.map(str::to_string),
             redistribute: Vec::new(),
         }
+    }
+
+    fn locator(name: &str, prefix: &str, f: u8) -> Srv6Locator {
+        Srv6Locator {
+            name: name.into(),
+            prefix: prefix.parse().unwrap(),
+            block_len: 32,
+            node_len: 16,
+            function_len: Some(f),
+            argument_len: None,
+            end: true,
+            end_x: vec![],
+        }
+    }
+
+    #[test]
+    fn a_sid_is_the_prefix_plus_the_function() {
+        let l = locator("l", "fc00:0:1::/48", 16);
+        assert_eq!(l.sid(1).unwrap().to_string(), "fc00:0:1:1::");
+        assert_eq!(l.sid(1000).unwrap().to_string(), "fc00:0:1:3e8::");
+        assert_eq!(l.sid(0x1_0000), None, "does not fit 16 bits");
+        assert_eq!(locator("l", "fc00:0:1::/48", 0).sid(1), None);
+    }
+
+    #[test]
+    fn srv6_locators_are_checked() {
+        let cfg = Config::default();
+        let bad = |ls: Vec<Srv6Locator>| {
+            let mut t = table("u", None, None);
+            t.srv6_locators = ls;
+            valid_srv6_locators(&t, &cfg).is_err()
+        };
+        assert!(!bad(vec![locator("a", "fc00:0:1::/48", 16)]));
+        assert!(
+            bad(vec![locator("a", "fc00:0:1::/47", 16)]),
+            "prefix length"
+        );
+        assert!(
+            bad(vec![locator("a", "fc00:0:1::/48", 90)]),
+            "lengths over 128"
+        );
+        assert!(bad(vec![locator("a", "fc00:0:1:1::/48", 16)]), "host bits");
+        assert!(
+            bad(vec![
+                locator("a", "fc00:0:1::/48", 16),
+                locator("a", "fc00:0:2::/48", 16)
+            ]),
+            "name twice"
+        );
+        let mut x = locator("a", "fc00:0:1::/48", 16);
+        x.end_x = vec![Srv6EndX::default(), Srv6EndX::default()];
+        assert!(bad(vec![x]), "same interface twice");
     }
 
     fn ospf_instance(name: &str) -> OspfInstance {
@@ -1745,6 +1965,7 @@ mod tests {
 
     fn vpn() -> RoutingTableVpn {
         RoutingTableVpn {
+            srv6_locator: None,
             rd: Some("65000:1".to_string()),
             route_targets_import: vec!["65000:1".to_string()],
             route_targets_export: vec!["65000:1".to_string()],

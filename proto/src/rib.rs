@@ -156,6 +156,10 @@ pub struct VpnRouteInfo {
     pub pe_next_hop: IpAddr,
     /// `asn:nn` or `a.b.c.d:nn`.
     pub rd: String,
+    /// The `SRv6` service SID the route is steered to (RFC 9252, #1862).
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub srv6_sid: Option<std::net::Ipv6Addr>,
 }
 
 /// One next hop of a route: a gateway, the local kernel interface it leaves
@@ -175,6 +179,65 @@ pub struct NextHop {
     /// nexthop-group member weight; `None` is 1 (equal cost).
     #[serde(default)]
     pub weight: Option<u32>,
+}
+
+/// First entry of a `NextHop.labels` that carries an `SRv6` SID instead of an
+/// MPLS stack: no 20-bit label can equal it. The four 32-bit words of the SID
+/// follow.
+// ponytail: the SID rides in `labels` so every hop key, group form and diff
+// of nos-ribd carries it for free; a real field when a hop needs both.
+pub const SRV6_LABEL_MARK: u32 = u32::MAX;
+
+impl NextHop {
+    /// A hop encapsulating toward the `SRv6` SID `sid` (H.Encaps.Red, one
+    /// segment, no SRH) over `gateway`.
+    #[must_use]
+    pub fn srv6(gateway: IpAddr, interface_id: Option<u32>, sid: std::net::Ipv6Addr) -> Self {
+        let w = sid.octets();
+        let mut labels = vec![SRV6_LABEL_MARK];
+        labels.extend(
+            w.chunks(4)
+                .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])),
+        );
+        Self {
+            gateway,
+            interface_id,
+            labels,
+            weight: None,
+        }
+    }
+
+    /// The `SRv6` SID this hop encapsulates toward, if it is such a hop.
+    #[must_use]
+    pub fn srv6_sid(&self) -> Option<std::net::Ipv6Addr> {
+        srv6_sid_of(&self.labels)
+    }
+}
+
+/// The `NextHop.labels` carrying `sid`.
+#[must_use]
+pub fn srv6_labels(sid: std::net::Ipv6Addr) -> Vec<u32> {
+    let mut labels = vec![SRV6_LABEL_MARK];
+    labels.extend(
+        sid.octets()
+            .chunks(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])),
+    );
+    labels
+}
+
+/// The SID in `labels` when it starts with [`SRV6_LABEL_MARK`].
+#[must_use]
+pub fn srv6_sid_of(labels: &[u32]) -> Option<std::net::Ipv6Addr> {
+    let [SRV6_LABEL_MARK, words @ ..] = labels else {
+        return None;
+    };
+    let words: [u32; 4] = words.try_into().ok()?;
+    let mut octets = [0u8; 16];
+    for (chunk, word) in octets.chunks_mut(4).zip(words) {
+        chunk.copy_from_slice(&word.to_be_bytes());
+    }
+    Some(std::net::Ipv6Addr::from(octets))
 }
 
 impl From<(IpAddr, Option<u32>)> for NextHop {
@@ -718,6 +781,9 @@ pub struct VpnPath {
     pub interface_id: Option<u32>,
     /// The received label stack, outermost first.
     pub labels: Vec<u32>,
+    /// The received `SRv6` service SID (RFC 9252, #1862): the route is steered
+    /// with an `SRv6` encapsulation to it, and `gateway` is its underlay hop.
+    pub srv6_sid: Option<std::net::Ipv6Addr>,
 }
 
 /// One VPN route imported into a customer table by the underlay `nos-bgpd`
@@ -1254,6 +1320,7 @@ mod tests {
 
     fn vpn_route(i: u32, paths: usize) -> VpnRoute {
         let path = VpnPath {
+            srv6_sid: None,
             pe_next_hop: IpAddr::from([192, 0, 2, 1]),
             rd: "65001:1".into(),
             gateway: IpAddr::from([10, 0, 0, 1]),
@@ -1332,6 +1399,7 @@ mod tests {
     fn a_chunk_of_worst_case_vpn_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let path = VpnPath {
+            srv6_sid: None,
             pe_next_hop: v6(1),
             rd: "4294967295:65535".into(),
             gateway: v6(2),

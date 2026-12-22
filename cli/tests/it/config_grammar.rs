@@ -336,6 +336,7 @@ fn routing_table_vpn() {
     assert_eq!(
         cfg.routing_tables[0].vpn,
         nos_proto::RoutingTableVpn {
+            srv6_locator: None,
             rd: Some("65000:1".into()),
             route_targets_import: vec!["65000:1".into()],
             route_targets_export: vec!["65000:1".into()],

@@ -763,6 +763,7 @@ const LOCAL: &str = "10.0.0.254"; // every `reg` session's own address
 
 fn export(p: &str, label: u32) -> nos_proto::VpnPrefix {
     nos_proto::VpnPrefix {
+        srv6: None,
         rd: RD_RED,
         prefix: prefix(p),
         labels: vec![label],

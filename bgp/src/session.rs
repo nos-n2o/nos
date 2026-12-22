@@ -1381,6 +1381,7 @@ impl SessionManager {
             |c| {
                 let (k, r, best) = rib.vpn_at(c)?;
                 Some(nos_proto::VpnRouteSummary {
+                    srv6_sid: crate::vpn::srv6::decode(&r.route.unknown).map(|s| s.sid),
                     peer: c.peer,
                     rd: crate::vpn::format_rd(&k.0),
                     prefix: k.1.to_string(),
@@ -2801,6 +2802,7 @@ mod tests {
         assert_eq!(
             all[0],
             nos_proto::VpnRouteSummary {
+                srv6_sid: None,
                 peer,
                 rd: "65001:1".into(),
                 prefix: "10.10.0.0/24".into(),

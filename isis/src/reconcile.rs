@@ -66,6 +66,12 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
             .then(|| inst.segment_routing.clone()),
         lfa: inst.lfa,
         remote_lfa: inst.remote_lfa,
+        srv6_locators: cfg
+            .routing_tables
+            .iter()
+            .filter(|t| t.isis_instance.as_deref() == Some(instance))
+            .flat_map(|t| t.srv6_locators.iter().map(|l| l.prefix))
+            .collect(),
     })
 }
 

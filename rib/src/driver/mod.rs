@@ -13,6 +13,7 @@ pub mod mpls;
 pub mod nexthop_groups;
 pub mod noop;
 pub mod route_channel;
+pub mod srv6;
 pub mod table_registry;
 
 pub use linux::LinuxRibDriver;
@@ -163,6 +164,19 @@ pub trait RibDriver: Send + Sync {
     /// run before `apply` installs a labelled (`Vpn`) route. The default
     /// builds nothing.
     async fn sync_mpls(&self, _table_name: &str, _mpls: Option<&Mpls>) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// `SRv6` (#1862): converges the local SIDs this table owns to exactly
+    /// `sids` (`seg6local` routes, with the sysctls they need): installs
+    /// each, removes the ones a previous call installed and `sids` no longer
+    /// holds. An `Err` means a SID the kernel cannot serve, so the caller
+    /// must not advertise it. The default builds nothing.
+    async fn sync_srv6(
+        &self,
+        _table_name: &str,
+        _sids: &[srv6::LocalSid],
+    ) -> Result<(), DriverError> {
         Ok(())
     }
 

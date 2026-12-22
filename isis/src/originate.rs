@@ -137,6 +137,8 @@ pub struct OwnInfo {
     pub lfa: bool,
     /// RFC 7490 remote LFA.
     pub remote_lfa: bool,
+    /// `SRv6` locators (RFC 9352): TLV 27 and an IPv6 reachability entry each.
+    pub srv6_locators: Vec<ipnet::Ipv6Net>,
 }
 
 impl OwnInfo {
@@ -170,6 +172,22 @@ pub fn idx(level: IsisLevel) -> usize {
         IsisLevel::L1 => 0,
         IsisLevel::L2 => 1,
     }
+}
+
+/// The metric of an `SRv6` locator.
+const SRV6_LOCATOR_METRIC: u32 = 10;
+
+/// TLV 27, `SRv6` Locator (RFC 9352 section 7.1): MT 0, then per locator its
+/// metric, flags 0, algorithm 0, prefix and no sub-TLV.
+fn srv6_locator_tlv(locators: &[ipnet::Ipv6Net]) -> Tlv {
+    let mut data = vec![0, 0];
+    for l in locators {
+        data.extend_from_slice(&SRV6_LOCATOR_METRIC.to_be_bytes());
+        data.extend_from_slice(&[0, 0, l.prefix_len()]);
+        data.extend_from_slice(&l.network().octets()[..usize::from(l.prefix_len()).div_ceil(8)]);
+        data.push(0);
+    }
+    Tlv::Unknown { ty: 27, data }
 }
 
 /// The desired content of one LSP: flags and TLVs.
@@ -506,6 +524,12 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         for r in &info.redistributed {
             add(r.prefix, r.metric, false, true, None);
         }
+        // RFC 9352 section 7.1: a locator is also an ordinary prefix, which is
+        // what the SPF installs (TLV 27 is for the SRv6 nodes' own use).
+        // ponytail: one fixed metric; per-locator metric when asked for.
+        for l in &info.srv6_locators {
+            add(IpNet::V6(*l), SRV6_LOCATOR_METRIC, false, false, None);
+        }
     }
     for lk in &info.leaked[l] {
         add(lk.prefix, lk.metric, lk.up_down, false, lk.sid);
@@ -525,7 +549,10 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
             None => {}
         }
     }
-    for (n, tlvs) in pack(level, base, items, limit).into_iter().enumerate() {
+    for (n, mut tlvs) in pack(level, base, items, limit).into_iter().enumerate() {
+        if n == 0 && info.top_level() == Some(level) && !info.srv6_locators.is_empty() {
+            tlvs.push(srv6_locator_tlv(&info.srv6_locators));
+        }
         let id = LspId {
             system_id: sid,
             pseudonode: 0,
@@ -756,6 +783,32 @@ mod tests {
         assert!(reach(&l1)
             .iter()
             .any(|r| r.prefix.to_string() == "198.51.100.0/24" && r.up_down));
+    }
+
+    #[test]
+    fn an_srv6_locator_is_tlv_27_and_a_reachability_entry() {
+        let mut i = info(circuit(IsisNetworkType::PointToPoint, false));
+        i.srv6_locators = vec!["fc00:0:1::/48".parse().unwrap()];
+        let all: Vec<Tlv> = build(&i, IsisLevel::L2)
+            .into_values()
+            .flat_map(|(_, t)| t)
+            .collect();
+        let tlv = all
+            .iter()
+            .find_map(|t| match t {
+                Tlv::Unknown { ty: 27, data } => Some(data.clone()),
+                _ => None,
+            })
+            .unwrap();
+        // MT 0, metric 10, flags, algorithm, 48 bits, fc00:0:1, no sub-TLV
+        assert_eq!(tlv, [0, 0, 0, 0, 0, 10, 0, 0, 48, 0xfc, 0, 0, 0, 0, 1, 0]);
+        assert!(all
+            .iter()
+            .any(|t| matches!(t, Tlv::Ipv6Reach(r) if r.iter().any(|x| x.prefix.to_string() == "fc00:0:1::/48"))));
+        assert!(!build(&i, IsisLevel::L1)
+            .values()
+            .flat_map(|(_, t)| t)
+            .any(|t| matches!(t, Tlv::Unknown { ty: 27, .. })));
     }
 
     #[test]

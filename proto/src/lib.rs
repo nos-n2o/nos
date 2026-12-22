@@ -86,8 +86,8 @@ pub use bgp::{
     LabeledRouteCursor, LabeledRouteSummary, LlgrFamily, LlgrSummary, MessageCounts,
     NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
     RedistributeUpdate, RedistributedRoute, ReevalFamily, ResetReason, RpkiCacheStatus,
-    RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate,
-    VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
+    RpkiSessionState, RpkiValidationState, Srv6Sid, UnknownAttributeSummary, VpnPrefix,
+    VpnPrefixUpdate, VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
 };
 pub use broker::{
     ticket_from_env, ticket_to_env, Role, ServiceRef, WatchdogEvent, WatchdogRequest, CERT_LIMIT,
@@ -173,10 +173,10 @@ pub use radv::{
 };
 pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
-    BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute, IsisRoute, IsisRouteUpdate,
-    NextHop, OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest,
-    RibSummary, RouteEntry, RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute,
-    VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
+    srv6_labels, srv6_sid_of, BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute,
+    IsisRoute, IsisRouteUpdate, NextHop, OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop,
+    RibEvent, RibRequest, RibSummary, RouteEntry, RouteFilter, RouteSourceKind, SourceCount,
+    VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX, SRV6_LABEL_MARK,
 };
 pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
@@ -197,18 +197,18 @@ pub use schema::{
     PortAggregate, PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer, Redistribute,
     RedistributeSource, RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute, RouteImport,
     RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache,
-    SegmentRouting, SflowCollector, SflowSettings, SourceAddress, SpfThrottle, SshServer,
-    StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction, StpMode, Subinterface,
-    SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer, SyslogTls,
-    SyslogTransport, TacacsAuthentication, TacacsServer, TiLfaMode, UdldMode, Urpf, User, UserRole,
-    VlanTag, CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT, GR_RESTART_TIME_DEFAULT,
-    GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, HELLO_INTERVAL_DEFAULT,
-    HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT,
-    LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX, MAX_FAILURES_DEFAULT, PASSWORD_HASH_PREFIX,
-    PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT, RADIUS_PORT_DEFAULT, RADIUS_RETRIES_DEFAULT,
-    RADIUS_TIMEOUT_DEFAULT_SECS, REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT,
-    ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS, RPKI_RTR_PORT_DEFAULT, SSH_HOST_KEY_LABEL,
-    SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
+    SegmentRouting, SflowCollector, SflowSettings, SourceAddress, SpfThrottle, Srv6EndX,
+    Srv6Locator, SshServer, StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction,
+    StpMode, Subinterface, SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer,
+    SyslogTls, SyslogTransport, TacacsAuthentication, TacacsServer, TiLfaMode, UdldMode, Urpf,
+    User, UserRole, VlanTag, CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT,
+    GR_RESTART_TIME_DEFAULT, GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT,
+    HELLO_INTERVAL_DEFAULT, HOLD_TIME_DEFAULT, HOLD_TIME_FLOOR, LISTEN_IDLE_DEFAULT,
+    LISTEN_LIMIT_DEFAULT, LOCKOUT_WINDOW_SECS_DEFAULT, LOOPBACK_PREFIX, MAX_FAILURES_DEFAULT,
+    PASSWORD_HASH_PREFIX, PRIORITY_DEFAULT, RADIUS_ACCT_PORT_DEFAULT, RADIUS_PORT_DEFAULT,
+    RADIUS_RETRIES_DEFAULT, RADIUS_TIMEOUT_DEFAULT_SECS, REDISTRIBUTE_TAG_DEFAULT,
+    REST_API_PORT_DEFAULT, ROUTE_REFRESH_STALE_TIME_DEFAULT_SECS, RPKI_RTR_PORT_DEFAULT,
+    SSH_HOST_KEY_LABEL, SSH_SERVER_PORT_DEFAULT, TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
 };
 pub use schema::{
     BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,

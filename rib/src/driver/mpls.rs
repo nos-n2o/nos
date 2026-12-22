@@ -13,7 +13,8 @@ use netlink_packet_core::{Emitable as _, NlaBuffer, ParseableParametrized as _};
 use nos_proto::{IlmRoute, NextHop};
 use rtnetlink::packet_route::route::{
     MplsLabel, RouteAddress, RouteAttribute, RouteLwEnCapType, RouteLwTunnelEncap, RouteMessage,
-    RouteMplsIpTunnel, RouteNextHop, RouteNextHopFlags, RouteProtocol,
+    RouteMplsIpTunnel, RouteNextHop, RouteNextHopFlags, RouteProtocol, RouteSeg6IpTunnel,
+    Seg6Header, Seg6Mode,
 };
 use rtnetlink::RouteMessageBuilder;
 
@@ -238,7 +239,13 @@ pub fn labels_of(attrs: &[RouteAttribute]) -> Vec<u32> {
         .iter()
         .find_map(|a| match a {
             RouteAttribute::Encap(encaps) => encaps.iter().find_map(|e| match e {
-                RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l)) => Some(l.clone()),
+                RouteLwTunnelEncap::Seg6(RouteSeg6IpTunnel::Seg6(h)) => match h.segments[..] {
+                    [sid] => Some(nos_proto::srv6_labels(sid)),
+                    _ => None,
+                },
+                RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l)) => {
+                    Some(l.iter().map(|l| l.label).collect())
+                }
                 RouteLwTunnelEncap::Other(nla) if mpls => {
                     let mut buf = vec![0; nla.buffer_len()];
                     nla.emit(&mut buf);
@@ -246,7 +253,9 @@ pub fn labels_of(attrs: &[RouteAttribute]) -> Vec<u32> {
                         &NlaBuffer::new(&buf),
                         RouteLwEnCapType::Mpls,
                     ) {
-                        Ok(RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l))) => Some(l),
+                        Ok(RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l))) => {
+                            Some(l.iter().map(|l| l.label).collect())
+                        }
                         _ => None,
                     }
                 }
@@ -254,7 +263,7 @@ pub fn labels_of(attrs: &[RouteAttribute]) -> Vec<u32> {
             }),
             _ => None,
         })
-        .map_or_default(|l| l.iter().map(|l| l.label).collect())
+        .unwrap_or_default()
 }
 
 /// The `RTA_ENCAP_TYPE` + `RTA_ENCAP` pushing `labels`, for one
@@ -264,11 +273,26 @@ pub fn hop_encap(labels: &[u32]) -> Vec<RouteAttribute> {
     if labels.is_empty() {
         return Vec::new();
     }
+    if let Some(sid) = nos_proto::srv6_sid_of(labels) {
+        return seg6_encap(sid);
+    }
     vec![
         RouteAttribute::EncapType(RouteLwEnCapType::Mpls),
         RouteAttribute::Encap(vec![RouteLwTunnelEncap::Mpls(
             RouteMplsIpTunnel::Destination(stack(labels)),
         )]),
+    ]
+}
+
+/// The `RTA_ENCAP_TYPE` + `RTA_ENCAP` of H.Encaps.Red toward `sid` (RFC 8986
+/// section 5.2): one segment, so the kernel sends no SRH.
+pub fn seg6_encap(sid: std::net::Ipv6Addr) -> Vec<RouteAttribute> {
+    let mut h = Seg6Header::default();
+    h.mode = Seg6Mode::Other(nos_nexthop::SEG6_IPTUN_MODE_ENCAP_RED);
+    h.segments = vec![sid];
+    vec![
+        RouteAttribute::EncapType(RouteLwEnCapType::Seg6),
+        RouteAttribute::Encap(vec![RouteLwTunnelEncap::Seg6(RouteSeg6IpTunnel::Seg6(h))]),
     ]
 }
 
@@ -335,6 +359,24 @@ impl Sysctl {
         }
         let want = (label + 1).next_multiple_of(1024).min(MAX_LABEL);
         write(&path, "net.mpls.platform_labels", want)
+    }
+}
+
+impl Sysctl {
+    /// `rel` (a path under the root, `net/vrf/strict_mode`) raised to 1 when
+    /// it is 0; a missing file is an error naming the kernel feature.
+    pub fn ensure_one(&self, rel: &str) -> Result<(), DriverError> {
+        let path = self.root.join(rel);
+        if !path.exists() {
+            return Err(DriverError::Other(format!(
+                "{} is not available: the kernel lacks the feature",
+                rel.replace('/', ".")
+            )));
+        }
+        if read(&path)? == "1" {
+            return Ok(());
+        }
+        write(&path, &rel.replace('/', "."), 1)
     }
 }
 

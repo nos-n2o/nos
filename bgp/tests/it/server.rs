@@ -478,6 +478,7 @@ async fn vpn_export_past_max_frame_is_staged_until_the_closing_full() {
     };
     let all: Vec<VpnPrefix> = (0..N)
         .map(|i| VpnPrefix {
+            srv6: None,
             rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
             prefix: nos_proto::IpNet::new([10, i, 0, 0].into(), 24).unwrap(),
             labels: vec![1000],

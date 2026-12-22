@@ -74,6 +74,7 @@ fuzz_target!(|data: &[u8]| {
             segment_routing: None,
             lfa: true,
             remote_lfa: true,
+            srv6_locators: Vec::new(),
         }),
         now,
     );
