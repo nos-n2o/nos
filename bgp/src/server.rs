@@ -58,6 +58,7 @@ fn allowed(role: Role, req: &BgpRequest) -> bool {
         | BgpRequest::GetVpnRoutesPage { .. }
         | BgpRequest::GetLabeledRoutesPage { .. }
         | BgpRequest::GetRpkiSummary
+        | BgpRequest::SubscribePeers
         | BgpRequest::ShowBmp { .. } => {
             matches!(role, Role::User | Role::Restd)
         }
@@ -224,6 +225,10 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
             | BgpRequest::GetFlowspecRoutesPage { .. }
             | BgpRequest::GetVpnRoutesPage { .. }
             | BgpRequest::GetLabeledRoutesPage { .. } => {}
+            BgpRequest::SubscribePeers => {
+                stream_peers(sessions, &mut reader, &mut writer).await;
+                break;
+            }
             BgpRequest::GetRpkiSummary => {
                 let event = BgpEvent::RpkiSummary(sessions.rpki_summaries().await);
                 if writer.send(event).await.is_err() {
@@ -313,6 +318,44 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
                     break;
                 }
             }
+        }
+    }
+}
+
+/// How often `stream_peers` looks for a peer change.
+const PEER_WATCH: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// `SubscribePeers` (#1776): a `PeerSnapshot` now, and again whenever the set
+/// of `(peer, state, shutdown)` changes, until the client closes the
+/// connection or a write fails.
+///
+/// ponytail: the 200 ms look at `peer_summaries` replaces a push from the
+/// FSM; the ceiling is that latency. Upgrade: a `watch` bumped at
+/// `ReportEstablished`/the `registered` exit.
+async fn stream_peers(
+    sessions: &SessionManager,
+    reader: &mut FramedRead<tokio::io::ReadHalf<Stream>, IpcCodec<BgpRequest>>,
+    writer: &mut FramedWrite<tokio::io::WriteHalf<Stream>, IpcCodec<BgpEvent>>,
+) {
+    let mut last = None;
+    let mut tick = tokio::time::interval(PEER_WATCH);
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let peers = sessions.peer_summaries().await;
+                let key: Vec<_> = peers
+                    .iter()
+                    .map(|p| (p.remote_address, p.state, p.shutdown))
+                    .collect();
+                if last.as_ref() != Some(&key) {
+                    last = Some(key);
+                    if writer.send(BgpEvent::PeerSnapshot(peers)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            // The client never writes again: anything but pending is a hang-up.
+            _ = reader.next() => return,
         }
     }
 }

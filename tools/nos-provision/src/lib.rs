@@ -386,6 +386,21 @@ pub struct Args {
     #[arg(long)]
     pub clear_rest_api: bool,
 
+    /// If set, pins `nos-gnmid` to `--routing-table`, listening on this
+    /// address inside its VRF (`RoutingTableOp::SetGnmiApi`). Mutually
+    /// exclusive with `--clear-gnmi-api`.
+    #[arg(long)]
+    pub gnmi_api_address: Option<IpAddr>,
+
+    /// TCP port for `--gnmi-api-address`.
+    #[arg(long, default_value_t = nos_proto::GNMI_API_PORT_DEFAULT)]
+    pub gnmi_api_port: u16,
+
+    /// If set, unpins `nos-gnmid` from `--routing-table`
+    /// (`RoutingTableOp::ClearGnmiApi`).
+    #[arg(long)]
+    pub clear_gnmi_api: bool,
+
     /// If set, pins `nos-sshd` to `--routing-table`, listening on this
     /// address inside its VRF (`RoutingTableOp::SetSshServer`). Mutually
     /// exclusive with `--clear-ssh-server`.
@@ -5950,6 +5965,21 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }));
     }
 
+    if let Some(address) = args.gnmi_api_address {
+        if args.clear_gnmi_api {
+            bail!("--gnmi-api-address and --clear-gnmi-api are mutually exclusive");
+        }
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::SetGnmiApi {
+            name: args.routing_table.clone(),
+            address,
+            port: args.gnmi_api_port,
+        }));
+    } else if args.clear_gnmi_api {
+        ops.push(ConfigOp::RoutingTable(RoutingTableOp::ClearGnmiApi {
+            name: args.routing_table.clone(),
+        }));
+    }
+
     if let Some(address) = args.ssh_server_address {
         if args.clear_ssh_server {
             bail!("--ssh-server-address and --clear-ssh-server are mutually exclusive");
@@ -10037,6 +10067,8 @@ mod tests {
         assert!(err(&["--lldp-destination-interface", "eth1=nowhere"]).contains("nowhere"));
         assert!(err(&["--rest-api-address", "10.0.0.1", "--clear-rest-api"])
             .contains("mutually exclusive"));
+        assert!(err(&["--gnmi-api-address", "10.0.0.1", "--clear-gnmi-api"])
+            .contains("mutually exclusive"));
         assert!(err(&["--ospf-router-id", "1.1.1.1"]).contains("--ospf-instance"));
         assert!(err(&["--ospf-instance", "o"]).contains("--ospf-router-id"));
         assert!(err(&["--ospfv3-profile", "p"]).contains("--ospfv3-area"));
@@ -10781,6 +10813,8 @@ mod tests {
             "10.0.0.1",
             "--rest-api-port",
             "8443",
+            "--gnmi-api-address",
+            "10.0.0.3",
             "--ssh-server-address",
             "10.0.0.2",
             "--switching-profile",
@@ -10793,6 +10827,7 @@ mod tests {
         .unwrap();
         for m in [
             "SetMtu { name: \"eth7-link\", mtu: 9000 }",
+            "SetGnmiApi",
             "ClearMtu",
             "SetHostname(\"r9\")",
             "SetPassword { name: \"bob\"",
@@ -10863,6 +10898,7 @@ mod tests {
             "--enslave-interface-into-port-aggregate",
             "eth1",
             "--clear-rest-api",
+            "--clear-gnmi-api",
             "--delete-subinterface",
             "--delete-switching-profile",
             "--delete-broadcast-domain-svi",
@@ -10872,6 +10908,7 @@ mod tests {
         for m in [
             "Delete {",
             "ClearRestApi",
+            "ClearGnmiApi",
             "ClearSshServer",
             "ClearSwitchingProfile",
         ] {

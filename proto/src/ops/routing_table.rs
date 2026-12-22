@@ -118,6 +118,20 @@ pub enum RoutingTableOp {
         /// Name of the routing table this op targets.
         name: String,
     },
+    /// Pins `nos-gnmid` to this table, listening on `address:port` in its VRF.
+    SetGnmiApi {
+        /// Name of the routing table this op targets.
+        name: String,
+        /// IP address of the entry.
+        address: IpAddr,
+        /// Port number or member port, per the op.
+        port: u16,
+    },
+    /// Clears the gNMI listener of the routing table.
+    ClearGnmiApi {
+        /// Name of the routing table this op targets.
+        name: String,
+    },
     /// Pins `nos-sshd` to this table, listening on `address:port` in its VRF.
     SetSshServer {
         /// Name of the routing table this op targets.
@@ -297,6 +311,21 @@ impl RoutingTableOp {
                 find_table_mut(config, name)?.rest_api = None;
                 Ok(())
             }
+            RoutingTableOp::SetGnmiApi {
+                name,
+                address,
+                port,
+            } => {
+                find_table_mut(config, name)?.gnmi_api = Some(crate::GnmiApi {
+                    address: *address,
+                    port: *port,
+                });
+                Ok(())
+            }
+            RoutingTableOp::ClearGnmiApi { name } => {
+                find_table_mut(config, name)?.gnmi_api = None;
+                Ok(())
+            }
             RoutingTableOp::SetSshServer {
                 name,
                 address,
@@ -365,6 +394,7 @@ mod tests {
             description: None,
             rest_api: None,
             ssh_server: None,
+            gnmi_api: None,
             evpn: crate::schema::RoutingTableEvpn::default(),
             vpn: crate::schema::RoutingTableVpn::default(),
             distance: crate::schema::RoutingTableDistance::default(),
@@ -401,6 +431,7 @@ mod tests {
                 description: None,
                 rest_api: None,
                 ssh_server: None,
+                gnmi_api: None,
                 evpn: crate::schema::RoutingTableEvpn::default(),
                 vpn: crate::schema::RoutingTableVpn::default(),
                 distance: crate::schema::RoutingTableDistance::default(),

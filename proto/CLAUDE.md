@@ -13,7 +13,7 @@ Component processes (`nos-bgp`, `nos-rib`, …) must not depend on `nos-config` 
 - Every struct field **must** carry `#[cli(...)]` (`#[derive(Cli)]`, `nos-proto-derive`) or the crate doesn't compile (#109). A struct needs `Default` unless `#[cli(no_default)]`; an enum's `#[default]` variant is what `delete` resets to. `secret` prints `<hidden>`. Every `#[derive(View)]` field needs `#[view]` (#1425).
 - Ops (`ops/`) are never validated; only `garde` at commit is. Nested ops carry the parent key.
 - `config_path::ELEMENT_KEYS` must be extended for a new list keyed by another field; its helpers are shared with the OpenAPI generator so spec and behaviour can't drift. The `openapi` feature needs `schema(value_type = String)` on `IpAddr`/`IpNet`.
-- Wire types per daemon family are in `docs/ipc-protocols.md`; `REST_API_LABEL`/`VNI_LABEL` (`diff/`) are the labels `nos-watchdogd` keys on.
+- Wire types per daemon family are in `docs/ipc-protocols.md`; the `*_LABEL`s (`diff/`) are what `nos-watchdogd` keys on.
 - The crate-level `//!` doc and `cargo doc` list the modules.
 
 ## Schema pitfalls

@@ -38,7 +38,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `dylib/` | `nos-dylib` | `libnos_dylib.so` (`make musl`) |
 | `nss/` | `nos-nss` | NSS `passwd` module (`libnss_nos.so.2`): sshd resolves NOS users (#999) — `nss/CLAUDE.md` |
 | `log-client/` | `nos-log-client` | The `tracing` → `nos-logd` forwarding layer every daemon installs — depends only on `nos-proto`, like `nos-tcp-auth`/`nos-rpl` |
-| `daemon/` | `nos-daemon` | Boilerplate every daemon shares: watchdog endpoint resolution, `nos-configd` fetch/subscribe, generic one-shot IPC query, `main()` identity + tracing bootstrap — see `daemon/CLAUDE.md` |
+| `daemon/` | `nos-daemon` | Boilerplate every daemon shares: endpoint resolution, config fetch/subscribe, IPC pool, `main()` bootstrap, the REST/gNMI TLS listener — `daemon/CLAUDE.md` |
 | `config/` | `nos-config` | Config store and IPC server |
 | `bgp/` | `nos-bgp` | BGP-4 implementation |
 | `rib/` | `nos-rib` | Routing information base daemon — best-path selection per routing table, applied via a Linux driver (VRF device + routes) |
@@ -71,6 +71,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `radv-socket/` | `nos-radv-socket` | Raw ICMPv6 socket FFI for `nos-radv` |
 | `bfd/` | `nos-bfd` | BFD (RFC 5880) core plus `nos-bfdd`, one fixed process — see `bfd/CLAUDE.md` |
 | `fdb/` | `nos-fdb` | Forwarding-database daemon (`nos-fdbd`), `nos-ribd` for MACs: one per `BroadcastDomain` with a `vni`, owning its VXLAN device and FDB; EVPN Type-2/3 in and out via `nos-bgpd` — `fdb/CLAUDE.md` |
+| `gnmi/` | `nos-gnmi` | gNMI daemon (`nos-gnmid`) — one per `RoutingTable` with `gnmi` pinned: Capabilities/Get/Set/Subscribe over mutual TLS, `Restd` role — `gnmi/CLAUDE.md` |
 | `rest/` | `nos-rest` | REST API daemon (`nos-restd`) — one per `RoutingTable` with `rest-api` pinned: mutual TLS + HTTP/2 inside the VRF, every `show` query and the config tree as HTTP+JSON, OpenAPI + Swagger UI — see `rest/CLAUDE.md` |
 | `ssh/` | `nos-ssh` | SSH daemon (`nos-sshd`) — VRF-bound listener handing each connection to `sshd -i`, PAM login — see `ssh/CLAUDE.md` |
 | `cli/` | `nos-cli` | Interactive shell (binary `nos`) |
@@ -101,11 +102,9 @@ Each component (BGP, RIB, OSPF, …) runs as a dedicated OS process. No componen
 **Serialization:** `postcard` (binary, compact, serde-based, no-alloc capable).  
 **Framing:** 4-byte little-endian length prefix + postcard payload (see `nos-proto::codec::IpcCodec`).
 
-This gives maximum performance for intra-host IPC with full Rust type safety — no HTTP overhead, no IDL outside the type system.
-
 ### Protocol spec sync
 
-All wire types live in `nos-proto`. Since every component imports its message types from there, changing a type causes a **compile error in every consumer immediately** — stronger than protobuf's silent field-drop. This is the mechanism that keeps all processes in sync.
+All wire types live in `nos-proto`. Changing a type is a **compile error in every consumer immediately**, which keeps all processes in sync.
 
 ### Dependency graph
 
@@ -129,7 +128,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 - A subscriber sends its request and never writes again: the server must not close a subscribed connection on request-side EOF.
 
 **Process supervision** ([page](docs/architecture/supervision.md))
-- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-vrrpd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed`, `nos-mrouted`, `nos-sflowd`, `nos-qosd`, `nos-macsecd` are single fixed processes.
+- `nos-watchdogd` supervises everything; per-object families (`nos-bgpd`, `nos-ribd`, `nos-ospfd`, `nos-ospfv3d`, `nos-isisd`, `nos-fdbd`, `nos-restd`, `nos-gnmid`, `nos-sshd` (opt-in per table, root)) are spawned from `Request::SubscribeDiff`; `nos-interfaced`, `nos-logd`, `nos-lacpd`, `nos-lldpd`, `nos-stpd`, `nos-bfdd`, `nos-acld`, `nos-radvd`, `nos-vrrpd`, `nos-udldd`, `nos-ztpd`, `nos-ntpd`, `nos-relayd`, `nos-probed`, `nos-mrouted`, `nos-sflowd`, `nos-qosd`, `nos-macsecd` are single fixed processes.
 - The first diff on a connection is authoritative (stop anything not in it); `Modified` is a no-op at watchdog level because daemons re-resolve their own config.
 - Crash backoff is exponential (1s to 30s); SIGINT then 10s then kill; `docker-compose.yml` keeps `stop_grace_period: 15s`.
 - Every supervised process gets its identity on stdin (`ProcessSpec::with_identity`).
@@ -160,7 +159,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 make check   # build + fmt + clippy + test (matches CI's fast jobs)
 make fix     # auto-fix formatting and clippy-fixable lints
 make help    # list all available targets
-make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excluded: tools/e2e, the Linux drivers, raw-socket FFI (see below)
+make coverage  # line coverage, fails under COVERAGE_MIN (CI runs this) — excluded: tools/e2e, the Linux drivers, raw-socket FFI, generated gNMI protos (see below)
 ```
 
 - User-visible change: add one line to `CHANGELOG.md` (Unreleased); label a PR `no-changelog` to skip the CI warning.

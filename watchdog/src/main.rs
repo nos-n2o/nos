@@ -7,9 +7,9 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::Parser;
 use nos_log_client::ForwardingLayer;
-use nos_proto::diff::REST_API_LABEL;
 use nos_proto::diff::SSH_SERVER_LABEL;
 use nos_proto::diff::VNI_LABEL;
+use nos_proto::diff::{GNMI_API_LABEL, REST_API_LABEL};
 use nos_proto::{
     ConfigDiff, DiffScope, Role, SectionDiff, DEFAULT_CONFIG_SOCKET, DEFAULT_LOG_SOCKET,
     DEFAULT_PKI_DIR, DEFAULT_WATCHDOG_SOCKET,
@@ -122,6 +122,16 @@ struct Args {
     /// `{name}` is replaced by the table name.
     #[arg(long = "restd-arg", allow_hyphen_values = true)]
     restd_flags: Vec<String>,
+
+    /// Path to the nos-gnmid binary to supervise (one instance is spawned
+    /// per routing table that has `gnmi` pinned to it).
+    #[arg(long, default_value = "/usr/local/bin/nos-gnmid")]
+    gnmid_bin: PathBuf,
+
+    /// Extra arguments forwarded to every nos-gnmid instance; a literal
+    /// `{name}` is replaced by the table name.
+    #[arg(long = "gnmid-arg", allow_hyphen_values = true)]
+    gnmid_flags: Vec<String>,
 
     /// Path to the nos-sshd binary to supervise (one instance is spawned
     /// per routing table that has `ssh-server` pinned to it).
@@ -1014,6 +1024,21 @@ fn managed_families(
             None,
             Some(REST_API_LABEL),
         ),
+        // Same opt-in shape on the `gnmi` field (#1776). Runs under the `Restd`
+        // role (same certificate role, same allow-lists, same uid): it is the
+        // REST API's twin and asks the same daemons the same questions.
+        family(
+            DiffScope::RoutingTables,
+            |d| &d.routing_tables,
+            &args.gnmid_bin,
+            &args.gnmid_flags,
+            "--table",
+            "nos-gnmid",
+            Role::Restd,
+            "gNMI API",
+            None,
+            Some(GNMI_API_LABEL),
+        ),
         // Same opt-in shape on the `ssh-server` field; runs as root (uid 0).
         family(
             DiffScope::RoutingTables,
@@ -1213,7 +1238,7 @@ mod tests {
         .unwrap();
         let mut cli_args = vec!["x".to_string()];
         for f in [
-            "bgpd", "ribd", "ospfd", "ospfv3d", "isisd", "fdbd", "restd", "sshd",
+            "bgpd", "ribd", "ospfd", "ospfv3d", "isisd", "fdbd", "restd", "gnmid", "sshd",
         ] {
             cli_args.push(format!("--{f}-bin"));
             cli_args.push(format!("/bin/{f}"));
@@ -1227,7 +1252,7 @@ mod tests {
             BackoffPolicy::default(),
             &EndpointRegistry::default(),
         );
-        assert_eq!(ms.len(), 8);
+        assert_eq!(ms.len(), 9);
         // (daemon, name_flag, role, scope, noun, endpoint prefix, claim label)
         let want = [
             (
@@ -1292,6 +1317,15 @@ mod tests {
                 "REST API",
                 None,
                 Some(REST_API_LABEL),
+            ),
+            (
+                "nos-gnmid",
+                "--table",
+                Role::Restd,
+                DiffScope::RoutingTables,
+                "gNMI API",
+                None,
+                Some(GNMI_API_LABEL),
             ),
             (
                 "nos-sshd",
@@ -1361,7 +1395,7 @@ mod tests {
             .collect();
         assert_eq!(
             got,
-            ["bgp", "rt", "ospf", "ospfv3", "isis", "bd", "rt", "rt"]
+            ["bgp", "rt", "ospf", "ospfv3", "isis", "bd", "rt", "rt", "rt"]
         );
     }
 

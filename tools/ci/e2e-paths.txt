@@ -70,6 +70,7 @@ tools/e2e/src/phases/pki.rs pki-suite pki-crl
 tools/e2e/src/phases/redistribute.rs multi-bgp
 tools/e2e/src/phases/leak.rs base
 tools/e2e/src/phases/restconf.rs drivers
+tools/e2e/src/phases/gnmi.rs drivers
 tools/e2e/src/phases/ssh.rs base
 tools/e2e/src/phases/ztp.rs drivers
 tools/e2e/src/phases/stp_interop.rs drivers
@@ -99,6 +100,7 @@ tools/e2e/src/phases/vpnflow_add_path.py multi-vpn
 # Protocol areas.
 ospf/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
 ospfv3/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop multi-vpn
+gnmi/ drivers
 isis/ isis isis-ext
 spf/ isis isis-ext ospf-resilience ospf-area
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop

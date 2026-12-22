@@ -543,6 +543,7 @@ mod tests {
             distance: crate::schema::RoutingTableDistance::default(),
             rest_api: None,
             ssh_server: None,
+            gnmi_api: None,
             evpn: crate::schema::RoutingTableEvpn::default(),
             vpn: crate::schema::RoutingTableVpn::default(),
             ospfv3_instances: Vec::new(),

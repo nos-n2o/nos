@@ -17,6 +17,7 @@ mod evpn_frr;
 mod evpn_oism;
 mod evpn_srl;
 mod frr;
+mod gnmi;
 mod isis_ext_frr;
 mod isis_frr;
 mod isis_lfa;
@@ -192,6 +193,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "source-address" => drivers::source_address(w).await,
         "rest" => drivers::rest(w).await,
         "restconf-conformance" => restconf::restconf_conformance(w).await,
+        "gnmi" => gnmi::gnmi(w).await,
         "acl" => acl::acl(w).await,
         "flowspec-dataplane" => acl::flowspec_dataplane(w).await,
         "daemon-heartbeat" => drivers::daemon_heartbeat(w).await,
@@ -497,6 +499,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "source-address",
             "rest",
             "restconf-conformance",
+            "gnmi",
             "syslog",
             "syslog-dns",
             "acl",
@@ -826,6 +829,7 @@ pub const ALL: &[&str] = &[
     "source-address",
     "rest",
     "restconf-conformance",
+    "gnmi",
     "syslog",
     "syslog-dns",
     "acl",

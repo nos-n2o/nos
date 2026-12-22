@@ -153,6 +153,7 @@ async fn dispatch_unmasked(
         Request::ListOspfv3Instances => Event::InstanceNames(store.ospfv3_instance_names().await),
         Request::ListIsisInstances => Event::InstanceNames(store.isis_instance_names().await),
         Request::GetRestApi { table } => Event::RestApi(store.rest_api(&table).await),
+        Request::GetGnmiApi { table } => Event::GnmiApi(store.gnmi_api(&table).await),
         Request::UserExists { name } => Event::UserExists(store.user_exists(&name).await),
         Request::SaveStatus => Event::SaveStatus {
             unsaved: store.unsaved(),

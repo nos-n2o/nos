@@ -91,6 +91,7 @@ pub async fn bgp_soft_in(
             "no Established session with {peer} in bgp instance '{instance}'"
         ))),
         other @ (BgpEvent::Summary(_)
+        | BgpEvent::PeerSnapshot(_)
         | BgpEvent::EvpnRoutes(_)
         | BgpEvent::FlowspecRoutes(_)
         | BgpEvent::VpnRoutes(_)
@@ -152,6 +153,7 @@ pub async fn bgp_clear_peer(
             "no peer {peer} in bgp instance '{instance}'"
         ))),
         other @ (BgpEvent::Summary(_)
+        | BgpEvent::PeerSnapshot(_)
         | BgpEvent::EvpnRoutes(_)
         | BgpEvent::FlowspecRoutes(_)
         | BgpEvent::VpnRoutes(_)

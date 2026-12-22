@@ -1349,6 +1349,8 @@ InterfaceL3Urpf,
     OismIpmg,
     /// `Oism.peg`
     OismPeg,
+    /// `RoutingTable.gnmi_api` (#1776). Appended.
+    RoutingTableGnmiApi,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

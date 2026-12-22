@@ -313,6 +313,12 @@ pub enum Request {
     /// Like `Get`, with the commit version of the snapshot (#2025). Replies
     /// `Event::ConfigVersioned`. Appended (postcard indexes by position).
     GetVersioned,
+    /// The `gnmi_api` pinned to routing table `table` in the running config
+    /// (#1776). Replies `Event::GnmiApi`. `Restd`-only. Appended.
+    GetGnmiApi {
+        /// Routing table name.
+        table: String,
+    },
 }
 
 /// Messages sent from the config daemon to a component client.
@@ -396,6 +402,8 @@ pub enum Event {
         /// The running config, as `Event::Config` would carry it.
         config: Config,
     },
+    /// Reply to `GetGnmiApi`: `None` = table absent or not pinned.
+    GnmiApi(Option<crate::GnmiApi>),
 }
 
 /// `^[a-z_][a-z0-9_-]{0,31}$`: what a passwd name may be (no `:`, newline,

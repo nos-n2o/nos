@@ -1,5 +1,5 @@
 [workspace]
-members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "spf", "isis", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "vrrp", "mroute", "mrouted", "probe-socket", "probe", "relay", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "sflow", "qos", "macsec", "macsec-netlink", "bfd", "fdb", "rest", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "tools/ntp-stub", "pam", "nss", "ssh", "radius", "tacacs", "dylib", "nscd"]
+members = ["proto", "proto-derive", "config", "bgp", "rib", "interface", "log", "ospf", "ospf-common", "ospfv3", "cli", "watchdog", "tools/nos-provision", "tools/e2e", "tcp-auth", "dns", "dhcp", "rpl", "spf", "isis", "log-client", "daemon", "l2-socket", "bfd-socket", "radv-socket", "radv", "vrrp", "mroute", "mrouted", "probe-socket", "probe", "relay", "sandbox", "tc", "nexthop", "mdb", "acl", "lacp", "stp", "lldp", "udld", "ztp", "ntp", "sflow", "qos", "macsec", "macsec-netlink", "bfd", "fdb", "rest", "gnmi", "password", "pki", "test-support", "tools/rtr-stub", "tools/route-stub", "tools/ztp-stub", "tools/ntp-stub", "pam", "nss", "ssh", "radius", "tacacs", "dylib", "nscd"]
 resolver = "3"
 
 [workspace.package]
@@ -56,6 +56,7 @@ nos-rpl            = { path = "rpl", version = "0.1.0" }
 nos-spf            = { path = "spf", version = "0.1.0" }
 nos-log-client     = { path = "log-client", version = "0.1.0" }
 nos-daemon         = { path = "daemon", version = "0.1.0" }
+nos-gnmi           = { path = "gnmi", version = "0.1.0" }
 nos-ssh            = { path = "ssh", version = "0.1.0" }
 nos-ospf-common    = { path = "ospf-common", version = "0.1.0" }
 nos-radius         = { path = "radius", version = "0.1.0" }
@@ -88,6 +89,12 @@ webpki-roots        = "1"
 getrandom           = "0.4"
 hmac                = "0.12"
 axum                = "0.8"
+# gNMI (#1776): the only maintained Rust gRPC stack. `transport` off: our own rustls acceptor
+# (nos-daemon `serve`) feeds tonic, so there is no `tls` feature and no ring.
+tonic               = { version = "0.14", default-features = false, features = ["codegen", "router"] }
+tonic-prost         = "0.14"
+prost               = "0.14"
+prost-types         = "0.14"
 utoipa              = { version = "6", features = ["axum_extras"] }
 utoipa-axum         = "0.3"
 # `vendored`: the UI assets ship inside the crate — no CDN at runtime (the API

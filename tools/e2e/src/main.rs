@@ -17,6 +17,7 @@ mod docker;
 mod events;
 #[cfg(test)]
 mod fake_docker;
+mod gnmi_client;
 mod hrw;
 mod lab;
 #[cfg(test)]

@@ -516,6 +516,9 @@ pub enum DiffScope {
 /// section carries it with `new` = `"unset"` when the API is not pinned.
 pub const REST_API_LABEL: &str = "rest-api";
 
+/// Like `REST_API_LABEL`, for the table's `nos-gnmid` (#1776).
+pub const GNMI_API_LABEL: &str = "gnmi";
+
 /// Like `REST_API_LABEL`, for the table's `nos-sshd`.
 pub const SSH_SERVER_LABEL: &str = "ssh-server";
 
