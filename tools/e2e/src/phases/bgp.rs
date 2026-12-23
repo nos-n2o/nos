@@ -11723,9 +11723,10 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     }
     a.provision_flags(&snooping(A, EVPN_DP_RD_A, true)).await?;
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
-    for (r, c) in [a, b].into_iter().zip(curs) {
+    for r in [a, b] {
+        // start-ok: `start_many` seeded the domain: the device came up at boot, one event.
         r.wait_ms(
-            c,
+            crate::events::Cursor::START,
             "vxlan-device-ready",
             &[
                 ("domain".to_string(), EVPN_DOMAIN.to_string()),
