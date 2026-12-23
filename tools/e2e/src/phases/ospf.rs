@@ -3867,11 +3867,11 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
 /// reaches router-a through it, both install a kernel route to router-c's
 /// loopback over it (#226), and router-c dropping its end takes the adjacency
 /// down on router-b within the dead interval and both routes with it.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let (b0, c0) = (b.events.cursor(), c.events.cursor());
     let area1 = |router_id: &str, svi: &str| {
         let mut flags = strings(&[
             "--ospf-instance",
@@ -3945,14 +3945,14 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     let b_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_C}");
     let c_link = format!("vlink-{OSPF_AREA_1}-{OSPF_ROUTER_ID_B}");
     b.wait_ms(
-        crate::events::Cursor::START,
+        b0,
         "ospf-virtual-link-up",
         &[("link".to_string(), b_link.clone())],
         90,
     )
     .await?;
     c.wait_ms(
-        crate::events::Cursor::START,
+        c0,
         "ospf-virtual-link-up",
         &[("link".to_string(), c_link.clone())],
         90,
@@ -4015,6 +4015,7 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     b.wait_n_route(&added(c_bridge), 0, 60).await?;
 
     log("router-c drops its end: router-b's virtual neighbor dies within the dead interval");
+    let (a1, b1, c1) = (a.events.cursor(), b.events.cursor(), c.events.cursor());
     c.provision(&vlink(
         OSPF_ROUTER_ID_C,
         OSPF_ROUTER_ID_B,
@@ -4022,19 +4023,18 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     c.wait_ms(
-        crate::events::Cursor::START,
+        c1,
         "ospf-virtual-link-down",
         &[("link".to_string(), c_link.clone())],
         90,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        b1,
         pat(
             "ospf-neighbor-state-changed-to-down",
             &[kv("link", &b_link.clone())],
         ),
-        1,
         60,
     )
     .await?;
@@ -4051,10 +4051,8 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    b.wait_route_pat(crate::events::Cursor::START, &removed, 30)
-        .await?;
-    a.wait_route_pat(crate::events::Cursor::START, &removed, 30)
-        .await?;
+    b.wait_route_pat(b1, &removed, 30).await?;
+    a.wait_route_pat(a1, &removed, 30).await?;
     c.wait_lsa(
         "ospf",
         nos_proto::LsaOp::PrematurelyAged,
@@ -4074,11 +4072,11 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
 /// it only learns from router-b's backbone Type-3/Type-4 into area 2: a
 /// Type-3 for router-c's loopback and a Type-4 for the ASBR router-c. Removing
 /// both at router-c flushes them again.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let a0 = a.events.cursor();
     let lsid = ASBR_PREFIX.split('/').next().unwrap_or(ASBR_PREFIX);
     let loopback = OSPF_ABR_LOOPBACK_ADDRESS.trim_end_matches("/32");
     let area1 = |router_id: &str, svi: &str| {
@@ -4156,8 +4154,8 @@ pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
             kv("advertising_router", OSPF_ROUTER_ID),
         ],
     );
-    a.wait_pat(crate::events::Cursor::START, &t3, 60).await?;
-    a.wait_pat(crate::events::Cursor::START, &t4, 60).await?;
+    a.wait_pat(a0, &t3, 60).await?;
+    a.wait_pat(a0, &t4, 60).await?;
     for (lsa_type, id) in [(3, loopback), (4, OSPF_ROUTER_ID_C)] {
         wait_lsa(a, &format!("a type-{lsa_type} for {id} in area 2"), |l| {
             l["area_id"] == OSPF_AREA_2
@@ -4239,13 +4237,12 @@ async fn wait_lsa(
 /// broadcast domain (`a_extra`/`b_extra` flags added), FRR (`router-f`,
 /// priority 0, `frr_router` extra `router ospf` lines) cold-started, and
 /// waits for router-b DR and Full with FRR on both NOS routers.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospf_bcast_frr_up(
     w: &mut World,
     a_extra: Vec<String>,
     b_extra: Vec<String>,
     frr_router: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Curs> {
     w.up(&[]).await?;
     // #887: a router-c left running by an earlier phase is still on the
     // bd-ospf segment (9.9.9.8, priority 1); whoever comes up first wins the
@@ -4253,6 +4250,7 @@ async fn ospf_bcast_frr_up(
     // DROther that stays 2-Way with FRR. Only a/b/f may be on the segment.
     w.remove(C).await;
     let (a, b) = (w.a()?, w.b()?);
+    let from = (a.events.cursor(), b.events.cursor());
     let mut fa = ospf_instance_only(OSPF_ROUTER_ID);
     fa.extend(ospf_broadcast(OSPF_BROADCAST_ADDRESS_A));
     fa.extend(a_extra);
@@ -4270,20 +4268,7 @@ async fn ospf_bcast_frr_up(
             kv("neighbor", OSPF_ROUTER_ID_F),
         ],
     );
-    let (fa0, fb0) = (
-        a.count_pat(crate::events::Cursor::START, &full0),
-        b.count_pat(crate::events::Cursor::START, &full0),
-    );
-    let dr0 = b.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "ospf-interface-became-dr",
-            &[
-                kv("link", &format!("broadcast-domain:{BD}")),
-                kv("dr", OSPF_ROUTER_ID_B),
-            ],
-        ),
-    );
+    let (fa0, fb0) = (a.events.cursor(), b.events.cursor());
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
          interface eth0.{OSPF_BROADCAST_TAG}\n ip ospf area {OSPF_AREA}\n ip ospf priority 0\n ip ospf hello-interval {OSPF_HELLO_SECS}\n ip ospf dead-interval {OSPF_DEAD_SECS}\nexit\n!\n\
@@ -4299,8 +4284,8 @@ async fn ospf_bcast_frr_up(
     // FRR cold-starts and a broadcast interface waits RouterDeadInterval (10s since #1751)
     // before DR election: 120s, not the default 60s (#1468).
     let waited = async {
-        b.wait_n_pat(
-            crate::events::Cursor::START,
+        b.wait_pat(
+            fb0,
             pat(
                 "ospf-interface-became-dr",
                 &[
@@ -4308,14 +4293,11 @@ async fn ospf_bcast_frr_up(
                     kv("dr", OSPF_ROUTER_ID_B),
                 ],
             ),
-            (dr0) + 1,
             120,
         )
         .await?;
-        a.wait_n_pat(crate::events::Cursor::START, &full0, fa0 + 1, 120)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &full0, fb0 + 1, 120)
-            .await
+        a.wait_pat(fa0, &full0, 120).await?;
+        b.wait_pat(fb0, &full0, 120).await
     }
     .await;
     if let Err(e) = waited {
@@ -4328,7 +4310,7 @@ async fn ospf_bcast_frr_up(
         )
         .await);
     }
-    Ok(())
+    Ok(from)
 }
 
 /// #608 / RFC 2328 A.3.2 against an independent implementation, self-contained.
@@ -4360,7 +4342,6 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
 /// dead interval so a becomes DR, SIGCONT: b wins again, a (DR for a while)
 /// drops its now unneeded adjacency with FRR back to 2-Way (RFC 2328 §10.3,
 /// log) and re-forms it as BDR; FRR ends with b Full/DR and a Full/Backup.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
     let b_extra = strings(&[
@@ -4371,7 +4352,7 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
         "--ospf-loopback-profile",
         OSPF_PROFILE,
     ]);
-    ospf_bcast_frr_up(w, vec![], b_extra, " graceful-restart helper enable\n").await?;
+    let from = ospf_bcast_frr_up(w, vec![], b_extra, " graceful-restart helper enable\n").await?;
     let (a, b) = (w.a()?, w.b()?);
     let rest_link = format!("broadcast-domain:{BD}");
     let ifc = format!("show ip ospf interface eth0.{OSPF_BROADCAST_TAG} json");
@@ -4421,34 +4402,19 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPF_ROUTER_ID_B),
         ],
     );
-    a.wait_pat(crate::events::Cursor::START, &full_ab, 90)
-        .await?;
-    b.wait_pat(crate::events::Cursor::START, &full_f, 90)
-        .await?;
-    b.wait_pat(crate::events::Cursor::START, &full_a, 90)
-        .await?;
-    let (dr0, other0, out0, ff0, fa0, helped0) = (
-        b.count_pat(crate::events::Cursor::START, &dr_pat),
-        b.count_pat(crate::events::Cursor::START, &dr_other),
-        b.count_pat(crate::events::Cursor::START, &restart_out),
-        b.count_pat(crate::events::Cursor::START, &full_f),
-        b.count_pat(crate::events::Cursor::START, &full_a),
-        a.count_pat(crate::events::Cursor::START, &helped),
-    );
+    a.wait_pat(from.0, &full_ab, 90).await?;
+    b.wait_pat(from.1, &full_f, 90).await?;
+    b.wait_pat(from.1, &full_a, 90).await?;
+    let (c_a, c_b) = (a.events.cursor(), b.events.cursor());
     w.dock
         .signal_process("router-b", "nos-ospfd", "-TERM")
         .await?;
     let restart = async {
-        a.wait_n_pat(crate::events::Cursor::START, &helped, (helped0) + 1, 30)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &dr_pat, (dr0) + 1, 90)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &full_f, (ff0) + 1, 90)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &full_a, (fa0) + 1, 90)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &restart_out, (out0) + 1, 90)
-            .await
+        a.wait_pat(c_a, &helped, 30).await?;
+        b.wait_pat(c_b, &dr_pat, 90).await?;
+        b.wait_pat(c_b, &full_f, 90).await?;
+        b.wait_pat(c_b, &full_a, 90).await?;
+        b.wait_pat(c_b, &restart_out, 90).await
     };
     // FRR (10.7.1, `helper enable`, strict LSA check off) and BIRD (2.17.6,
     // `graceful restart aware`) both run their neighbour FSM on b's first
@@ -4473,7 +4439,7 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
             .contains(&b_is_dr)
     })
     .await?;
-    b.assert_count_pat(&dr_other, other0)?;
+    b.assert_no_pat(c_b, &dr_other)?;
 
     log("(2) a SIGSTOPped DR returns: the unneeded adjacency drops to 2-Way, then re-forms");
     let not_needed = pat(
@@ -4490,24 +4456,18 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
             kv("dr", OSPF_ROUTER_ID),
         ],
     );
-    let (nn0, adr0) = (
-        a.count_pat(crate::events::Cursor::START, &not_needed),
-        a.count_pat(crate::events::Cursor::START, &a_dr),
-    );
+    let stop0 = a.events.cursor();
     w.dock
         .signal_process("router-b", "nos-ospfd", "-STOP")
         .await?;
     // a elects itself DR once b's dead interval (10 s) ran out.
-    let stopped = a
-        .wait_n_pat(crate::events::Cursor::START, &a_dr, (adr0) + 1, 60)
-        .await;
+    let stopped = a.wait_pat(stop0, &a_dr, 60).await;
     w.dock
         .signal_process("router-b", "nos-ospfd", "-CONT")
         .await?;
     let tail = async {
         stopped?;
-        a.wait_n_pat(crate::events::Cursor::START, &not_needed, (nn0) + 1, 90)
-            .await?;
+        a.wait_pat(stop0, &not_needed, 90).await?;
         // b is DR and a BDR again, so the adjacency with FRR is needed
         // again: it re-forms. (A TwoWay state check would race that.)
         a.wait_state("/v1/ospf/neighbors", 90, |v| {
@@ -4544,7 +4504,6 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
 /// prepare`, which FRR sends without restarting). router-a must install all
 /// three, flood the type 10 and 11 on to router-b over eth0.0, and never the
 /// type 9 (link-local scope).
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     if !w.dock.network_exists(NET_OSPF_FRR).await {
@@ -4556,6 +4515,7 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         .network_connect_ip(NET_OSPF_FRR, "router-a", OSPF_FRR_IP_A.s())
         .await?;
     let (a, b) = (w.a()?, w.b()?);
+    let (a0, b0) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(A, ospf(OSPF_ROUTER_ID)))
         .await?;
     b.provision_flags(&with_base(B, ospf(OSPF_ROUTER_ID_B)))
@@ -4601,18 +4561,36 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
 
-    let link = "link=eth1.0";
-    a.wait_full("ospf", &link, OSPF_ROUTER_ID_F).await?;
+    a.wait_full("ospf", "link=eth1.0", OSPF_ROUTER_ID_F).await?;
     // "installed on `at` (link and neighbor), of type `t`, originated by FRR"
-    let from_frr = |at: &str, t: u8| {
-        format!("ospf lsa installed {at} lsa_type={t} .*advertising_router={OSPF_ROUTER_ID_F} ")
+    let from_frr = |link: &str, nbr: &str, t: u8| {
+        pat(
+            "ospf-lsa-installed",
+            &[
+                kv("link", link),
+                kv("neighbor", nbr),
+                kv("lsa_type", &t.to_string()),
+                kv("advertising_router", OSPF_ROUTER_ID_F),
+            ],
+        )
     };
-    let on_a = format!("{link} neighbor={OSPF_ROUTER_ID_F}");
-    let on_b = format!("link=eth0.0 neighbor={OSPF_ROUTER_ID}");
+    // Any link: "originated by FRR, of type `t`".
+    let frr_any = |t: u8| {
+        pat(
+            "ospf-lsa-installed",
+            &[
+                kv("lsa_type", &t.to_string()),
+                kv("advertising_router", OSPF_ROUTER_ID_F),
+            ],
+        )
+    };
+    let link = "eth1.0";
     for t in [10, 11] {
-        a.wait(&from_frr(&on_a, t)).await?;
+        a.wait_pat(a0, from_frr(link, OSPF_ROUTER_ID_F, t), 60)
+            .await?;
         // Flooded on by router-a, which set the O-bit in its DBD to router-b.
-        b.wait(&from_frr(&on_b, t)).await?;
+        b.wait_pat(b0, from_frr("eth0.0", OSPF_ROUTER_ID, t), 60)
+            .await?;
     }
 
     // RFC 7770: router-a's own Router Information LSA (type 10, opaque type
@@ -4621,9 +4599,20 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     // here; `router-info area` is turned into `as`), so it is checked to the
     // header and length; `lsa::tests` pins the body bytes.
     log("router-a originates a router information lsa; router-b and FRR must accept it");
-    b.wait(&format!(
-        r"ospf lsa installed {on_b} lsa_type=10 link_state_id=4\.0\.0\.0 advertising_router={OSPF_ROUTER_ID} "
-    ))
+    b.wait_pat(
+        b0,
+        pat(
+            "ospf-lsa-installed",
+            &[
+                kv("link", "eth0.0"),
+                kv("neighbor", OSPF_ROUTER_ID),
+                kv("lsa_type", "10"),
+                kv("link_state_id", "4.0.0.0"),
+                kv("advertising_router", OSPF_ROUTER_ID),
+            ],
+        ),
+        60,
+    )
     .await?;
     frr_until(
         w,
@@ -4691,9 +4680,10 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
             &on.to_string(),
         ])
     };
+    let hr0 = b.events.cursor();
     a.provision(&host_router(true)).await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        hr0,
         "ospf-host-bit-state-changed",
         &[
             ("area".to_string(), OSPF_AREA.to_string()),
@@ -4756,6 +4746,7 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     // The other direction: FRR's own overlapping pair, one of them at a
     // host-bits link state id, must become two routes with the right prefixes.
     log("FRR redistributes two overlapping statics; router-a must learn both");
+    let ext0 = a.events.cursor();
     let (code, out) = w
         .dock
         .exec(
@@ -4778,10 +4769,22 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     anyhow::ensure!(code == 0, "FRR static redistribution failed: {out}");
     // Any non-zero last octet: .127 (the /25) or .255 (the /24), depending
     // on FRR's origination order.
-    a.wait(&format!(
-        r"ospf lsa installed {on_a} lsa_type=5 link_state_id=198\.18\.100\.[1-9][0-9]* .*advertising_router={OSPF_ROUTER_ID_F} "
-    ))
-    .await?;
+    a.events
+        .next(ext0, "FRR's type-5 for 198.18.100.x installed", 60, |e| {
+            crate::events::milestone_matches(
+                e,
+                "ospf-lsa-installed",
+                &[
+                    kv("link", link),
+                    kv("neighbor", OSPF_ROUTER_ID_F),
+                    kv("lsa_type", "5"),
+                    kv("advertising_router", OSPF_ROUTER_ID_F),
+                ],
+            ) && ms_field(e, "ospf-lsa-installed", "link_state_id")
+                .and_then(|id| id.strip_prefix("198.18.100."))
+                .is_some_and(|last| last != "0")
+        })
+        .await?;
     for prefix in [OSPF_FRR_EXTERNAL_WIDE, OSPF_FRR_EXTERNAL_NARROW] {
         a.wait_route(prefix, true, Some("Ospf"), None, None, None)
             .await?;
@@ -4791,14 +4794,19 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     // to router-b with the E bit intact, so FRR never sees an echo as newer
     // and re-originates (every 5s) — no new install of it on either router.
     log("FRR's type-2 externals are not re-originated after nos floods them");
-    let from_frr5 =
-        format!(r"ospf lsa installed .* lsa_type=5 .*advertising_router={OSPF_ROUTER_ID_F} ");
-    b.wait(&from_frr5).await?;
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let (a5, b5) = (a.count(&from_frr5), b.count(&from_frr5));
-    // timer: frr type-5 re-origination 5s
-    a.assert_quiet(&from_frr5, a5, 15).await?;
-    b.assert_absent(&from_frr5, b5).await?;
+    let frr5 = frr_any(5);
+    b.wait_pat(b0, &frr5, 60).await?;
+    // Let the first installs land (5 Hellos of protocol time), then 15 Hellos (three of FRR's
+    // 5 s re-origination periods) with no new install of its type-5 on either router.
+    let settle = (a.events.cursor(), b.events.cursor());
+    hellos(a, "ospf", settle.0, 5).await?;
+    hellos(b, "ospf", settle.1, 5).await?;
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
+    let is_frr5 = |e: &nos_proto::TelemetryEvent| {
+        crate::events::milestone_matches(e, &frr5.0, &frr5.1)
+    };
+    a.quiet_over_hellos("ospf", ca, 15, 120, is_frr5).await?;
+    b.quiet_over_hellos("ospf", cb, 15, 120, is_frr5).await?;
 
     // RFC 2328 §16.4 step 3 (#215): FRR sets the forwarding address to its
     // static's next hop, an unused address on the shared OSPF subnet.
@@ -4817,14 +4825,17 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     anyhow::ensure!(code == 0, "FRR forwarding-address static failed: {out}");
-    a.wait(&format!(
-        r"added route prefix={} gateway={OSPF_FRR_FA} .*source=Some(Ospf)",
-        OSPF_FRR_FA_PREFIX.replace('.', r"\.")
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::new(OSPF_FRR_FA_PREFIX, true)
+            .gateway(OSPF_FRR_FA.s())
+            .source("Ospf"),
+        0,
+        60,
+    )
     .await?;
 
     log("FRR announces a graceful restart: a type-9 grace-lsa, link-local");
-    let b9 = b.count(&from_frr(".*", 9));
+    let (a9, b9) = (a.events.cursor(), b.events.cursor());
     let (code, out) = w
         .dock
         .exec(
@@ -4833,12 +4844,13 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     anyhow::ensure!(code == 0, "graceful-restart prepare failed: {out}");
-    a.wait(&from_frr(&on_a, 9)).await?;
+    a.wait_pat(a9, from_frr(link, OSPF_ROUTER_ID_F, 9), 60)
+        .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        a9,
         "ospf-helper-grace-period-entered",
         &[
-            crate::events::split_kv(link),
+            ("link".to_string(), link.to_string()),
             ("neighbor".to_string(), OSPF_ROUTER_ID_F.to_string()),
             ("grace_period".to_string(), "120".to_string()),
         ],
@@ -4846,8 +4858,12 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // Three RXMT_INTERVALs of periodic resend: never flooded past eth1.
-    // timer: rxmt-interval 5s
-    b.assert_quiet(&from_frr(".*", 9), b9, 15).await?;
+    // (15 Hellos of router-b's clock cover them.)
+    let frr9 = frr_any(9);
+    b.quiet_over_hellos("ospf", b9, 15, 120, |e| {
+        crate::events::milestone_matches(e, &frr9.0, &frr9.1)
+    })
+    .await?;
 
     let body = a
         .rest_expect(Method::GET, "/v1/ospf/database", None, 200)
