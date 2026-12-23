@@ -776,10 +776,7 @@ pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
         "ospf-lsa-originated",
         &[kv("lsa_type", "5"), kv("link_state_id", lo_lsid)],
     );
-    let (lo_orig, lo_route) = (
-        a.events.cursor(),
-        b.count_route(&route_pat(lo)),
-    );
+    let (lo_orig, lo_route) = (a.events.cursor(), b.count_route(&route_pat(lo)));
     a.provision(&["--loopback-address", lo, "--redistribute-connected", "ospf"])
         .await?;
     a.wait_pat(lo_orig, &lo_lsa, 60).await?;
@@ -1891,7 +1888,10 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
             kv("lsa_type", "2"),
             kv(
                 "link_state_id",
-                OSPF_BROADCAST_ADDRESS_B.split('/').next().unwrap_or_default(),
+                OSPF_BROADCAST_ADDRESS_B
+                    .split('/')
+                    .next()
+                    .unwrap_or_default(),
             ),
             kv("advertising_router", OSPF_ROUTER_ID_B),
             kv("refreshed", "false"),
@@ -2034,8 +2034,7 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         "ospf-abr-backbone-attachment-changed",
         &[kv("abr", "false")],
     );
-    b.wait_pat(originated, &abr_up, 60)
-        .await?;
+    b.wait_pat(originated, &abr_up, 60).await?;
     // `show ospf` (#1439): an ABR over area 0 and area 1, SPF counted.
     wait_instance(
         b,
@@ -2468,7 +2467,6 @@ pub async fn ospf_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
 /// on-startup also configured, neither may change the Router-LSA across the
 /// restart (RFC 3623 §3.2 (c)): on-shutdown is skipped under the grace period,
 /// and the respawned process skips on-startup through the marker file.
-// start-ok: state facts of the phase's own provisioning, once per run
 #[allow(clippy::too_many_lines)]
 pub async fn ospf_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
@@ -4802,9 +4800,8 @@ pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     hellos(a, "ospf", settle.0, 5).await?;
     hellos(b, "ospf", settle.1, 5).await?;
     let (ca, cb) = (a.events.cursor(), b.events.cursor());
-    let is_frr5 = |e: &nos_proto::TelemetryEvent| {
-        crate::events::milestone_matches(e, &frr5.0, &frr5.1)
-    };
+    let is_frr5 =
+        |e: &nos_proto::TelemetryEvent| crate::events::milestone_matches(e, &frr5.0, &frr5.1);
     a.quiet_over_hellos("ospf", ca, 15, 120, is_frr5).await?;
     b.quiet_over_hellos("ospf", cb, 15, 120, is_frr5).await?;
 
@@ -4950,9 +4947,11 @@ pub async fn ospfv3_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
     a.provision_flags(&with_base(A, a_flags)).await?;
     // #1751: with hello 1 router-b's adjacency would start its exchange before
     // router-a holds every AS-external LSA, and a short summary fits one chunk.
-    crate::poll::until(60, "router-a never originated every AS-external LSA", || async {
-        Ok((a.count_pat(from.0, &originated) >= OSPFV3_SPLIT_ROUTES).then_some(()))
-    })
+    crate::poll::until(
+        60,
+        "router-a never originated every AS-external LSA",
+        || async { Ok((a.count_pat(from.0, &originated) >= OSPFV3_SPLIT_ROUTES).then_some(())) },
+    )
     .await?;
     b.provision_flags(&with_base(
         B,
@@ -5057,8 +5056,10 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
                 })
                 .filter_map(|r| r["link_state_id"].as_str().map(str::to_string))
                 .collect();
-            Ok((ids.iter().any(|i| i == OSPFV3_ROUTER_ID) && ids.iter().any(|i| i == "0.0.0.1"))
-                .then_some(ids))
+            Ok(
+                (ids.iter().any(|i| i == OSPFV3_ROUTER_ID) && ids.iter().any(|i| i == "0.0.0.1"))
+                    .then_some(ids),
+            )
         },
     )
     .await?;
@@ -5179,10 +5180,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 90).await?;
-    a.assert_no_pat(
-        before,
-        pat("ospfv3-crypto-sequence-not-increasing", &[]),
-    )?;
+    a.assert_no_pat(before, pat("ospfv3-crypto-sequence-not-increasing", &[]))?;
 
     // `provision_flags` edits on top of the running config, so leaving the
     // flag out would keep the key: clear it for the phases after this one.
@@ -5279,7 +5277,6 @@ pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
 /// it over the active link) but no link starts and no OSPFv3 event ever names
 /// it; clearing `passive` starts the link in place, setting it again stops it;
 /// the subinterface is deleted at the end.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let tag = SUBINTERFACE_TAG;
@@ -5332,38 +5329,35 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let (adv0, route0) = (
-        a.count_pat(crate::events::Cursor::START, &advertised),
-        b.events.cursor(),
-    );
+    let (adv0, route0) = (a.events.cursor(), b.events.cursor());
 
     log("attaching a passive profile to router-a's eth0.300");
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &advertised, (adv0) + 1, 60)
-        .await?;
+    a.wait_pat(adv0, &advertised, 60).await?;
     b.wait_route_pat(route0, &route, 60).await?;
-    // #1212: "no link starts, no OSPF event names it". Not bare `link={link}`:
-    // that also matches `kernel interface down ... reason=absent`, logged
-    // while nos-interfaced has not yet created the device (`GET /v1/interfaces`
-    // is config-derived, so it cannot tell when the device exists).
-    let events = format!(
-        "ospfv3 link driver started link={link}\\|ospfv3 link stopped link={link}\\|ospfv3 neighbor .*link={link}\\|ospfv3 hello.*link={link}"
+    // #1212: "no link starts, no OSPF event names it": no `ospfv3-` event carries this
+    // link (the kernel's own `interface down ... reason=absent` is not an OSPF event).
+    let names_link = |e: &nos_proto::TelemetryEvent| {
+        matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+            if name.starts_with("ospfv3-")
+                && fields.iter().any(|(k, v)| k == "link" && *v == link))
+    };
+    anyhow::ensure!(
+        a.events.count_since(adv0, names_link) == 0,
+        "an ospfv3 event names the passive link {link}"
     );
-    a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
     let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospfv3-passive", "false"]))
         .await?;
-    a.wait_pat(crate::events::Cursor::START, &started, 60)
-        .await?;
+    a.wait_pat(adv1, &started, 60).await?;
 
     log("passive again: the link stops, the prefix returns");
     a.provision_flags(&flags(&["--ospfv3-passive", "true"]))
         .await?;
-    a.wait_pat(crate::events::Cursor::START, &stopped, 60)
-        .await?;
+    a.wait_pat(adv1, &stopped, 60).await?;
     a.wait_ms(
         adv1,
         "ospfv3-passive-interface-advertised",
@@ -5508,7 +5502,6 @@ async fn ospfv3_extended_lsa_off(r: &Router) -> anyhow::Result<()> {
     .map(drop)
 }
 
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     // A lab left dirty by an aborted run: start from instance 1 alone.
@@ -5540,43 +5533,34 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--ospfv3-instance-id", id]));
         f
     };
-    let mismatch =
-        "ospfv3 packet instance id mismatch, dropping link=eth0.0.*received=1 expected=0";
-    let (a_full, drops) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        b.count(mismatch),
+    let mismatch = pat(
+        "ospfv3-packet-instance-id-mismatch-dropping",
+        &[
+            kv("link", "eth0.0"),
+            kv("received", "1"),
+            kv("expected", "0"),
+        ],
     );
+    let (a_full, drops) = (a.events.cursor(), b.events.cursor());
     log("setting instance-id 1 on router-a only");
     a.provision_flags(&with_base(
         A,
         with_id("1", OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
     ))
     .await?;
-    b.wait_new(mismatch, drops, 30).await?;
+    b.wait_pat(drops, &mismatch, 30).await?;
     log("confirming no new ospfv3 full adjacency forms with mismatched instance ids");
-    a.assert_count_pat(full(OSPFV3_ROUTER_ID_B), a_full)?;
+    a.assert_no_pat(a_full, full(OSPFV3_ROUTER_ID_B))?;
 
     log("setting instance-id 1 on router-b too");
-    let b_full = b.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID));
+    let b_full = b.events.cursor();
     b.provision_flags(&with_base(
         B,
         with_id("1", OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (a_full) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID),
-        (b_full) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(a_full, full(OSPFV3_ROUTER_ID_B), 60).await?;
+    b.wait_pat(b_full, full(OSPFV3_ROUTER_ID), 60).await?;
 
     // RFC 5838: an IPv4-unicast instance (ids 64-95, AF-bit set) on router-a
     // alone is dropped by router-b (id 1); on both it reaches Full.
@@ -5586,58 +5570,33 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
         f
     };
     log("setting the ipv4-unicast address family (instance-id 64) on router-a only");
-    let drops = b.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "ospfv3-packet-instance-id-mismatch-dropping",
-            &[kv("link", "eth0.0"), kv("received", "64")],
-        ),
-    );
+    let drops = b.events.cursor();
     a.provision_flags(&with_base(
         A,
         with_af("ipv4-unicast", "64", OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
     ))
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        drops,
         pat(
             "ospfv3-packet-instance-id-mismatch-dropping",
             &[kv("link", "eth0.0"), kv("received", "64")],
         ),
-        (drops) + 1,
         30,
     )
     .await?;
     log("setting the ipv4-unicast address family on router-b too");
-    let (a_full, b_full) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        b.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID)),
-    );
+    let (a_full, b_full) = (a.events.cursor(), b.events.cursor());
     b.provision_flags(&with_base(
         B,
         with_af("ipv4-unicast", "64", OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (a_full) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID),
-        (b_full) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(a_full, full(OSPFV3_ROUTER_ID_B), 60).await?;
+    b.wait_pat(b_full, full(OSPFV3_ROUTER_ID), 60).await?;
 
     log("resetting to ipv6-unicast, instance-id 0 on both routers");
-    let (a_full, b_full) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        b.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID)),
-    );
+    let (a_full, b_full) = (a.events.cursor(), b.events.cursor());
     let with_id = |id: &str, addr: &str, rid: &str| with_af("ipv6-unicast", id, addr, rid);
     a.provision_flags(&with_base(
         A,
@@ -5649,20 +5608,8 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
         with_id("0", OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (a_full) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID),
-        (b_full) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(a_full, full(OSPFV3_ROUTER_ID_B), 60).await?;
+    b.wait_pat(b_full, full(OSPFV3_ROUTER_ID), 60).await?;
     keep_ospfv3_profiles(true);
     ospfv3_several_instances(w).await
 }
@@ -5677,7 +5624,7 @@ async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
 )]
 async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let removed = |p: &str| format!("removed route prefix={p}");
+    let removed = |p: &str| crate::events::RouteQ::new(p, false);
     // (router, id, address, instance-1 rid, instance-2 rid, instance-3 rid)
     let sides = [
         (
@@ -5716,8 +5663,14 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     let base = [base_at(0), base_at(1)];
     // The Instance ID filter runs before authentication, so a shared link must
     // raise no authentication failure.
-    let auth = "ospfv3 packet authentication failed\\|crypto sequence number not increasing";
-    let auth0 = [a.count(auth), b.count(auth)];
+    let bad_auth = |e: &nos_proto::TelemetryEvent| {
+        [
+            "ospfv3-packet-authentication-failed",
+            "ospfv3-crypto-sequence-not-increasing",
+        ]
+        .iter()
+        .any(|n| crate::events::milestone_matches(e, n, &[]))
+    };
     for s in 0..2 {
         sides[s]
             .0
@@ -5740,7 +5693,11 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
                     if protocol == "ospfv3" && link == "eth0.0" && neighbor == peer)
             })
             .await?;
-        sides[s].0.assert_absent(auth, auth0[s]).await?;
+        anyhow::ensure!(
+            sides[s].0.events.count_since(base[s], bad_auth) == 0,
+            "{}: an authentication failure on the shared link",
+            sides[s].0.name()
+        );
     }
 
     log("routes of one instance survive the other's SPF pushes (#1277)");
@@ -5779,13 +5736,17 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
     }
     // A cost change on instance 1 makes router-b recompute and push instance
     // 1's routes; instance 2's prefix must not be withdrawn by it.
-    let (rm2, rm1) = (b.count(&removed(p2)), a.count(&removed(p1)));
+    let rm2 = b.events.cursor();
     a.provision_flags(&flags(0, &["--ospfv3-profile-cost", "7"]))
         .await?;
-    // quiet: no line marks router-b's instance-1 spf push
-    b.assert_quiet(&removed(p2), rm2, 15).await?;
+    // On the table's own clock (#2035): across 3 applies of router-b's table to the kernel
+    // (the push of instance 1's routes is among them) instance 2's prefix is not withdrawn.
+    let (q2, q1) = (removed(p2), removed(p1));
+    b.quiet_over_marker("rib-kernel-applied", rm2, 3, 120, |e| q2.weight_of(e) > 0)
+        .await?;
     // And the other way round: instance 2's push on router-a leaves instance
     // 1's route there.
+    let rm1 = a.events.cursor();
     a.edit(|c| {
         nos_proto::Ospfv3ProfileOp::SetCost {
             instance: OSPFV3_INSTANCE_2.into(),
@@ -5797,8 +5758,8 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
     })
     .await?;
-    // quiet: no line marks router-a's instance-2 spf push
-    a.assert_quiet(&removed(p1), rm1, 15).await?;
+    a.quiet_over_marker("rib-kernel-applied", rm1, 3, 120, |e| q1.weight_of(e) > 0)
+        .await?;
     a.provision_flags(&flags(0, &["--ospfv3-profile-cost", "1"]))
         .await?;
     if !b.rt1_has(p2, "Ospf").await? || !a.rt1_has(p1, "Ospf").await? {
@@ -5836,7 +5797,7 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
 
     log("removing instances 3 then 2: instance 1 stays Full");
     let base = [base_at(0), base_at(1)];
-    let rm2 = b.count(&removed(p2));
+    let rm2 = b.count_route(&removed(p2));
     for (inst, prof) in [
         (OSPFV3_INSTANCE_3, OSPFV3_PROFILE_3),
         (OSPFV3_INSTANCE_2, OSPFV3_PROFILE_2),
@@ -5849,7 +5810,7 @@ async fn ospfv3_several_instances(w: &mut World) -> anyhow::Result<()> {
                 .await?;
         }
     }
-    b.wait_new(&removed(p2), rm2, 60).await?;
+    b.wait_n_route(&removed(p2), rm2, 60).await?;
     for s in 0..2 {
         // Steady state on protocol time (#2035): no Full re-forms in 8 accepted Hellos.
         let peer = sides[1 - s].3;
