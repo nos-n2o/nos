@@ -631,6 +631,7 @@ pub(super) fn with_base(id: crate::router::Id, extra: Vec<String>) -> Vec<String
     f
 }
 
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn asbr_phase(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let originated = a.events.cursor();
@@ -938,6 +939,7 @@ async fn wait_pref(
 /// attaches a loopback to OSPF; router-b must hold its new Router-LSA within
 /// seconds of router-a originating it (the old 5 s sweep made that 0-5 s), and
 /// afterwards neither router floods anything for 15 s (no whole-LSDB resend).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let lsa_a = pat(
@@ -1081,6 +1083,7 @@ async fn wait_instance(
 /// A third router with a lower router-id joins the broadcast segment: the
 /// incumbent DR/BDR stay put (RFC 2328 §9.4 stability) and it settles as
 /// DrOther, still forming Full adjacencies with the DR and BDR (§8).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     w.start(crate::router::C, None, &[]).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
@@ -1535,6 +1538,7 @@ pub async fn ospf_lfa(w: &mut World) -> anyhow::Result<()> {
 /// alternate, so router-a drops the backup route and keeps the primary.
 /// Administrative first, then on-shutdown and on-startup across one restart.
 #[allow(clippy::too_many_lines)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
@@ -1726,6 +1730,7 @@ pub async fn ospf_stub_router(w: &mut World) -> anyhow::Result<()> {
 /// support in their RI LSA and router-a/router-b honour router-c's H-bit:
 /// router-c is no longer transit, nor router-a's loop-free alternate to
 /// router-b's loopback. Cleared again, the alternate comes back.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_host_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
@@ -1852,6 +1857,7 @@ async fn subnet_ospf_candidate(r: &Router, want: bool, secs: u32) -> anyhow::Res
 /// router-a and router-b in OSPF): with `traffic-engineering` on both, each
 /// installs the other's Router Address LSA (opaque type 1, area scope) and
 /// logs the address it carries; turning it off again leaves the session up.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_te(w: &mut World) -> anyhow::Result<()> {
     let te = |rid: &str, on: bool| {
         strings(&[
@@ -2006,6 +2012,7 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
 /// Router-b's loopback moves into a second area, making it a real ABR: it must
 /// originate a Type-3 summary-LSA, and router-a (backbone only) must install a
 /// kernel route to a prefix that is not in its own area.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let originated = b.events.cursor();
@@ -2181,6 +2188,7 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
 /// digest checks; a mismatched key on router-a logs a real verification failure
 /// on router-b and blocks a new Full; restoring it lets Full form again.
 /// Restores no authentication and ext-seq off at the end.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let key = |k: &str| {
@@ -2354,6 +2362,7 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
 /// log no "received" line); one side off is ignored by the peer and records
 /// nothing; under RFC 7474 it is ignored with a warning and the adjacency
 /// still forms. Restores `lls` off and no authentication at the end.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let got = |peer: &str| format!("ospf lls received link=eth0.0 neighbor={peer} eof=1");
@@ -3017,6 +3026,7 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
 
 /// RFC 2328 §14 aging. Self-contained: both nos-ospfd processes start with a
 /// real `--lsa-age-multiplier` (1800s/3600s become 10s/20s).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_aging(w: &mut World) -> anyhow::Result<()> {
     let mult = format!("--ospfd-arg=--lsa-age-multiplier={OSPF_AGE_MULTIPLIER}");
     w.up(&[&mult]).await?;
@@ -3141,6 +3151,7 @@ fn mtu_reject() -> crate::events::Pat {
 /// #607: `--dbd-fault=drop:2,dup:3` makes each daemon lose its 2nd and
 /// duplicate its 3rd exchange DBD; RFC 2328 §10.6 retransmission/duplicate
 /// handling must recover without a sequence-mismatch restart.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_dbd_pagination(w: &mut World) -> anyhow::Result<()> {
     w.up(&[
         "--ospfd-arg=--dbd-max-headers=1",
@@ -3214,6 +3225,7 @@ async fn dbd_faults_survived(a: &Router, b: &Router, daemon: &str) -> anyhow::Re
 /// with enough Type-5 LSAs that LSR/LSU/LSAck also split to the MTU (#806):
 /// router-a must log `ospf lsu split`, and router-b must end up holding the
 /// last LSA.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_mtu_pagination(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -3599,6 +3611,7 @@ pub async fn ospf_stub(w: &mut World) -> anyhow::Result<()> {
 /// never originates one, not even a transient (#1642): the default 5 s
 /// `nssa-translator-hold-down` holds its early election win until router-b's
 /// B-bit Router-LSA arrives.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
@@ -3877,6 +3890,7 @@ pub async fn ospf_nssa(w: &mut World) -> anyhow::Result<()> {
 /// redistributes a static route. router-a must learn router-c's Type-5 (metric
 /// 20) only because router-b copies it into the backbone, route it, and lose
 /// both when the rule is cleared and the flush is carried across too.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
@@ -3974,6 +3988,7 @@ pub async fn ospf_external_flood(w: &mut World) -> anyhow::Result<()> {
 /// reaches router-a through it, both install a kernel route to router-c's
 /// loopback over it (#226), and router-c dropping its end takes the adjacency
 /// down on router-b within the dead interval and both routes with it.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
@@ -4180,6 +4195,7 @@ pub async fn ospf_virtual_link(w: &mut World) -> anyhow::Result<()> {
 /// it only learns from router-b's backbone Type-3/Type-4 into area 2: a
 /// Type-3 for router-c's loopback and a Type-4 for the ASBR router-c. Removing
 /// both at router-c flushes them again.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_abr_transit(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
@@ -4315,30 +4331,36 @@ async fn wait_lsa(
     what: &str,
     pred: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..60 {
-        let body = r
-            .rest_expect(Method::GET, "/v1/ospf/database", None, 200)
-            .await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        if report[0]["result"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(&pred)
-        {
-            return Ok(());
-        }
-        last = body;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{}: no {what} in its database: {last}", r.name())
+    let last = std::cell::RefCell::new(String::new());
+    let (last, pred) = (&last, &pred);
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{}: no {what} in its database", r.name()),
+        || async move {
+            let body = r
+                .rest_expect(Method::GET, "/v1/ospf/database", None, 200)
+                .await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let found = report[0]["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(pred);
+            if !found {
+                last.replace(body);
+            }
+            Ok(found.then_some(()))
+        },
+    )
+    .await
+    .with_context(|| format!("database: {}", last.borrow()))
 }
 
 /// The `ospf-dr-frr` set-up, shared with `ospf-gr-dr-frr`: router-a/b on the
 /// broadcast domain (`a_extra`/`b_extra` flags added), FRR (`router-f`,
 /// priority 0, `frr_router` extra `router ospf` lines) cold-started, and
 /// waits for router-b DR and Full with FRR on both NOS routers.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospf_bcast_frr_up(
     w: &mut World,
     a_extra: Vec<String>,
@@ -4373,11 +4395,16 @@ async fn ospf_bcast_frr_up(
         a.count_pat(crate::events::Cursor::START, &full0),
         b.count_pat(crate::events::Cursor::START, &full0),
     );
-    let dr0 = b
-        .count_fresh(&format!(
-            "ospf interface became dr link=broadcast-domain:{BD} dr={OSPF_ROUTER_ID_B}"
-        ))
-        .await;
+    let dr0 = b.count_pat(
+        crate::events::Cursor::START,
+        pat(
+            "ospf-interface-became-dr",
+            &[
+                kv("link", &format!("broadcast-domain:{BD}")),
+                kv("dr", OSPF_ROUTER_ID_B),
+            ],
+        ),
+    );
     let conf = format!(
         "frr defaults traditional\nhostname router-f\n!\n\
          interface eth0.{OSPF_BROADCAST_TAG}\n ip ospf area {OSPF_AREA}\n ip ospf priority 0\n ip ospf hello-interval {OSPF_HELLO_SECS}\n ip ospf dead-interval {OSPF_DEAD_SECS}\nexit\n!\n\
@@ -4390,8 +4417,6 @@ async fn ospf_bcast_frr_up(
     );
     frr_start(w, "router-f", NET, IP_G.s(), &["ospfd"], &setup, &conf).await?;
 
-    let link = format!("link=broadcast-domain:{BD}");
-    let full = format!("ospf neighbor reached full {link} neighbor={OSPF_ROUTER_ID_F}");
     // FRR cold-starts and a broadcast interface waits RouterDeadInterval (10s since #1751)
     // before DR election: 120s, not the default 60s (#1468).
     let waited = async {
@@ -4408,8 +4433,10 @@ async fn ospf_bcast_frr_up(
             120,
         )
         .await?;
-        a.wait_new(&full, fa0, 120).await?;
-        b.wait_new(&full, fb0, 120).await
+        a.wait_n_pat(crate::events::Cursor::START, &full0, fa0 + 1, 120)
+            .await?;
+        b.wait_n_pat(crate::events::Cursor::START, &full0, fb0 + 1, 120)
+            .await
     }
     .await;
     if let Err(e) = waited {
@@ -4454,6 +4481,7 @@ pub async fn ospf_dr_frr(w: &mut World) -> anyhow::Result<()> {
 /// dead interval so a becomes DR, SIGCONT: b wins again, a (DR for a while)
 /// drops its now unneeded adjacency with FRR back to 2-Way (RFC 2328 §10.3,
 /// log) and re-forms it as BDR; FRR ends with b Full/DR and a Full/Backup.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
     let b_extra = strings(&[
@@ -4637,6 +4665,7 @@ pub async fn ospf_gr_dr_frr(w: &mut World) -> anyhow::Result<()> {
 /// prepare`, which FRR sends without restarting). router-a must install all
 /// three, flood the type 10 and 11 on to router-b over eth0.0, and never the
 /// type 9 (link-local scope).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_opaque(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     if !w.dock.network_exists(NET_OSPF_FRR).await {
@@ -5134,6 +5163,7 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
 /// new Full; restoring it lets Full form again. `ospf_auth` minus its RFC
 /// 7474 half (no OSPFv3 equivalent). Requires `ospfv3` to have run. Leaves
 /// the profile unauthenticated again, for the phases after it.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full = |neighbor: &str| {
@@ -5340,6 +5370,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
 
 /// RFC 5340 A.3.3 Interface MTU check, `ospf-mtu-mismatch`'s twin (requires
 /// `ospfv3`, runs after `ospfv3-auth`).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let full = |neighbor: &str| {
@@ -5434,6 +5465,7 @@ pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
 /// it over the active link) but no link starts and no OSPFv3 event ever names
 /// it; clearing `passive` starts the link in place, setting it again stops it;
 /// the subinterface is deleted at the end.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let tag = SUBINTERFACE_TAG;
@@ -5662,6 +5694,7 @@ async fn ospfv3_extended_lsa_off(r: &Router) -> anyhow::Result<()> {
     .map(drop)
 }
 
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_instance_id_steps(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     // A lab left dirty by an aborted run: start from instance 1 alone.
@@ -6048,6 +6081,7 @@ pub async fn ospfv3_ipv4_af(w: &mut World) -> anyhow::Result<()> {
     clippy::needless_range_loop,
     reason = "`s` also indexes `sides` and the flag closures"
 )]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_ipv4_af_steps(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     drop_extra_instances(a).await?;
@@ -6138,6 +6172,7 @@ async fn ospfv3_ipv4_af_steps(w: &mut World) -> anyhow::Result<()> {
 /// first Hello, reaches Full with the new id, removes the old entry after the
 /// dead interval and installs router-b's loopback; then the id is restored for
 /// `ospfv3-bfd`. Requires `ospfv3` to have run.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full = |n: &str| {
@@ -6222,6 +6257,7 @@ pub async fn ospfv3_p2p_rid_change(w: &mut World) -> anyhow::Result<()> {
 /// The base `OSPFv3` lab: point-to-point `eth0.0`, which `ospfv3-asbr` to
 /// `ospfv3-bfd` reuse. Self-contained: fresh routers, because the `OSPFv2`
 /// phases before it replace the lab (#1749).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -6557,6 +6593,7 @@ pub async fn ospfv3_phase(w: &mut World) -> anyhow::Result<()> {
 /// re-ups every configured link on each 10 s reapply tick, so any check that
 /// needs a `link set down` to hold must cut right after one, and finish within
 /// the next 5 s.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub(super) async fn sync_to_reapply(r: &Router) -> anyhow::Result<()> {
     let base = r.count_pat(
         crate::events::Cursor::START,
@@ -6589,6 +6626,7 @@ async fn set_link(w: &World, router: &str, dev: &str, state: &str) -> anyhow::Re
 /// API, so it cannot be cut). A `nos-interfaced` kill plus a config change
 /// tears nothing down; carrier loss and admin-down are seen within 15s with no
 /// dead timer; a deleted device is `absent`. Leaves eth1 deleted.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_link_state(w: &mut World) -> anyhow::Result<()> {
     w.link_veths().await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -6822,6 +6860,7 @@ async fn full_now(r: &Router, path: &str, peer: &str) -> anyhow::Result<()> {
 /// and its route stay); dropping the OSPF rule then flushes the Type-5.
 /// Also checks router-b's OSPFv3 acks are delayed (RFC 2328 §13.5).
 /// Leaves the table with no redistribute rule.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_asbr(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let (legacy, extended) = (LSA_TYPE_AS_EXTERNAL_V3, LSA_TYPE_E_AS_EXTERNAL);
@@ -7202,6 +7241,7 @@ pub async fn ospfv3_area_range(w: &mut World) -> anyhow::Result<()> {
 /// installs router-b's `::/0` and the loopback's summary but never the
 /// external; totally-stubby on the ABR leaves the default as the only
 /// summary.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_stub(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -7417,6 +7457,7 @@ pub async fn ospfv3_lsinfinity(w: &mut World) -> anyhow::Result<()> {
 /// router-b with `--originate-lsinfinity` (router-a and router-c without, or
 /// the AS-External itself would be infinite): router-a holds both LSAs but the
 /// ASBR distance is unreachable, so no route (`asbr_distance` in `spf.rs`).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_lsinfinity_asbr(w: &mut World) -> anyhow::Result<()> {
     w.require_ipv6().await?;
     if !w.dock.network_exists(NET_OSPFV3_A1).await {
@@ -7619,6 +7660,7 @@ pub(super) async fn abr_transit_down(w: &mut World) {
 
 /// Brings the three-router `ospfv3-abr-transit` topology up to Full on both
 /// links (shared by `ospfv3-flood`).
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub(super) async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
     w.require_ipv6().await?;
     if !w.dock.network_exists(NET_OSPFV3_A1).await {
@@ -7739,6 +7781,7 @@ pub(super) async fn abr_transit_up(w: &mut World) -> anyhow::Result<()> {
 /// gets a loopback: router-b (neighbor) must install its LSA within seconds of
 /// router-c originating it, router-a (across the ABR, via router-b's
 /// Inter-Area-Prefix-LSA) shortly after, and then no router floods for 15 s.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_flood(w: &mut World) -> anyhow::Result<()> {
     abr_transit_up(w).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
@@ -7854,6 +7897,7 @@ pub async fn ospfv3_virtual_link(w: &mut World) -> anyhow::Result<()> {
 }
 
 #[allow(clippy::too_many_lines)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_virtual_link_run(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let area1 = |id: Id, v4: &str, v6: &str, router_id: &str| {
@@ -8108,6 +8152,7 @@ pub async fn ospfv3_nssa(w: &mut World) -> anyhow::Result<()> {
 }
 
 #[allow(clippy::too_many_lines)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_nssa_run(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let nssa = |id: Id, v4: &str, v6: &str, router_id: &str| {
@@ -8303,6 +8348,7 @@ pub async fn ospfv3_graceful_restart(w: &mut World) -> anyhow::Result<()> {
 
 /// Sets the OSPFv3 timers on router-a and router-b and waits for the
 /// restarted adjacency, both ways.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_timers(w: &World, hello: u16, dead: u16) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_on_b = pat(
@@ -8333,6 +8379,7 @@ async fn ospfv3_timers(w: &World, hello: u16, dead: u16) -> anyhow::Result<()> {
         .await
 }
 
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_on_b = pat(
@@ -8679,6 +8726,7 @@ async fn assert_only_broadcast_link_lsas(c: &Router, router_id: &str) -> anyhow:
 /// router-a/b's *other* link leaked onto the bridge — right at `Full` (the
 /// DBD-summary path) and again after a periodic full resend (`RXMT_INTERVAL`,
 /// the flood path). `ospfv3-hybrid` to `ospfv3-flush` reuse this lab.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
     // Always a fresh router-c, with `ospf-dr`'s setup: the OSPFv2 instance and
     // the bridge's routing table, which the ospfv3 bridge profile requires.
@@ -8843,6 +8891,7 @@ pub async fn ospfv3_dr(w: &mut World) -> anyhow::Result<()> {
 /// one area. Every adjacency stays `Full`, a's legacy Router-LSA reaches the
 /// full-mode b, b's E-Router-LSA reaches the sparse a, and a loopback of each
 /// router is installed as a kernel route on the other two.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let [lo_a, lo_b, lo_c] = OSPFV3_SPARSE_LOOPBACKS;
@@ -9000,6 +9049,7 @@ pub async fn ospfv3_lfa(w: &mut World) -> anyhow::Result<()> {
 /// must still reach `Full` with no DR election, and router-a must learn
 /// router-b's own address as a /128 host route (the stub is the address, not
 /// the /64); clearing the override restores point-to-point and drops it.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_p2mp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full = |neighbor: &str| {
@@ -9097,6 +9147,7 @@ pub async fn ospfv3_p2mp(w: &mut World) -> anyhow::Result<()> {
 /// Router-LSAs list point-to-point links and the DR originates no Network-LSA
 /// (§4.5): each router installs the others' /128 host routes and router-c's
 /// loopback. Switching the bridge back to the broadcast profile re-elects.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_hybrid(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let hybrid = |rid: &str| {
@@ -9336,6 +9387,7 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
 /// SIGINT restart (`nos-ospfv3d` flushes nothing on stop, so the hold is the
 /// whole shutdown delay).
 #[allow(clippy::too_many_lines)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_stub_router(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let lo = OSPFV3_LFA_LOOPBACK_ADDRESS;
@@ -9682,6 +9734,7 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
 /// and prematurely ages its Network-LSA (legacy 0x2002 or, in extended-lsa
 /// mode, E-Network 0xa022); router-a, still adjacent over
 /// `eth0.0`, flushes it within seconds instead of at `MaxAge` an hour later.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     // `logs::bre` has top-level `\|` only, no `\( \)` groups.
@@ -9747,6 +9800,7 @@ pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
 /// active link) but no link starts and no OSPF event ever names it; clearing
 /// `passive` starts the link in place, setting it again stops it; the
 /// subinterface is deleted at the end.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let tag = SUBINTERFACE_TAG;
@@ -9854,6 +9908,7 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
 /// DR election, router-a must learn router-b's own interface address as a /32
 /// stub (§12.4.1.4) and route to a loopback behind it; clearing the override
 /// restores point-to-point and the bridge's DR/BDR election.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_bridge = |neighbor: &str| {
@@ -10057,6 +10112,7 @@ async fn set_eth2(w: &World, state: &str) -> anyhow::Result<()> {
 /// Cutting router-a's link to router-b then carries a ping as IP-in-IP
 /// through router-d until SPF moves the primary to router-e.
 #[allow(clippy::too_many_lines)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
         .await?;
@@ -10414,6 +10470,7 @@ pub(super) async fn bfd_filter(w: &World, dev: &str, v6: bool, drop: bool) -> an
 /// lifting the drop restores Full and the route; a local `shutdown` on the BFD
 /// profile (`AdminDown`) kills nothing.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let daemon = s.daemon;
@@ -10909,6 +10966,7 @@ async fn max_lsa_counts(r: &Router, database: &str, own: &str) -> anyhow::Result
 /// Router-LSAs. The limit is logged, the store stops at the cap, and router-a's
 /// own LSA still re-originates (a metric change); the fakes are then flushed.
 #[allow(clippy::too_many_arguments)]
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn max_lsa_run(
     w: &World,
     mode: &str,
@@ -11031,6 +11089,7 @@ pub async fn ospf_max_lsa(w: &mut World) -> anyhow::Result<()> {
 /// and so `br<N>` (no profile override): router-a rejects router-b's
 /// 1500-byte DBDs on the bridge link only; the same on router-b reaches Full;
 /// clearing both restores 1500 and Full.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let link = format!("link=broadcast-domain:{BD}");
@@ -11161,6 +11220,7 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `ospf_bridge_mtu` for OSPFv3.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let link = format!("link=broadcast-domain:{BD}");
@@ -11273,6 +11333,7 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
 /// hold-down and a 20 s time-to-learn so the long delay is reached
 /// deterministically. It must schedule no more SPFs than flaps and
 /// return to the initial delay after a quiet period.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     const FLAPS: usize = 8;
     // Fresh lab (#1303): `ospf-aging` leaves `--lsa-age-multiplier` on, whose
@@ -11413,6 +11474,7 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
 /// router advertises the default SRGB and a Prefix-SID for its router id (the
 /// two use different indexes); the peer decodes and logs both. Turning
 /// segment routing off again leaves the session up.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_sr_sid(w: &mut World) -> anyhow::Result<()> {
     let (ra, rb) = (w.a()?, w.b()?);
     let sr = |rid: &str, prefix_sid: Option<&str>| {
@@ -11553,6 +11615,7 @@ async fn ping_from_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
 /// A ping alone would also pass over plain IP, so the proof is the kernel's
 /// MPLS packet counters on router-b (and a), read around the ping; then an
 /// explicit-path packet to c's bridge address rides b's Adj-SID alone.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[]), (C, None, &[])])
         .await?;
@@ -11749,6 +11812,7 @@ pub async fn ospf_sr(w: &mut World) -> anyhow::Result<()> {
 /// `nos-ospfd` connection sends its ILM set before its route `Full`, so the
 /// release that `Full` triggers removes no ILM entry, and the labelled ping
 /// still crosses router-b.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ilm_survives_a_ribd_restart(w: &World) -> anyhow::Result<()> {
     let b = w.b()?;
     let hold = pat("startup-hold-keeping-existing-kernel-routes", &[]);
@@ -11866,6 +11930,7 @@ async fn b_adj_sid_to_c(w: &World) -> anyhow::Result<u32> {
 /// `reference-bandwidth / link speed`. A docker veth reports 10 Gbit/s, so the
 /// default (10000 Mbit/s) costs 1; raising the reference bandwidth to 100000
 /// makes it 10 in place (no restart), and clearing it restores 1.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_cost(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -11909,6 +11974,7 @@ pub async fn ospf_cost(w: &mut World) -> anyhow::Result<()> {
 /// `reference-bandwidth / link speed`, like `ospf-cost`: the 10 Gbit/s docker
 /// veth costs 1; reference bandwidth 100000 makes it 10 in place, clearing it
 /// restores 1.
+// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_cost(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
