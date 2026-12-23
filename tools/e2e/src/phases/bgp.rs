@@ -14841,13 +14841,15 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("the IPv6 sessions: each PE peers the other two over its v6 address");
-    for (r, cur, peers) in [
-        (a, ca, [V6_B.s(), V6_C.s()]),
-        (b, cb, [V6_A.s(), V6_C.s()]),
-        (c, cc, [V6_A.s(), V6_B.s()]),
+    for (r, peers) in [
+        (a, [V6_B.s(), V6_C.s()]),
+        (b, [V6_A.s(), V6_C.s()]),
+        (c, [V6_A.s(), V6_B.s()]),
     ] {
         for peer in peers {
-            r.wait_peer_established(cur, peer, 90).await?;
+            // start-ok: `start_many` seeded the sessions: they came up at boot, one each.
+            r.wait_peer_established(crate::events::Cursor::START, peer, 90)
+                .await?;
         }
         let summary = r
             .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
@@ -14895,9 +14897,10 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&fc).await?;
 
     let vxlan = format!("vx{EVPN_VNI}");
-    for (r, cur, me) in [(a, ca, V6_A.s()), (b, cb, V6_B.s()), (c, cc, V6_C.s())] {
+    for (r, me) in [(a, V6_A.s()), (b, V6_B.s()), (c, V6_C.s())] {
+        // start-ok: the seed config has the domain: the device came up at boot, one event.
         r.wait_ms(
-            cur,
+            crate::events::Cursor::START,
             "vxlan-device-ready",
             &[
                 ("domain".to_string(), EVPN_DOMAIN.to_string()),
