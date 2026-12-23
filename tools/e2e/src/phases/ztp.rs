@@ -3,12 +3,11 @@
 //! Self-contained: `router-z` starts with no seeded file, so no REST at first;
 //! the first checks read `docker logs`, then REST once the applied config pins it.
 
-use std::time::{Duration, Instant};
-
 use anyhow::{bail, Context as _};
 use base64::Engine as _;
 use reqwest::Method;
 
+use super::thirdparty::tp_occurrences;
 use crate::consts::*;
 use crate::docker::ContainerSpec;
 use crate::router::{log, seed_config, Router, Z};
@@ -73,18 +72,10 @@ async fn wait_docker_log(
     needle: &str,
     secs: u64,
 ) -> anyhow::Result<String> {
-    let end = Instant::now() + Duration::from_secs(secs);
-    loop {
-        let logs = w.dock.logs(container).await?;
-        if logs.contains(needle) {
-            log(format!("{container}: saw '{needle}'"));
-            return Ok(logs);
-        }
-        if Instant::now() > end {
-            bail!("{container}: no '{needle}' in its logs within {secs}s:\n{logs}");
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    // router-z has no REST yet in the refusal cases, so its own log is the only channel there.
+    let logs = super::thirdparty::tp_wait_log(w, container, needle, secs).await?;
+    log(format!("{container}: saw '{needle}'"));
+    Ok(logs)
 }
 
 /// Router-z must log `needle` (the refusal), and no config was fetched or
@@ -198,7 +189,7 @@ pub async fn ztp(w: &mut World) -> anyhow::Result<()> {
     if !stub.contains("dns A answered") {
         bail!("{ZTP_STUB}: the host name was not resolved through its DNS");
     }
-    let offers = stub.matches("dhcp offer").count();
+    let offers = tp_occurrences(&stub, "dhcp offer");
     drop(z);
 
     // A second start: the file exists, so ZTP does not run.
@@ -207,22 +198,18 @@ pub async fn ztp(w: &mut World) -> anyhow::Result<()> {
         .await?;
     w.dock.restart(Z.name).await?;
     let z = Router::ready(&w.dock, Z).await?;
-    let mut idle = false;
-    for _ in 0..40 {
+    let idle = crate::poll::until(20, "show ztp idle", || async {
         let st = json(&z, "/v1/ztp").await?;
-        if st["state"] == "idle" {
-            idle = st["attempts"] == 0;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+        Ok((st["state"] == "idle").then(|| st["attempts"] == 0))
+    })
+    .await?;
     if !idle {
         bail!(
             "{}: show ztp after a second start is not idle with no attempt",
             Z.name
         );
     }
-    if w.dock.logs(ZTP_STUB).await?.matches("dhcp offer").count() != offers {
+    if tp_occurrences(&w.dock.logs(ZTP_STUB).await?, "dhcp offer") != offers {
         bail!("{}: asked DHCP again after the config was saved", Z.name);
     }
     log("a second start does not run ZTP");
@@ -308,16 +295,11 @@ pub async fn ztp(w: &mut World) -> anyhow::Result<()> {
     wait_docker_log(w, ZTP_STUB, "ztp-stub up", 20).await?;
     w.start(Z, None, &[]).await?;
     let z = w.get(Z)?;
-    let mut idle = false;
-    for _ in 0..40 {
-        let st = json(z, "/v1/ztp").await?;
-        if st["state"] == "idle" {
-            idle = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    if !idle || w.dock.logs(ZTP_STUB).await?.contains("dhcp offer") {
+    crate::poll::until(20, "show ztp idle", || async {
+        Ok((json(z, "/v1/ztp").await?["state"] == "idle").then_some(()))
+    })
+    .await?;
+    if w.dock.logs(ZTP_STUB).await?.contains("dhcp offer") {
         bail!("{}: a configured router ran ZTP", Z.name);
     }
     log("a router with a user in its config never runs ZTP");
