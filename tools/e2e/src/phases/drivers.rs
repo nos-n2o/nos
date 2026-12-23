@@ -2443,9 +2443,13 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
         )
     };
     let any_lacpdu = pat("lacp-lacpdu-received", &[]);
-    for (r, from) in [(a, none_a), (b, none_b)] {
-        r.wait_pat(from, eth1_rx("Expired"), 60).await?;
-        let quiet_from = r.events.cursor();
+    // Both routers at once: each one's window starts at its own Expired.
+    let silent = async |r: &Router, from: crate::events::Cursor| {
+        let expired = eth1_rx("Expired");
+        let quiet_from = r
+            .events
+            .after_next(from, "eth1 Expired", 60, is(&expired))
+            .await?;
         let defaulted = eth1_rx("Defaulted");
         r.events
             .none_before(
@@ -2455,8 +2459,9 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
                 is(&any_lacpdu),
                 is(&defaulted),
             )
-            .await?;
-    }
+            .await
+    };
+    tokio::try_join!(silent(a, none_a), silent(b, none_b))?;
 
     log("router-a back to active: the pair converges again");
     // The bond refills after the push (coalesced, and under CPU starvation
@@ -5064,7 +5069,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         bail!("{e}; seen: {:?}", b.tail("cist regional root changed", 6));
     }
     a.wait_pat(
-        boundary[0],
+        phase_start[0],
         pat(
             "cist-regional-root-changed",
             &[
@@ -5955,6 +5960,7 @@ async fn wait_docker_log(
     .await
 }
 
+// start-ok: state fact, the REST pin's spawn and listening happen while the lab comes up
 pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let a_start = a.events.cursor();
@@ -5963,13 +5969,13 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // Every router in this harness is booted with its REST API pinned, so the
     // pin's own effects are already in the log.
     a.wait_pat(
-        a_start,
+        crate::events::Cursor::START,
         pat("spawning-instance", &[kv("daemon", "~nos-restd")]),
         90,
     )
     .await?;
     a.wait_ms(
-        a_start,
+        crate::events::Cursor::START,
         "rest-api-listening",
         &[
             ("table".to_string(), "rt1".to_string()),

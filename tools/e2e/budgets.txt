@@ -14,7 +14,7 @@ lacp 430
 micro-bfd 140
 lldp 110
 l2-socket-race 80
-stp 100
+stp 160
 stp-legacy 130
 stp-mstp 130
 stp-mstp-interop 120
@@ -25,6 +25,7 @@ qos 120
 macsec 90
 l2-mcast-snooping 120
 udld 70
+l2-qinq-pvlan 80
 rest 150
 syslog 120
 acl 260
