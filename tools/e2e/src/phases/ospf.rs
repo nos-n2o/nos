@@ -2839,7 +2839,7 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     // The resync is over (both sides said so): the routes stayed and nothing churned.
     route_held_since(b, cur_b, OSPF_GR_LOOPBACK_ADDRESS).await?;
     for (r, c) in [(a, cur_a), (b, cur_b)] {
-        let n = r.events.count_since(c, &churn);
+        let n = r.events.count_since(c, churn);
         anyhow::ensure!(
             n == 0,
             "{}: {n} churn event(s) during the OOB resync",
@@ -6509,13 +6509,6 @@ async fn wait_after(
         .next(from, what, secs.max(crate::router::TICK_FLOOR_SECS), pred)
         .await
         .map(drop)
-}
-
-/// `pat(legacy)\|pat(extended)`: an `OSPFv3` LSA in either RFC 8362 form —
-/// `ospfv3` leaves both routers in extended mode, but a phase that runs on its
-/// own may find them in legacy mode (`logs::bre` has top-level `\|` only).
-fn either_form(legacy: u16, extended: u16, pat: impl Fn(u16) -> String) -> String {
-    format!(r"{}\|{}", pat(legacy), pat(extended))
 }
 
 /// Polls `GET /v1/ospf/neighbors` (90 s) until `r` lists `peer` on `eth0.0`

@@ -198,23 +198,6 @@ impl Logs {
             .count()
     }
 
-    /// Milliseconds (the daemons' own log timestamps) from the first
-    /// `before` match past `before_baseline` to the first `after` match past
-    /// `after_baseline`. `None` if either is missing or the install came
-    /// after the removal.
-    pub fn delay_ms(
-        &self,
-        before: &str,
-        before_baseline: usize,
-        after: &str,
-        after_baseline: usize,
-    ) -> Option<u64> {
-        let stamp = |p: &str, n: usize| self.stamp_of(p, Some(n));
-        let t_after = stamp(after, after_baseline)?;
-        let t_before = stamp(before, before_baseline)?;
-        t_after.checked_sub(t_before)
-    }
-
     /// `(timestamp_ms, line)` of every match stamped at or after `t0`.
     pub fn matches_from(&self, pattern: &str, t0: u64) -> Vec<(u64, String)> {
         let mut v = self.matches_since(pattern, 0);
@@ -420,24 +403,6 @@ mod tests {
         assert_eq!(l.matches_since("up", 3).len(), 0);
         assert_eq!(l.stamp_of("up", Some(1)), Some(30));
         assert_eq!(l.stamp_of("up", None), Some(45));
-    }
-
-    #[tokio::test]
-    async fn delay_ms_uses_first_install_past_baseline() {
-        let l = logs_with(&[
-            (100, "inst"),
-            (5000, "inst"),
-            (5400, "gone"),
-            (9000, "inst"),
-        ]);
-        // baseline 1: the install at 5000, a stale earlier one is ignored
-        assert_eq!(l.delay_ms("inst", 1, "gone", 0), Some(400));
-        // baseline 0 would pick the stale one
-        assert_eq!(l.delay_ms("inst", 0, "gone", 0), Some(5300));
-        // no install past the baseline
-        assert_eq!(l.delay_ms("inst", 3, "gone", 0), None);
-        // install after the removal
-        assert_eq!(l.delay_ms("inst", 2, "gone", 0), None);
     }
 
     #[tokio::test]
