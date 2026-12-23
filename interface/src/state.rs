@@ -913,7 +913,7 @@ pub async fn build_from_config(
             "applying interface state"
         );
         if let Err(e) = driver.apply(&state).await {
-            warn!(interface = %state.name, error = %e, "failed to apply interface configuration");
+            warn!(interface = %state.name, error = %e, evt = "interface-apply-failed", "failed to apply interface configuration");
         }
         if let Err(e) = driver.set_mpls_input(&iface.name, iface.mpls_input).await {
             warn!(interface = %state.name, error = %e, "failed to set mpls input");

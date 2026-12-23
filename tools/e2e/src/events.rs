@@ -102,6 +102,26 @@ impl Events {
         }
     }
 
+    /// Like [`Self::next`], but returns the cursor right after the matched event: a window
+    /// that starts at that event, whenever the phase gets to read it.
+    pub async fn after_next(
+        &self,
+        from: Cursor,
+        what: &str,
+        secs: u64,
+        pred: impl Fn(&TelemetryEvent) -> bool,
+    ) -> anyhow::Result<Cursor> {
+        let first = self.next(from, what, secs, &pred).await?;
+        let s = self.store.lock().unwrap();
+        let at = s
+            .events
+            .iter()
+            .skip(from.0)
+            .position(|e| e.ev.seq == first.ev.seq)
+            .map_or(from.0, |i| from.0 + i + 1);
+        Ok(Cursor(at))
+    }
+
     /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
     fn tail(&self, from: Cursor, n: usize) -> String {
         let s = self.store.lock().unwrap();

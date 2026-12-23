@@ -384,6 +384,7 @@ fn handle_rx(
                         ttl, management_addresses = %management_addresses,
                         capabilities = %capabilities, max_frame_size = %max_frame_size,
                         vlans = %vlans, aggregation = %aggregation, med = %med,
+                        evt = "lldp-neighbor-learned",
                         "lldp neighbor learned"
                     )
                 };

@@ -178,7 +178,7 @@ impl Micro {
             if let Some((_, task)) = self.sessions.remove(&key) {
                 task.abort();
                 if gated.contains(&key) {
-                    gate_log(&key, "bfd micro session stopped: not in LACP set");
+                    gate_log(&key, false);
                 }
             }
             self.mgr.deregister(self.client, &key);
@@ -196,7 +196,7 @@ impl Micro {
                 }
                 None => {
                     if self.gated.contains(&key) {
-                        gate_log(&key, "bfd micro session started: in LACP set");
+                        gate_log(&key, true);
                     }
                     let rx = self.mgr.register(self.client, &key, &profile);
                     let task = tokio::spawn(watch_state(
@@ -220,12 +220,14 @@ impl Micro {
     }
 }
 
-fn gate_log(key: &SessionKey, what: &str) {
-    info!(
-        aggregate = %key.aggregate.as_deref().unwrap_or_default(),
-        member = %key.interface.as_deref().unwrap_or_default(),
-        "{what}"
-    );
+fn gate_log(key: &SessionKey, started: bool) {
+    let aggregate = key.aggregate.as_deref().unwrap_or_default();
+    let member = key.interface.as_deref().unwrap_or_default();
+    if started {
+        info!(aggregate = %aggregate, member = %member, evt = "bfd-micro-session-started", "bfd micro session started: in LACP set");
+    } else {
+        info!(aggregate = %aggregate, member = %member, evt = "bfd-micro-session-stopped", "bfd micro session stopped: not in LACP set");
+    }
 }
 
 async fn watch_state(

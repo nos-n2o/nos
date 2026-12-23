@@ -72,9 +72,9 @@ fn log_sent(cfg: &LinkConfig, ra: &Ra, final_ra: bool, info_level: bool) {
     if final_ra {
         info!(interface = %cfg.interface, managed, other, lifetime, prefixes, evt = "router-advertisement-final", "router advertisement final");
     } else if info_level {
-        info!(interface = %cfg.interface, managed, other, lifetime, prefixes, "router advertisement sent");
+        info!(interface = %cfg.interface, managed, other, lifetime, prefixes, evt = "router-advertisement-sent", "router advertisement sent");
     } else {
-        debug!(interface = %cfg.interface, managed, other, lifetime, prefixes, "router advertisement sent");
+        debug!(interface = %cfg.interface, managed, other, lifetime, prefixes, evt = "router-advertisement-sent", "router advertisement sent");
     }
 }
 
@@ -226,7 +226,7 @@ pub async fn run(
         }
     }
     state.stop(&cfg.interface);
-    info!(interface = %cfg.interface, "radv link stopped");
+    info!(interface = %cfg.interface, evt = "radv-link-stopped", "radv link stopped");
     result
 }
 

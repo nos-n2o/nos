@@ -255,7 +255,8 @@ fn pass_through(flags: &[String], name: &str) -> Vec<String> {
 
 async fn spawn_instance(instances: &mut Instances, name: &str, m: &Managed) {
     if let Some(mut old) = instances.draining.remove(name) {
-        info!(name = %name, "waiting for previous {} to exit", m.daemon);
+        let daemon = m.daemon;
+        info!(name = %name, evt = "waiting-for-previous-instance", "waiting for previous {daemon} to exit");
         loop {
             if let Ok(res) = tokio::time::timeout(DRAIN_WARN, &mut old).await {
                 if let Err(e) = res {
@@ -289,7 +290,8 @@ async fn spawn_instance(instances: &mut Instances, name: &str, m: &Managed) {
         .with_identity(m.pki.clone(), m.role, name)
         .with_role_uid(m.child_gid)
         .with_sandbox(m.sandbox_exec.as_deref());
-    info!(name = %name, "spawning {} for new {}", m.daemon, m.noun);
+    let (daemon, noun) = (m.daemon, m.noun);
+    info!(name = %name, daemon, noun, evt = "spawning-instance", "spawning {daemon} for new {noun}");
     let task = tokio::spawn(supervise_one(spec, m.policy, shutdown_rx));
     instances
         .live
