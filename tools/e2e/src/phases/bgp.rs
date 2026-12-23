@@ -14827,7 +14827,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-    let (ca, cb, cc) = (a.events.cursor(), b.events.cursor(), c.events.cursor());
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&v6_pe_flags(A, V6_A.s(), EVPN_DP_RD_A, a_c))
         .await?;
     b.provision_flags(&v6_pe_flags(
