@@ -854,7 +854,7 @@ impl Churn {
 
     fn log(&self, side: &str, before: ChurnState, after: ChurnState) {
         if before != after {
-            info!(interface = %self.interface, churn = ?after, side, evt = "lacp-churn-state", "lacp {side} churn machine transitioned");
+            info!(interface = %self.interface, churn = ?after, side = %side, evt = "lacp-churn-state", "lacp {side} churn machine transitioned");
         }
     }
 

@@ -729,7 +729,7 @@ impl LinuxInterfaceDriver {
             mem.first_log(index, kernel);
         }
         if failsafe {
-            info!(interface = %name, state = "Blocking", evt = "bridge-port-state", "bridge port enslaved blocking");
+            info!(interface = %name, state = %"Blocking", evt = "bridge-port-state", "bridge port enslaved blocking");
         } else {
             info!(interface = %name, state = ?want, evt = "bridge-port-state", "bridge port state set");
         }

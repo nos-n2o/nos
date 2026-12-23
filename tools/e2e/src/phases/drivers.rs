@@ -500,18 +500,16 @@ async fn vlan_sub_link_mtu(a: &Router) -> anyhow::Result<()> {
 }
 
 async fn expect_sub_mtu(a: &Router, want: u32) -> anyhow::Result<()> {
-    let body = a
-        .rest_expect(Method::GET, "/v1/interfaces/eth0", None, 200)
-        .await?;
-    let status: serde_json::Value = serde_json::from_str(&body)?;
     let tag = SUBINTERFACE_TAG;
-    let got = status["subinterfaces"]
-        .as_array()
-        .and_then(|v| v.iter().find(|s| s["tag"] == tag))
-        .map(|s| s["mtu"].clone());
-    if got != Some(want.into()) {
-        bail!("router-a: eth0 subinterface {tag} reports mtu {got:?}, want {want}");
-    }
+    // The view follows the driver's event: state first, polled (#2035).
+    a.wait_state("/v1/interfaces/eth0", 30, |status| {
+        status["subinterfaces"]
+            .as_array()
+            .and_then(|v| v.iter().find(|s| s["tag"] == tag))
+            .is_some_and(|s| s["mtu"] == want)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("router-a: eth0 subinterface {tag} mtu is not {want}: {e:#}"))?;
     log(format!("router-a: rest reports eth0.{tag} mtu {want}"));
     Ok(())
 }
@@ -582,16 +580,9 @@ pub async fn interface_speed(w: &mut World) -> anyhow::Result<()> {
 }
 
 async fn expect_eth0_mtu(a: &Router, want: u32) -> anyhow::Result<()> {
-    let body = a
-        .rest_expect(Method::GET, "/v1/interfaces/eth0", None, 200)
-        .await?;
-    let status: serde_json::Value = serde_json::from_str(&body)?;
-    if status["mtu"] != want {
-        bail!(
-            "router-a: GET /v1/interfaces/eth0 reports mtu {}, want {want}",
-            status["mtu"]
-        );
-    }
+    a.wait_state("/v1/interfaces/eth0", 30, |status| status["mtu"] == want)
+        .await
+        .map_err(|e| anyhow::anyhow!("router-a: eth0 mtu is not {want}: {e:#}"))?;
     log(format!("router-a: rest reports eth0 mtu {want}"));
     Ok(())
 }
@@ -5973,7 +5964,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // pin's own effects are already in the log.
     a.wait_pat(
         a_start,
-        pat("spawning-instance", &[kv("daemon", "nos-restd")]),
+        pat("spawning-instance", &[kv("daemon", "~nos-restd")]),
         90,
     )
     .await?;
