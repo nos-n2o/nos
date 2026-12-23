@@ -304,9 +304,11 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
 
     log("both SBD Type-3s carry the OISM and SBD bits");
     for r in [a, b] {
+        // The plain domain's Type-3 (`oism` alone) arrives with the SBD one: wait for both.
         r.wait_state("/v1/bgp/evpn", 90, |v| {
-            v.to_string()
-                .contains("mcast-flags:igmp-proxy,mld-proxy,oism,oism-sbd")
+            let s = v.to_string();
+            s.contains("mcast-flags:igmp-proxy,mld-proxy,oism,oism-sbd")
+                && s.contains("mcast-flags:igmp-proxy,mld-proxy,oism\"")
         })
         .await?;
     }
