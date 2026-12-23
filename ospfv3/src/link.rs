@@ -989,6 +989,7 @@ fn handle_hello(
         warn_limited!(
             limiter,
             link = %cfg.attach_point, neighbor = %hello.router_id,
+            evt = "ospfv3-hello-dropped-e-bit-mismatch",
             "dropping ospfv3 hello with mismatched e-bit"
         );
         return false;
@@ -1020,6 +1021,7 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, hello_interval = hello.hello_interval,
             expected = cfg.hello_interval,
+            evt = "ospfv3-hello-dropped-hello-interval-mismatch",
             "dropping ospfv3 hello with mismatched hello-interval"
         );
         return false;
@@ -1104,7 +1106,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -1253,6 +1255,7 @@ async fn handle_dbd(
     {
         warn!(
             neighbor = %dbd.router_id, local_mtu = cfg.mtu, neighbor_mtu = dbd.interface_mtu, link = %cfg.attach_point,
+            evt = "ospfv3-dbd-rejected-neighbor-mtu-exceeds-ours",
             "ospfv3 dbd rejected, neighbor interface mtu exceeds ours"
         );
         return None;
@@ -1498,7 +1501,7 @@ fn finish_neighbor_event(
     let actions = if new_state == NeighborState::ExStart && old_state != NeighborState::ExStart {
         let (fresh_adj, negotiation_dbd) = start_negotiation(cfg, local_router_id);
         adj = fresh_adj;
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor sequence mismatch, restarting negotiation");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-neighbor-sequence-mismatch", "ospfv3 neighbor sequence mismatch, restarting negotiation");
         vec![exchange::Action::SendDbd(negotiation_dbd)]
     } else {
         for action in &actions {
@@ -1605,7 +1608,7 @@ fn split_packets<T>(
     if chunks.len() > 1 {
         // LSU is the headline split (the e2e anchor); LSR/LSAck are noise.
         if kind == "lsu" {
-            info!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 lsu split");
+            info!(link = %cfg.attach_point, packets = chunks.len(), evt = "ospfv3-lsu-split", "ospfv3 lsu split");
         } else {
             debug!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 {kind} split");
         }
@@ -1699,12 +1702,13 @@ fn execute_actions(
                     info!(
                         link = %cfg.attach_point, neighbor = %neighbor_id,
                         dd_sequence_number = pkt.dd_sequence_number,
+                        evt = "ospfv3-dbd-chunk-sent-more-remaining",
                         "ospfv3 dbd chunk sent, more remaining"
                     );
                 }
                 let copies = nos_ospf_common::dbd_fault::copies();
                 if copies != 1 {
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, "ospfv3 dbd fault injected");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, evt = "ospfv3-dbd-fault-injected", "ospfv3 dbd fault injected");
                 }
                 ("dbd", vec![packet::encode_dbd(&pkt); copies])
             }
@@ -2890,7 +2894,10 @@ impl LinkManager {
             mm.armed = true;
             match on_startup {
                 Some(_) if mm.after_graceful_restart => {
-                    info!("ospfv3 stub router on-startup skipped after graceful restart");
+                    info!(
+                        evt = "ospfv3-stub-router-on-startup-skipped-after-graceful-restart",
+                        "ospfv3 stub router on-startup skipped after graceful restart"
+                    );
                 }
                 Some(secs) => {
                     mm.until =

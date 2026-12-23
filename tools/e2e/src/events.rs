@@ -121,6 +121,12 @@ impl Events {
             .join(", ")
     }
 
+    /// A copy of the events after `from`, in order, with their receive stamps.
+    pub fn since(&self, from: Cursor) -> Vec<Rx> {
+        let s = self.store.lock().unwrap();
+        s.events.get(from.0..).unwrap_or_default().to_vec()
+    }
+
     /// `field` of the latest milestone `name` whose fields include `want`.
     pub fn last_field(&self, name: &str, want: &[(String, String)], field: &str) -> Option<String> {
         let s = self.store.lock().unwrap();
