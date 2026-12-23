@@ -12,6 +12,7 @@ iface, secs = sys.argv[1], float(sys.argv[2])
 ethertype = int(sys.argv[3], 16) if len(sys.argv) > 3 else 0x88B5
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ethertype))
 s.bind((iface, 0))
+open("/tmp/ready", "w").close()  # the listener is bound: the caller may send
 frames, macs = 0, set()
 end = time.time() + secs
 while True:

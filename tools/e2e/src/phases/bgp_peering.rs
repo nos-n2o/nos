@@ -384,7 +384,10 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_B]), 0, None).await?;
     a.wait_pat(
         crate::events::Cursor::START, // start-ok: first loop-drop of this phase
-        pat("dropping-update-as-path-contains-own-asn", &[kv("peer", IP_G.s())]),
+        pat(
+            "dropping-update-as-path-contains-own-asn",
+            &[kv("peer", IP_G.s())],
+        ),
         60,
     )
     .await?;

@@ -858,6 +858,11 @@ mod tests {
     fn frr_conf_signs_hellos_lsps_and_snps() {
         let c = frr_conf_auth(HELLO_OLD);
         assert!(c.contains(&format!("isis password md5 {HELLO_OLD}")));
-        assert_eq!(c.matches("authenticate snp validate").count(), 2);
+        assert_eq!(
+            c.match_indices("authenticate snp validate")
+                .map(|_| 1_usize)
+                .sum::<usize>(),
+            2
+        );
     }
 }

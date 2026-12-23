@@ -67,10 +67,6 @@ pub(super) fn learned_pat() -> crate::events::RouteQ {
     )
 }
 
-pub(super) fn learned() -> String {
-    format!("learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in")
-}
-
 /// Writes an RPL source file `nos-provision` reads on the host.
 pub(super) fn policy_file(name: &str, source: &str) -> anyhow::Result<String> {
     let path = std::env::temp_dir().join(format!("nos-e2e-{}-{name}.rpl", std::process::id()));
@@ -90,16 +86,6 @@ async fn revision(r: &Router) -> anyhow::Result<String> {
     Ok(v["revision"].as_str().unwrap_or_default().to_string())
 }
 
-/// State-based for the session (`Router::established`), log-based for the
-/// capabilities below (only visible in logs): re-runnable after a
-/// log-flooding phase for the session part only. Callers following such a
-/// phase use `Router::established()`, not this phase.
-/// What `nos-bgpd` logs when a policy change is applied to a live session
-/// instead of restarting it (#629); `kind` is `import` or `export`.
-pub(super) fn in_place(peer: &str, kind: &str) -> String {
-    format!("policy changed in place peer={peer} kind=\"{kind}\"")
-}
-
 /// The typed twin of [`in_place`].
 fn in_place_pat(peer: &str, kind: &str) -> Pat {
     pat(
@@ -111,13 +97,6 @@ fn in_place_pat(peer: &str, kind: &str) -> Pat {
 /// `nos-bgpd` sent a ROUTE-REFRESH request to its peer.
 fn refresh_sent() -> Pat {
     pat("bgp-sent-route-refresh-request-to-peer", &[])
-}
-
-/// A peer drops ROUTE-REFRESH requests beyond a burst of 2 plus one per 10 s
-/// (`RefreshLimiter`, #396), so a phase that changes an import policy
-/// repeatedly spaces the changes out (#629).
-async fn refresh_gap() {
-    tokio::time::sleep(Duration::from_secs(11)).await;
 }
 
 pub async fn established(w: &mut World) -> anyhow::Result<()> {
@@ -8739,26 +8718,7 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `Log` pattern of a label's AF_MPLS pop route install.
-fn dp_pop(label: u32) -> String {
-    format!("installed mpls pop route table={VPN_TABLE} vrf=.* label={label}")
-}
-
-/// The `Log` pattern of a label's pop route removal.
-#[allow(
-    dead_code,
-    reason = "the second half of this file may still call it until its conversion lands (#2051)"
-)]
-fn dp_removed_pop(label: u32) -> String {
-    format!("removed mpls pop route table={VPN_TABLE} vrf=.* label={label}")
-}
-
-/// The `Log` pattern of the labelled route to `prefix` via the PE `pe`.
-fn dp_labelled(prefix: &str, label: u32, pe: &str) -> String {
-    format!("installed labelled route prefix={prefix} labels=\\[\\[{label}\\]\\] gateway={pe} interfaces=\\[[0-9]")
-}
-
-/// The typed twin of [`dp_pop`]: a label's AF_MPLS pop route install.
+/// A label's AF_MPLS pop route install.
 fn dp_pop_pat(label: u32) -> Pat {
     pat(
         "installed-mpls-pop-route",
@@ -8766,7 +8726,7 @@ fn dp_pop_pat(label: u32) -> Pat {
     )
 }
 
-/// The typed twin of [`dp_removed_pop`].
+/// A label's AF_MPLS pop route removal.
 fn dp_removed_pop_pat(label: u32) -> Pat {
     pat(
         "removed-mpls-pop-route",
@@ -8774,7 +8734,7 @@ fn dp_removed_pop_pat(label: u32) -> Pat {
     )
 }
 
-/// The typed twin of [`dp_labelled`]: the labelled route to `prefix` via the PE `pe`.
+/// The labelled route to `prefix` via the PE `pe`.
 fn dp_labelled_pat(prefix: &str, label: u32, pe: &str) -> Pat {
     pat(
         "installed-labelled-route",
@@ -13906,20 +13866,6 @@ const CHUNKED_EXTRA_RTS: u32 = 64;
 /// tables are six `nos-ribd`, each with the whole config and, on router-a, the
 /// whole EVPN set (peaks about 2.8 GB on router-a, 2.2 GB on router-b).
 const CHUNKED_MEMORY: i64 = 4 << 30;
-
-/// Lines of `name`'s container stdout (ANSI colors stripped) matching the BRE
-/// `pattern`: the lossless counterpart of `Router::count`, for a pattern that
-/// is logged just before a flood the REST log follower cannot keep up with.
-async fn stdout_count(w: &World, name: &str, pattern: &str) -> anyhow::Result<usize> {
-    let ansi = regex::Regex::new("\x1b\\[[0-9;]*m")?;
-    let re = bre(pattern);
-    let out = w.dock.logs(name).await?;
-    Ok(ansi
-        .replace_all(&out, "")
-        .lines()
-        .filter(|l| re.is_match(l))
-        .count())
-}
 
 /// The i-th chunked-phase prefix of table `t`:
 /// `100.64.0.0 + t * CHUNKED_PER_TABLE + i`.

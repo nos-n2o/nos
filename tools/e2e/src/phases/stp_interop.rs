@@ -24,7 +24,6 @@
 //! carrying the client's pid, which the kernel allows only with it.
 
 use std::future::Future;
-use std::time::Duration;
 
 use anyhow::{bail, Context as _};
 use nos_proto::{StpRole, StpState};
@@ -32,15 +31,24 @@ use serde_json::Value;
 
 use super::drivers::{kernel_wait, mst_config, mst_wait, stp_summary};
 use crate::consts::*;
+use crate::events::{kv, pat, Pat};
 use crate::router::{log, strings, Router};
 use crate::world::World;
 
 const M: &str = "router-m";
 const BR: &str = "br0";
-const MATCH1: &str = "mst region match port=eth1";
-const MATCH2: &str = "mst region match port=eth2";
-const BOUNDARY1: &str = "mst boundary port port=eth1 reason=name";
-const BOUNDARY2: &str = "mst boundary port port=eth2 reason=name";
+/// The `nos-stpd` milestone of a port that joined the region of its neighbor.
+fn matched(port: &str) -> Pat {
+    pat("mst-region-match", &kv(&[("port", port)]))
+}
+
+/// The `nos-stpd` milestone of a port at a region boundary, for the name.
+fn boundary(port: &str) -> Pat {
+    pat(
+        "mst-boundary-port",
+        &kv(&[("port", port), ("reason", "name")]),
+    )
+}
 /// The NOS port-path cost of `eth1`: the external cost the CIST logs.
 const EXT_COST: &str = "1000";
 
@@ -66,11 +74,10 @@ pub(super) fn mstpd_dockerfile() -> String {
     )
 }
 
-/// router-m's entrypoint: waits for the harness's veths, builds the bridge
-/// (`stp_state 0`, see the module doc) and becomes mstpd, whose log (line
-/// buffered: stdout is not a tty) reaches `docker logs`.
+/// router-m's setup, run once the harness's veths are there: builds the bridge
+/// (`stp_state 0`, see the module doc) and starts mstpd, whose log (line
+/// buffered: stdout is not a tty) goes to the container's `docker logs`.
 const SETUP: &str = r"set -e
-until ip link show eth2 >/dev/null 2>&1; do sleep 1; done
 ip link add br0 type bridge vlan_filtering 1 stp_state 0
 for p in eth1 eth2; do
   ip link set $p master br0
@@ -81,7 +88,7 @@ for p in eth1 eth2; do
   ip link set $p up
 done
 ip link set br0 up
-exec stdbuf -oL mstpd -d -v 3
+stdbuf -oL mstpd -d -v 3 </dev/null >/proc/1/fd/1 2>&1 &
 ";
 
 /// `Dock::exec` of `mstpctl <args>` in router-m; its output.
@@ -100,21 +107,28 @@ async fn mstpctl_json(w: &World, args: &[&str]) -> anyhow::Result<Value> {
     let mut full = vec!["-f", "json"];
     full.extend_from_slice(args);
     // #1937: mstpd sometimes answers empty with exit 0; retry like any poll.
-    let mut last = None;
-    for _ in 0..10 {
+    let last = std::cell::RefCell::new(String::new());
+    let r = crate::poll::until(10, "mstpctl json", || async {
         let r = mstpctl(w, &full).await.and_then(|out| {
             serde_json::from_str::<Value>(out.trim())
                 .with_context(|| format!("mstpctl json: {out:?}"))
         });
-        match r {
-            Ok(v) => return Ok(v),
-            Err(e) => last = Some(e),
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    Err(last
-        .unwrap()
-        .context(format!("mstpctl {} not answering in 10s", full.join(" "))))
+        Ok(match r {
+            Ok(v) => Some(v),
+            Err(e) => {
+                *last.borrow_mut() = format!("{e:#}");
+                None
+            }
+        })
+    })
+    .await;
+    r.map_err(|e| {
+        anyhow::anyhow!(
+            "mstpctl {} not answering: {e}: {}",
+            full.join(" "),
+            last.borrow()
+        )
+    })
 }
 
 /// A string field of a json object, or of the single object of a json array.
@@ -163,23 +177,28 @@ fn has(rows: &[(String, String, String)], port: &str, role: &str, state: &str) -
         .any(|(p, r, s)| p == port && r == role && s == state)
 }
 
-/// Polls `f` once a second for `secs` until it returns `Ok(true)`; `what` and
+/// Polls `f` for `secs` until it returns `Ok(true)`; `what` and
 /// the last error or false-state go into the failure.
 async fn until<F, Fut>(what: &str, secs: u64, mut f: F) -> anyhow::Result<()>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = anyhow::Result<(bool, String)>>,
 {
-    let mut last = String::new();
-    for _ in 0..secs {
-        match f().await {
-            Ok((true, _)) => return Ok(()),
-            Ok((false, s)) => last = s,
-            Err(e) => last = format!("{e:#}"),
+    let last = std::cell::RefCell::new(String::new());
+    let last_ref = &last;
+    crate::poll::until(secs, what, || {
+        let fut = f();
+        async move {
+            match fut.await {
+                Ok((true, _)) => return Ok(Some(())),
+                Ok((false, s)) => *last_ref.borrow_mut() = s,
+                Err(e) => *last_ref.borrow_mut() = format!("{e:#}"),
+            }
+            Ok(None)
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{what} not reached in {secs}s: {last}")
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}: {}", last.borrow()))
 }
 
 /// Waits until mstpd's rows for `mstid` satisfy `(port, role, state)` for all
@@ -266,16 +285,17 @@ async fn setup(w: &World) -> anyhow::Result<()> {
             MSTPD_IMAGE,
             NET,
             IP_M.s(),
-            &["sh", "/etc/mstpd-setup.sh"],
+            &["sleep", "infinity"],
             ("/etc", "mstpd-setup.sh", SETUP.as_bytes()),
             &["NET_ADMIN", "NET_RAW", "SYS_ADMIN"],
         )
         .await?;
-    // eth1 first: the entrypoint waits for eth2.
     for iface in ["eth1", "eth2"] {
         w.ensure_veth_to("router-a", iface, M, iface).await?;
         w.set_link("router-a", iface, true).await?;
     }
+    let (code, out) = w.dock.exec(M, &["sh", "/etc/mstpd-setup.sh"]).await?;
+    anyhow::ensure!(code == 0, "router-m setup script exited {code}: {out}");
     until("mstpd answering mstpctl", 60, || async {
         let r = mstpctl(w, &["addbridge", BR]).await;
         Ok((r.is_ok(), format!("{r:?}")))
@@ -362,15 +382,21 @@ pub async fn stp_mstp_interop(w: &mut World) -> anyhow::Result<()> {
 
 async fn scenarios(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let matched = [a.count(MATCH1), a.count(MATCH2)];
-    let configured = a.count("mst configuration name=lab revision=1");
+    let cur = a.events.cursor();
     nos_provision(a, "lab", &[]).await?;
 
     log("same region: digest, roots, roles and states agree with mstpd");
-    a.wait_new(MATCH1, matched[0], 60).await?;
-    a.wait_new(MATCH2, matched[1], 60).await?;
-    a.wait_new("mst configuration name=lab revision=1", configured, 30)
-        .await?;
+    a.wait_pat(cur, &matched("eth1"), 60).await?;
+    a.wait_pat(cur, &matched("eth2"), 60).await?;
+    a.wait_pat(
+        cur,
+        &pat(
+            "mst-configuration",
+            &kv(&[("name", "lab"), ("revision", "1")]),
+        ),
+        30,
+    )
+    .await?;
     let cfg = mst_config(a).await?;
     let theirs = json_str(
         &mstpctl_json(w, &["showmstconfid", BR]).await?,
@@ -463,26 +489,31 @@ async fn scenarios(w: &World) -> anyhow::Result<()> {
     if norm_id(&root) != norm_id(&mbid) {
         bail!("NOS CIST root {root} is not mstpd's {mbid}");
     }
-    let boundary = [a.count(BOUNDARY1), a.count(BOUNDARY2)];
-    let vec_pat = format!(
-        "cist regional root changed root={root} regional-root={aid} external-cost={EXT_COST} internal-cost=0"
-    );
-    let vector = a.count(&vec_pat);
-    let master = [1, 2].map(|id| {
-        a.count(&format!(
-            "msti port role changed port=eth1 msti={id} role=Master"
-        ))
-    });
+    let split = a.events.cursor();
     mstpctl(w, &["setmstconfid", BR, "1", "lab2"]).await?;
-    a.wait_new(BOUNDARY1, boundary[0], 40).await?;
-    a.wait_new(BOUNDARY2, boundary[1], 40).await?;
-    if let Err(e) = a.wait_new(&vec_pat, vector, 40).await {
-        bail!("{e}; seen: {:?}", a.tail("cist regional root changed", 6));
-    }
-    for (id, base) in [1, 2].into_iter().zip(master) {
-        a.wait_new(
-            &format!("msti port role changed port=eth1 msti={id} role=Master"),
-            base,
+    a.wait_pat(split, &boundary("eth1"), 40).await?;
+    a.wait_pat(split, &boundary("eth2"), 40).await?;
+    a.wait_pat(
+        split,
+        &pat(
+            "cist-regional-root-changed",
+            &kv(&[
+                ("root", &root),
+                ("regional-root", &aid),
+                ("external-cost", EXT_COST),
+                ("internal-cost", "0"),
+            ]),
+        ),
+        40,
+    )
+    .await?;
+    for id in ["1", "2"] {
+        a.wait_pat(
+            split,
+            &pat(
+                "msti-port-role-changed",
+                &kv(&[("port", "eth1"), ("msti", id), ("role", "Master")]),
+            ),
             40,
         )
         .await?;
@@ -516,19 +547,22 @@ async fn scenarios(w: &World) -> anyhow::Result<()> {
 
     // Back to one region: the match returns and no boundary line follows.
     log("region lab again: the region is back");
-    let matched = [a.count(MATCH1), a.count(MATCH2)];
+    let rejoin = a.events.cursor();
     mstpctl(w, &["setmstconfid", BR, "1", "lab"]).await?;
-    a.wait_new(MATCH1, matched[0], 40).await?;
-    a.wait_new(MATCH2, matched[1], 40).await?;
+    a.wait_pat(rejoin, &matched("eth1"), 40).await?;
+    a.wait_pat(rejoin, &matched("eth2"), 40).await?;
     mst_wait(a, 2, 60, rooted_at_peer).await?;
     mst_wait(a, 1, 60, |i| {
         i.root_port.is_none() && i.ports.iter().all(|p| !p.boundary)
     })
     .await?;
-    let boundary = [a.count(BOUNDARY1), a.count(BOUNDARY2)];
-    // timer: stp hello time 2s (each BPDU could set the boundary again)
-    a.assert_quiet(BOUNDARY1, boundary[0], 8).await?;
-    a.assert_quiet(BOUNDARY2, boundary[1], 8).await?;
+    // timer: stp hello time 2s (each BPDU could set the boundary again): the daemon's
+    // `bpdu-rx` summary is one per port per 10 s, so 4 of them (2 ports) span 10 s or more.
+    let back = a.events.cursor();
+    a.quiet_over_marker("bpdu-rx", back, 4, 60, |e| {
+        crate::events::milestone_matches(e, "mst-boundary-port", &[])
+    })
+    .await?;
 
     // Failover: cut the link carrying the root port; both sides take eth2.
     log("link eth1 down: every tree moves to eth2");
