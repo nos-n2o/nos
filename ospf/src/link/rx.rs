@@ -1013,6 +1013,7 @@ pub(super) async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
+                evt = "ospf-self-originated-lsa-reflected",
                 "ospf self-originated lsa received with newer sequence, reoriginating"
             );
         }

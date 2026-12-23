@@ -1956,7 +1956,6 @@ pub async fn ospf_prefix_suppression(w: &mut World) -> anyhow::Result<()> {
 /// Router-b's loopback moves into a second area, making it a real ABR: it must
 /// originate a Type-3 summary-LSA, and router-a (backbone only) must install a
 /// kernel route to a prefix that is not in its own area.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn abr(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let originated = b.events.cursor();
@@ -2034,7 +2033,7 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         "ospf-abr-backbone-attachment-changed",
         &[kv("abr", "false")],
     );
-    b.wait_pat(crate::events::Cursor::START, &abr_up, 60)
+    b.wait_pat(originated, &abr_up, 60)
         .await?;
     // `show ospf` (#1439): an ABR over area 0 and area 1, SPF counted.
     wait_instance(
@@ -2045,17 +2044,12 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         &[OSPF_AREA, OSPF_AREA_1],
     )
     .await?;
-    let (down0, up0) = (
-        b.count_pat(crate::events::Cursor::START, &abr_down),
-        b.count_pat(crate::events::Cursor::START, &abr_up),
-    );
     let flushed3 = b.events.cursor();
     let originated3 = b.events.cursor();
     let broken = timers(ospf_instance_only(OSPF_ROUTER_ID_B), 5, OSPF_DEAD_SECS);
     log("breaking the backbone adjacency on router-b: no longer an ABR");
     b.provision_flags(&with_base(B, broken)).await?;
-    b.wait_n_pat(crate::events::Cursor::START, &abr_down, (down0) + 1, 90)
-        .await?;
+    b.wait_pat(flushed3, &abr_down, 90).await?;
     // RFC 3509: the derived role follows the lost backbone adjacency.
     wait_instance(b, "/v1/ospf/instance", OSPF_ROUTER_ID_B, false, &[]).await?;
     b.wait_lsa_since(
@@ -2075,9 +2069,9 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
         OSPF_HELLO_SECS,
         OSPF_DEAD_SECS,
     );
+    let up0 = b.events.cursor();
     b.provision_flags(&with_base(B, fixed)).await?;
-    b.wait_n_pat(crate::events::Cursor::START, &abr_up, (up0) + 1, 90)
-        .await?;
+    b.wait_pat(up0, &abr_up, 90).await?;
     b.wait_lsa_since(
         originated3,
         "ospf",
@@ -2132,7 +2126,6 @@ pub async fn abr(w: &mut World) -> anyhow::Result<()> {
 /// digest checks; a mismatched key on router-a logs a real verification failure
 /// on router-b and blocks a new Full; restoring it lets Full form again.
 /// Restores no authentication and ext-seq off at the end.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let key = |k: &str| {
@@ -2153,11 +2146,12 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     both_full_p2p(a, b).await?;
 
     let before = a.events.cursor();
+    let b_before = b.events.cursor();
     log("reconfiguring router-a with a mismatched crypto key");
     a.provision_flags(&with_base(A, with_key("wrong-key", OSPF_ROUTER_ID)))
         .await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        b_before,
         "ospf-packet-authentication-failed",
         &[("link".to_string(), "eth0.0".to_string())],
         30,
@@ -2226,7 +2220,7 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 60)
         .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        before,
         "ospf-link-using-rfc-7474-extended-sequence-numbers",
         &[],
         90,
@@ -2236,34 +2230,24 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
     // Restart router-b's nos-ospfd: a fresh process must take a higher boot
     // count from the persisted file, so router-a's replay check accepts it.
     let before = a.events.cursor();
-    let boots = b.count_pat(
-        crate::events::Cursor::START,
-        pat("ospf-link-using-rfc-7474-extended-sequence-numbers", &[]),
-    );
-    let replays = a.count("crypto sequence number not increasing");
+    let boots = b.events.cursor();
     // RFC 2328 §13.4 (#731): the restarted router-b learns its own previous
     // Router-LSA back from router-a with a newer sequence number and must
     // re-originate above it.
-    let reflected = b.count("ospf self-originated lsa received with newer sequence");
     log("killing router-b's nos-ospfd; it must return to Full without replay drops");
     w.dock.kill_process("router-b", "nos-ospfd").await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        boots,
         pat("ospf-link-using-rfc-7474-extended-sequence-numbers", &[]),
-        (boots) + 1,
         60,
     )
     .await?;
     a.wait_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
         .await?;
-    b.wait_new(
-        "ospf self-originated lsa received with newer sequence",
-        reflected,
-        30,
-    )
-    .await?;
+    b.wait_pat(boots, pat("ospf-self-originated-lsa-reflected", &[]), 30)
+        .await?;
     b.wait_pat(
-        crate::events::Cursor::START,
+        boots,
         pat(
             "ospf-lsa-originated",
             &[
@@ -2274,8 +2258,7 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.assert_absent("crypto sequence number not increasing", replays)
-        .await?;
+    a.assert_no_pat(before, pat("ospf-crypto-sequence-not-increasing", &[]))?;
 
     // Restore: leaked auth/ext-seq broke the phases after this one (#1292).
     log("restoring no authentication and extended sequence numbers off on both routers");
@@ -2306,10 +2289,14 @@ pub async fn ospf_auth(w: &mut World) -> anyhow::Result<()> {
 /// log no "received" line); one side off is ignored by the peer and records
 /// nothing; under RFC 7474 it is ignored with a warning and the adjacency
 /// still forms. Restores `lls` off and no authentication at the end.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let got = |peer: &str| format!("ospf lls received link=eth0.0 neighbor={peer} eof=1");
+    let got = |peer: &str| {
+        pat(
+            "ospf-lls-received",
+            &[kv("link", "eth0.0"), kv("neighbor", peer), kv("eof", "1")],
+        )
+    };
     let (from_b, from_a) = (got(OSPF_ROUTER_ID_B), got(OSPF_ROUTER_ID));
     let flags = |rid: &str, lls: bool, extra: &[&str]| {
         let mut f = ospf(rid);
@@ -2339,10 +2326,10 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
         ("crypto", crypto.clone()),
     ] {
         log(format!("lls on both routers, {label} authentication"));
-        let (ca, cb) = (a.count(&from_b), b.count(&from_a));
+        let (ca, cb) = (a.events.cursor(), b.events.cursor());
         apply(true, true, extra.clone()).await?;
-        a.wait_new(&from_b, ca, 90).await?;
-        b.wait_new(&from_a, cb, 90).await?;
+        a.wait_pat(ca, &from_b, 90).await?;
+        b.wait_pat(cb, &from_a, 90).await?;
 
         log(format!("lls on router-a only, {label} authentication"));
         let (ca, cb) = (a.events.cursor(), b.events.cursor());
@@ -2365,14 +2352,14 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
     ext.extend(["--ospf-extended-seq", "true"]);
     apply(true, true, ext).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        ca,
         "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
         &[],
         90,
     )
     .await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        cb,
         "ospf-lls-enabled-but-ignored-with-rfc-7474-extended-sequence-numbers",
         &[],
         90,
@@ -2418,17 +2405,20 @@ pub async fn ospf_lls(w: &mut World) -> anyhow::Result<()> {
 /// adjacency form anyway; clearing both restores the defaults.
 pub async fn ospf_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let reject = "ospf dbd rejected.*local_mtu=1400 neighbor_mtu=1500";
+    let reject = pat(
+        "ospf-dbd-rejected-neighbor-mtu-exceeds-ours",
+        &[kv("local_mtu", "1400"), kv("neighbor_mtu", "1500")],
+    );
     let with = |extra: &[&str]| {
         let mut f = ospf(OSPF_ROUTER_ID);
         f.extend(strings(extra));
         with_base(A, f)
     };
-    let (before, rejects) = (a.events.cursor(), a.count(reject));
+    let before = a.events.cursor();
     log("setting mtu 1400 on router-a's profile only");
     a.provision_flags(&with(&["--ospf-profile-mtu", "1400"]))
         .await?;
-    a.wait_new(reject, rejects, 60).await?;
+    a.wait_pat(before, &reject, 60).await?;
     log("confirming no new ospf full adjacency forms with a larger neighbor mtu");
     a.assert_no_full_since(before, "ospf", "eth0.0", OSPF_ROUTER_ID_B)?;
 

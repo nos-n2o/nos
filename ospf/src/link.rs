@@ -818,6 +818,7 @@ pub async fn run(
                             Ok(pkt) if !accept_crypto_sequence(&cfg, &status, &data, &pkt) => {
                                 warn!(
                                     link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospf-crypto-sequence-not-increasing",
                                     "ospf packet crypto sequence number not increasing, dropping"
                                 );
                             }
