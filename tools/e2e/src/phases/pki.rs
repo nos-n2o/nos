@@ -15,6 +15,7 @@ use base64::Engine as _;
 use reqwest::Method;
 
 use super::bgp;
+use super::thirdparty::{tp_occurrences, tp_wait_log};
 use crate::consts::*;
 use crate::router::{log, A};
 use crate::world::World;
@@ -361,17 +362,7 @@ pub async fn aaa(w: &mut World) -> anyhow::Result<()> {
         "accounting status=1 user=rad-admin",
         "accounting status=2 user=rad-admin session=commit:",
     ] {
-        let mut seen = false;
-        for _ in 0..15 {
-            if w.dock.logs(RADIUS_STUB).await?.contains(needle) {
-                seen = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        if !seen {
-            bail!("the RADIUS stub never saw '{needle}'");
-        }
+        tp_wait_log(w, RADIUS_STUB, needle, 15).await?;
     }
 
     log("a RADIUS read-only user logs in but its role refuses the edits");
@@ -547,17 +538,7 @@ async fn tacacs(w: &World) -> anyhow::Result<()> {
         // #1155: the REST `save` is accounted by nos-configd as a command record
         "accounting flags=4 user=tac-admin service=nos task_id=cmd:",
     ] {
-        let mut seen = false;
-        for _ in 0..15 {
-            if w.dock.logs(TACACS_STUB).await?.contains(needle) {
-                seen = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        if !seen {
-            bail!("the TACACS+ stub never saw '{needle}'");
-        }
+        tp_wait_log(w, TACACS_STUB, needle, 15).await?;
     }
 
     log("a TACACS+ read-only user logs in but its role refuses the edits");
@@ -618,7 +599,7 @@ async fn tacacs_follow(w: &World) -> anyhow::Result<()> {
 
 /// Occurrences of `needle` in the stub's log.
 async fn stub_count(w: &World, needle: &str) -> anyhow::Result<usize> {
-    Ok(w.dock.logs(TACACS_STUB).await?.matches(needle).count())
+    Ok(tp_occurrences(&w.dock.logs(TACACS_STUB).await?, needle))
 }
 
 /// Authentication, authorization and accounting sessions the stub has served.
@@ -629,7 +610,7 @@ fn stub_sessions(logs: &str) -> usize {
         "tacacs-stub: accounting",
     ]
     .iter()
-    .map(|n| logs.matches(n).count())
+    .map(|n| tp_occurrences(logs, n))
     .sum()
 }
 
@@ -649,6 +630,8 @@ async fn tacacs_ascii_single_connect(w: &World) -> anyhow::Result<()> {
     log("ASCII login over single-connect: prompted, and sessions share connections");
     let opened = stub_count(w, "connection opened").await?;
     let before = stub_sessions(&w.dock.logs(TACACS_STUB).await?);
+    let commits = "accounting flags=4 user=tac-admin service=nos task_id=commit:";
+    let commits0 = stub_count(w, commits).await?;
     let prompts = stub_count(w, "authen getpass").await?;
     let needle = pat("login-accepted-by-tacacs", &[q("tac-admin")]);
     let accepted = a.events.cursor();
@@ -661,8 +644,11 @@ async fn tacacs_ascii_single_connect(w: &World) -> anyhow::Result<()> {
         bail!("an ASCII TACACS+ admin should provision, got exit {code}: {out}");
     }
     a.wait_pat(accepted, &needle, 15).await?;
-    // The commit and START records are sent by a worker: let them land.
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    // The commit and START records are sent by a worker: wait for the commit record.
+    crate::poll::until(30, "the stub's new commit accounting record", || async {
+        Ok((stub_count(w, commits).await? > commits0).then_some(()))
+    })
+    .await?;
     if stub_count(w, "authen pass user=tac-admin type=ascii").await? == 0 {
         bail!("the stub never saw an ASCII authentication");
     }
@@ -671,7 +657,7 @@ async fn tacacs_ascii_single_connect(w: &World) -> anyhow::Result<()> {
     }
     let logs = w.dock.logs(TACACS_STUB).await?;
     let sessions = stub_sessions(&logs) - before;
-    let conns = logs.matches("connection opened").count() - opened;
+    let conns = tp_occurrences(&logs, "connection opened") - opened;
     log(format!("{sessions} sessions over {conns} connection(s)"));
     if sessions < 3 || conns >= sessions {
         bail!("single-connect should share connections: {sessions} sessions, {conns} connections");
@@ -722,10 +708,6 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
     }
 
     log("a rejected user and an unsafe name allocate nothing");
-    let allocs = a.count_pat(
-        crate::events::Cursor::START,
-        pat("external-user-allocated", &[]),
-    );
     if a.rest.login("rad-ext", "wrong").await?.is_ok() {
         bail!("a wrong RADIUS password logged in");
     }
@@ -739,8 +721,16 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
         15,
     )
     .await?;
-    // quiet: no marker follows an allocation that never happens
-    a.assert_quiet("external user allocated", allocs, 3).await?;
+    // `login-accepted` is logged after the allocation step of the same login (one daemon, one queue).
+    a.events
+        .none_before(
+            accepted,
+            "external-user-allocated before login-accepted",
+            15,
+            |e| crate::events::milestone_matches(e, "external-user-allocated", &[]),
+            |e| crate::events::milestone_matches(e, "login-accepted", &[]),
+        )
+        .await?;
     if getent("Rad-Upper").await?.0 == 0 {
         bail!("an unsafe name got a passwd entry");
     }
@@ -765,7 +755,7 @@ async fn external_users(w: &World) -> anyhow::Result<()> {
 /// a reject sends nothing.
 async fn rest_radius(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let starts = |logs: &str| logs.matches("accounting status=1 user=rad-admin").count();
+    let starts = |logs: &str| tp_occurrences(logs, "accounting status=1 user=rad-admin");
     let starts_before = starts(&w.dock.logs(RADIUS_STUB).await?);
     let accepted = a.events.cursor();
     let Ok(admin) = a.rest.login("rad-admin", "pw-admin").await? else {
@@ -793,17 +783,15 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
     }
     log("accounting: the REST login has its own Start, its commit a Start and a Stop");
     let interim = "accounting status=2 user=rad-admin session=commit:rad-rest";
-    for _ in 0..15 {
-        let logs = w.dock.logs(RADIUS_STUB).await?;
-        if starts(&logs) > starts_before && logs.contains(interim) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    let logs = w.dock.logs(RADIUS_STUB).await?;
-    if starts(&logs) <= starts_before || !logs.contains(interim) {
-        bail!("the stub saw no REST Start/Interim-Update for rad-admin");
-    }
+    crate::poll::until(
+        15,
+        "the stub's REST Start and Interim-Update for rad-admin",
+        || async {
+            let logs = w.dock.logs(RADIUS_STUB).await?;
+            Ok((starts(&logs) > starts_before && logs.contains(interim)).then_some(()))
+        },
+    )
+    .await?;
     a.wait_ms(accepted, "rest-request", &[q("rad-admin")], 30)
         .await?;
     a.wait_ms(
@@ -864,10 +852,13 @@ async fn rest_radius(w: &World) -> anyhow::Result<()> {
         .await?;
 
     log("a RADIUS reject of the local user's name over REST never falls back");
+    let rejected = a.events.cursor();
     if a.rest.login(E2E_USER, E2E_PASSWORD).await?.err() != Some(401) {
         bail!("a RADIUS reject over REST must end the login with 401");
     }
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    // The reject is decided before any accounting call of that login would be made.
+    a.wait_pat(rejected, pat("radius-login-rejected", &[q(E2E_USER)]), 15)
+        .await?;
     // A commit by that user is a Start too (#1842): only a login Start counts.
     let want = format!("accounting status=1 user={E2E_USER} session=");
     if (w.dock.logs(RADIUS_STUB).await?)
@@ -1156,19 +1147,13 @@ async fn user_roles(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     // The revocation lands after the commit reply: wait for it, or the new login races it.
-    let mut status = 0;
-    for _ in 0..30 {
-        (status, _) = a
+    crate::poll::until(30, "ro-user's certificate revoked (401)", || async {
+        let (status, _) = a
             .rest_with(&clients[0].1, Method::GET, "/v1/config", None)
             .await?;
-        if status == 401 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if status != 401 {
-        bail!("ro-user's certificate still works after the promotion: {status}");
-    }
+        Ok((status == 401).then_some(()))
+    })
+    .await?;
     let Ok(id) = a.rest.login("ro-user", "role-password").await? else {
         bail!("ro-user could not log in again");
     };
@@ -1246,17 +1231,14 @@ async fn login_burst(w: &World) -> anyhow::Result<()> {
     if a.rest.login(E2E_USER, E2E_PASSWORD).await?.err() != Some(429) {
         bail!("a locked-out address was not answered 429");
     }
-    let mut recovered = false;
-    for _ in 0..70 {
-        if a.rest.login(E2E_USER, E2E_PASSWORD).await?.is_ok() {
-            recovered = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !recovered {
-        bail!("a good login still failed 70s after the burst");
-    }
+    crate::poll::until(70, "a good login after the lockout window", || async {
+        Ok(a.rest
+            .login(E2E_USER, E2E_PASSWORD)
+            .await?
+            .is_ok()
+            .then_some(()))
+    })
+    .await?;
     a.established().await
 }
 
@@ -1316,16 +1298,18 @@ async fn revoke_restarted_daemon(w: &World) -> anyhow::Result<()> {
     // nos-restd (holding the new CRL) dials the new nos-ribd: still trusted.
     // nos-restd lives in rt1's VRF, which the new nos-ribd recreates: its
     // listener may take a moment to come back, so a refused connect is retried.
-    for _ in 0..60 {
-        if matches!(
-            a.rest(Method::GET, "/v1/routes/rt1", None).await,
-            Ok((200, body)) if body.contains(crate::consts::REDISTRIBUTE_PREFIX)
-        ) {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("the restarted nos-ribd never answered a route query")
+    crate::poll::until(
+        60,
+        "the restarted nos-ribd answers a route query",
+        || async {
+            Ok(matches!(
+                a.rest(Method::GET, "/v1/routes/rt1", None).await,
+                Ok((200, body)) if body.contains(crate::consts::REDISTRIBUTE_PREFIX)
+            )
+            .then_some(()))
+        },
+    )
+    .await
 }
 
 /// #654: a restarted nos-ribd keeps the kernel routes until producers re-push.
@@ -1362,6 +1346,7 @@ pub async fn pki_rotation(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "waiting {wait}s: every certificate the daemons started with expires in {PKI_LEAF_LIFETIME_SECS}s"
     ));
+    // timer: certificate lifetime (wall time; no daemon event says a certificate expired)
     tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
     ipc_session_cap_end(w, logged_in).await?;
 
@@ -1576,6 +1561,7 @@ async fn ipc_session_cap_start(w: &World) -> anyhow::Result<()> {
 async fn ipc_session_cap_end(w: &World, logged_in: std::time::Instant) -> anyhow::Result<()> {
     let cap = std::time::Duration::from_secs(PKI_IPC_SESSION_MAX_SECS + 2);
     if let Some(left) = cap.checked_sub(logged_in.elapsed()) {
+        // timer: the IPC session cap since the login (wall time)
         tokio::time::sleep(left).await;
     }
     let a = w.a()?;

@@ -1,4 +1,4 @@
 # file unmarked-Cursor::START-uses: only goes down (lint_tests.rs, #2051). Empty at the end of #2051.
 phases/capture.rs 1
 phases/ping.rs 1
-phases/pki.rs 7
+phases/pki.rs 6

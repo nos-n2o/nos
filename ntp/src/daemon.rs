@@ -262,7 +262,7 @@ impl Core {
                 self.last_slew = Some(now);
                 self.panic = None;
                 self.synced = true;
-                info!(server = %name, offset_us = o / 1000, "ntp synchronized");
+                info!(server = %name, offset_us = o / 1000, evt = "ntp-slew", "ntp synchronized");
             }
             Action::Step { offset_ns, warn } => {
                 let before = clock.now_ns();
@@ -274,9 +274,9 @@ impl Core {
                 self.panic = None;
                 self.synced = true;
                 if warn {
-                    warn!(server = %name, offset_ms = offset_ns / 1_000_000, "ntp step");
+                    warn!(server = %name, offset_ms = offset_ns / 1_000_000, evt = "ntp-step", "ntp step");
                 } else {
-                    info!(server = %name, offset_ms = offset_ns / 1_000_000, "ntp step");
+                    info!(server = %name, offset_ms = offset_ns / 1_000_000, evt = "ntp-step", "ntp step");
                 }
                 info!(server = %name, "ntp synchronized");
                 if needs_pki_refresh(offset_ns) {
@@ -291,7 +291,7 @@ impl Core {
                     "offset {} s from {name} above the limit; clock unchanged",
                     offset / 1_000_000_000
                 );
-                error!(server = %name, offset_s = offset / 1_000_000_000, "ntp panic");
+                error!(server = %name, offset_s = offset / 1_000_000_000, evt = "ntp-panic", "ntp panic");
                 self.panic = Some(why);
                 // The refused sample must not linger as the best one.
                 self.servers[id].filter.clear();
