@@ -132,7 +132,7 @@ async fn out_dump(
             }
         }
     }
-    info!(peer = %info.peer, pre = pre_n, post = post_n, station = %cfg.name, "bmp adj-rib-out dump sent");
+    info!(peer = %info.peer, pre = pre_n, post = post_n, station = %cfg.name, evt = "bmp-adj-rib-out-dump-sent", "bmp adj-rib-out dump sent");
     None
 }
 

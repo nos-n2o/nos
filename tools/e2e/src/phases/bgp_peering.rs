@@ -95,11 +95,14 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
     let dynamic_b = move |p: &Value| {
         p["remote_address"] == ip_b && p["dynamic"] == true && p["listen_range"] == range
     };
-    let created = format!("bgp dynamic peer created from listen-range .*peer={IP_B} range={range}");
+    let created = pat(
+        "bgp-dynamic-peer-created",
+        &[kv("peer", ip_b), kv("range", range)],
+    );
     let base = |extra: &[&str]| a_flags(DUMMY_PEER.s(), extra);
 
     log("router-a: the static peer for router-b goes, a listen-range covers it");
-    let created_0 = a.count(&created);
+    let created_0 = a.events.cursor();
     a.provision_flags(&base(&[
         "--remove-peer",
         IP_B.s(),
@@ -117,10 +120,10 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         dynamic_b(p) && established(p)
     })
     .await?;
-    a.wait_new(&created, created_0, 30).await?;
+    a.wait_pat(created_0, &created, 30).await?;
 
     log("clear: Cease, slot deleted, router-b's reconnect makes a new one");
-    let created_1 = a.count(&created);
+    let created_1 = a.events.cursor();
     a.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_B}/clear"),
@@ -129,7 +132,7 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        created_1,
         "bgp-dynamic-peer-stopped",
         &[
             ("peer".to_string(), IP_B.to_string()),
@@ -138,17 +141,15 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_new(&created, created_1, 60).await?;
+    a.wait_pat(created_1, &created, 60).await?;
     wait_peer(a, "router-b dynamic again", |p| {
         dynamic_b(p) && established(p)
     })
     .await?;
 
     log("a range that no longer holds router-b: Cease, then its reconnect is refused");
-    let outside = format!(
-        "rejecting inbound tcp connection from an address outside every listen-range .*peer={IP_B}"
-    );
-    let outside_0 = a.count(&outside);
+    let outside = pat("bgp-listen-range-connection-rejected", &[kv("peer", ip_b)]);
+    let outside_0 = a.events.cursor();
     a.provision_flags(&base(&[
         "--remove-listen-range",
         range,
@@ -159,7 +160,7 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
     ]))
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        outside_0,
         "bgp-dynamic-peer-stopped",
         &[
             ("peer".to_string(), IP_B.to_string()),
@@ -168,11 +169,11 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_new(&outside, outside_0, 60).await?;
+    a.wait_pat(outside_0, &outside, 60).await?;
     wait_no_peer(a, "router-b gone", 10, |p| p["remote_address"] == IP_B.s()).await?;
 
     log("the range back: router-b is a dynamic peer again");
-    let created_2 = a.count(&created);
+    let created_2 = a.events.cursor();
     a.provision_flags(&base(&[
         "--remove-listen-range",
         narrow,
@@ -182,16 +183,17 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
         "pg1",
     ]))
     .await?;
-    a.wait_new(&created, created_2, 60).await?;
+    a.wait_pat(created_2, &created, 60).await?;
     wait_peer(a, "router-b dynamic again", |p| {
         dynamic_b(p) && established(p)
     })
     .await?;
 
     log("router-b shuts its peer: after listen-idle (5 s) router-a deletes the slot");
+    let c_idle = a.events.cursor();
     b.provision(&["--shutdown-peer", ""]).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        c_idle,
         "bgp-dynamic-peer-deleted-after-listen-idle",
         &[("peer".to_string(), IP_B.to_string())],
         90,
@@ -203,12 +205,12 @@ pub async fn bgp_listen_range(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("MD5 on the range (a prefix key on the listener) and on router-b");
-    let created_3 = a.count(&created);
+    let created_3 = a.events.cursor();
     a.provision_flags(&base(&["--md5-password", "e2e-range-md5"]))
         .await?;
     b.provision(&["--unshutdown-peer", "--md5-password", "e2e-range-md5"])
         .await?;
-    a.wait_new(&created, created_3, 60).await?;
+    a.wait_pat(created_3, &created, 60).await?;
     wait_peer(a, "router-b dynamic over MD5", |p| {
         dynamic_b(p) && established(p)
     })
@@ -324,6 +326,7 @@ pub async fn bgp_unnumbered(w: &mut World) -> anyhow::Result<()> {
 /// default and stored with the knob; one holding it three times is dropped
 /// either way. `default-originate ipv4`: router-b (same group) installs
 /// `0.0.0.0/0` from router-a with no default in router-a's Loc-RIB.
+// start-ok: fresh lab: the first own-ASN drop of this phase
 pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     w.up(&[]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -379,16 +382,18 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
 
     log("defaults: router-b's route reaches ExaBGP as [ASN_A, ASN_B]; both looped routes dropped");
     crate::phases::bgp::exabgp_parsed(w, &path(&[ASN_A, ASN_B]), 0, None).await?;
-    a.wait(&format!(
-        "dropping bgp update: as_path already contains our own asn .*peer={IP_G}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START, // start-ok: first loop-drop of this phase
+        pat("bgp-update-dropped-own-asn", &[kv("peer", IP_G.s())]),
+        60,
+    )
     .await?;
     if a.count_route(&learned(ALLOWAS_TWICE_PREFIX)) != 0 {
         bail!("{ALLOWAS_TWICE_PREFIX} stored without allowas-in");
     }
 
     log("allowas-in 2 + as-override: a new session");
-    let seen = w.dock.logs("router-g").await?.lines().count();
+    let seen = w.dock.logs("router-g").await?.lines().fold(0, |n, _| n + 1);
     let before = a.events.cursor();
     a.provision_flags(&a_flags(IP_G.s(), &["--allowas-in", "2", "--as-override"]))
         .await?;
@@ -401,7 +406,7 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("remove-private-as (no as-override): ExaBGP sees [ASN_A] alone");
-    let seen = w.dock.logs("router-g").await?.lines().count();
+    let seen = w.dock.logs("router-g").await?.lines().fold(0, |n, _| n + 1);
     let before = a.events.cursor();
     a.provision_flags(&a_flags(IP_G.s(), &["--remove-private-as"]))
         .await?;
@@ -421,15 +426,15 @@ pub async fn peer_group_as_knobs(w: &mut World) -> anyhow::Result<()> {
 
 /// Polls `router`'s netns command `cmd` until its output contains `want`.
 async fn netns_until(w: &World, router: &str, cmd: &[&str], want: &str) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..60 {
-        last = w.dock.in_netns(NETNS_HELPER_IMAGE, router, cmd).await?;
-        if last.contains(want) {
-            return Ok(last);
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("{router}: `{}` never showed {want}: {last}", cmd.join(" "))
+    crate::poll::until(
+        60,
+        &format!("{router}: `{}` shows {want}", cmd.join(" ")),
+        || async {
+            let out = w.dock.in_netns(NETNS_HELPER_IMAGE, router, cmd).await?;
+            Ok(out.contains(want).then_some(out))
+        },
+    )
+    .await
 }
 
 /// #1819 RFC 8277 labeled unicast. router-a peers GoBGP (`router-g`,
@@ -512,14 +517,12 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-a's local route reaches GoBGP with implicit null (label 3)");
-    let mut out = String::new();
-    for _ in 0..60 {
-        out = crate::phases::bgp::gobgp(w, &["global", "rib", "-a", "ipv4-mpls"]).await?;
-        if out.contains(LU_LOCAL) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+    let out = crate::poll::until(60, "GoBGP holds the local route", || async {
+        let out = crate::phases::bgp::gobgp(w, &["global", "rib", "-a", "ipv4-mpls"]).await?;
+        Ok(out.contains(LU_LOCAL).then_some(out))
+    })
+    .await
+    .unwrap_or_default();
     if !out.contains(LU_LOCAL) || !out.contains("[3]") {
         bail!("GoBGP does not hold {LU_LOCAL} with label 3: {out}");
     }
@@ -569,24 +572,21 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
         !v.to_string().contains(&format!("\"prefix\":\"{LU_V4}\""))
     })
     .await?;
-    let mut gone = false;
-    for _ in 0..30 {
-        let r = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                "router-a",
-                &["ip", "route", "show", "table", &table, LU_V4],
-            )
-            .await?;
-        if r.trim().is_empty() {
-            gone = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !gone {
-        bail!("router-a kept {LU_V4} in its kernel table after the withdrawal");
-    }
+    crate::poll::until(
+        30,
+        "router-a's kernel drops the withdrawn route",
+        || async {
+            let r = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    "router-a",
+                    &["ip", "route", "show", "table", &table, LU_V4],
+                )
+                .await?;
+            Ok(r.trim().is_empty().then_some(()))
+        },
+    )
+    .await?;
     Ok(())
 }

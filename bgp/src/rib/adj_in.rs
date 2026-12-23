@@ -729,6 +729,7 @@ impl BgpRib {
                 // replaces (implicitly withdraws) an earlier one.
                 warn!(
                     peer = %from, as_path = ?attrs.as_path,
+                    evt = "bgp-update-dropped-own-asn",
                     "dropping bgp update: as_path already contains our own asn (loop prevention)"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
