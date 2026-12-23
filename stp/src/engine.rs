@@ -931,10 +931,10 @@ impl Engine {
                             info!(domain = %d, port = %name, evt = events::tag(events::PVST_PORT_MIGRATED_STP), "{}", events::PVST_PORT_MIGRATED_STP);
                         }
                         (None, true) => {
-                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_RSTP), "{}", events::PORT_MIGRATED_RSTP)
+                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_RSTP), "{}", events::PORT_MIGRATED_RSTP);
                         }
                         (None, false) => {
-                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_STP), "{}", events::PORT_MIGRATED_STP)
+                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_STP), "{}", events::PORT_MIGRATED_STP);
                         }
                     }
                 }
