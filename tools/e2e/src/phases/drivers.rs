@@ -6339,6 +6339,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // Confirmed commit (#1144): unconfirmed it rolls back on its own, a
     // second one is refused (409), a confirmed one stays. 30s is the minimum.
     for (host, confirm) in [("expire-host", false), ("keep-host", true)] {
+        let timer = a.events.cursor();
         a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
             .await?;
         a.rest_expect(
@@ -6374,9 +6375,9 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
                 .await?;
             a.rest_expect(Method::POST, "/v1/commit/confirm", None, 409)
                 .await?;
-            // quiet: the confirm-timeout is 30 s and nothing marks a cancelled rollback
-            // timer, so the proof that it was cancelled is to outlive it.
-            tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+            // The confirm-timeout is 30 s: `nos-configd` marks the wake of the timer that
+            // found nothing to roll back.
+            a.wait_ms(timer, "confirm-timer-idle", &[], 90).await?;
             let running = a.rest_expect(Method::GET, "/v1/config", None, 200).await?;
             if !running.contains(host) {
                 bail!("a confirmed commit was rolled back anyway: {running}");
@@ -7229,8 +7230,8 @@ impl SyslogCerts {
     }
 }
 
-/// Starts the collector. syslog-ng reads its certificates at startup, so the
-/// container waits for a `ready` file uploaded after them.
+/// Starts the collector. syslog-ng reads its certificates at startup, so it
+/// starts (in the idle container) after they are uploaded.
 pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
     let conf = syslog_conf();
     w.dock
@@ -7239,12 +7240,7 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
             SYSLOG_IMAGE,
             NET,
             IP_SYSLOG.s(),
-            &[
-                "sh",
-                "-c",
-                "while [ ! -e /etc/syslog-ng/ready ]; do sleep 0.2; done; \
-                 exec syslog-ng -F --no-caps -f /etc/syslog-ng/syslog-ng.conf",
-            ],
+            &["sleep", "infinity"],
             ("/etc/syslog-ng", "syslog-ng.conf", conf.as_bytes()),
         )
         .await?;
@@ -7253,7 +7249,6 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
         ("ecdsa.key", &certs.ecdsa_key),
         ("rsa.crt", &certs.rsa_crt),
         ("rsa.key", &certs.rsa_key),
-        ("ready", &String::new()),
     ] {
         w.dock
             .upload(
@@ -7264,6 +7259,18 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
             )
             .await?;
     }
+    let (code, out) = w
+        .dock
+        .exec(
+            SYSLOG_COLLECTOR,
+            &[
+                "sh",
+                "-c",
+                "syslog-ng -F --no-caps -f /etc/syslog-ng/syslog-ng.conf </dev/null >/proc/1/fd/1 2>&1 &",
+            ],
+        )
+        .await?;
+    anyhow::ensure!(code == 0, "syslog-ng did not start: {out}");
     Ok(())
 }
 
