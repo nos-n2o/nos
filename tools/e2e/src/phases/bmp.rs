@@ -471,11 +471,19 @@ async fn adj_rib_out(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
     again.extend(strings(&["--remove-static-route", DENIED_PREFIX]));
     let c_gone = a.events.cursor();
     w.a()?.provision_flags(&again).await?;
-    // Marker: router-a's Loc-RIB dropped the static; its Out views, if on, would have sent
-    // their delete in the same step.
-    let gone =
-        crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{DENIED_PREFIX} ")]);
-    a.wait_ev(c_gone, &gone, 60).await?;
+    // Marker: nos-ribd applied the commit and its table no longer holds the static; the
+    // redistribution (and the Out views, if on) follow it in the same daemon step.
+    a.events
+        .next(c_gone, "nos-ribd config-applied", 60, |e| {
+            e.source.starts_with("nos-ribd")
+                && crate::events::milestone_matches(e, "config-applied", &[])
+        })
+        .await?;
+    crate::poll::until(60, "rt1 drops the static", || async {
+        let t = a.routes_walk("rt1", None).await.unwrap_or_default();
+        Ok(t.iter().all(|p| p["prefix"] != DENIED_PREFIX).then_some(()))
+    })
+    .await?;
     let after = frames(&bmp_status(a).await?);
     if after != before {
         bail!("Route Monitoring frames kept coming after monitor-out none ({before} -> {after})");

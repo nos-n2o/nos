@@ -142,11 +142,15 @@ pub(super) async fn quiet_broker(
     refused("the sentinel login", r, "Authentication failure")?;
     a.events
         .none_before(c, "the sentinel rejection", 60, bad, |e| {
-            crate::events::milestone_matches(
-                e,
-                "login-rejected",
-                &[kv("user", &format!("~{PAM_UNKNOWN_USER}"))],
-            )
+            // The local broker path rejects with `login-rejected`, the RADIUS path with
+            // `radius-login-rejected`.
+            ["login-rejected", "radius-login-rejected"].iter().any(|n| {
+                crate::events::milestone_matches(
+                    e,
+                    n,
+                    &[kv("user", &format!("~{PAM_UNKNOWN_USER}"))],
+                )
+            })
         })
         .await
 }

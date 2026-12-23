@@ -347,7 +347,6 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("mac limit 8, action drop: sources 9 to 12 never reach eth2, a known one still passes");
-    let before_drop = a.events.cursor();
     configure(
         a,
         Protect {
@@ -357,15 +356,18 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     )
     .await?;
     clear_fdb(a).await?;
-    // learning is back after the clear (count 0 < 8): wait for the restore.
-    a.wait_pat(
-        before_drop,
-        pat(
-            "mac-limit-cleared",
-            &[kv("interface", "eth1"), kv("domain", "d1")],
-        ),
-        10,
-    )
+    // Learning is back after the clear (count 0 < 8): read the kernel port flag.
+    crate::poll::until(30, "eth1 learns again", || async {
+        let o = w
+            .dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-a",
+                &["bridge", "-d", "link", "show", "dev", "eth1"],
+            )
+            .await?;
+        Ok(o.contains("learning on").then_some(()))
+    })
     .await?;
     let seen = send_and_count(w, "eth1", "eth2", 12, 250, "0200000000", BCAST, false, 6).await?;
     // router-l's kernel may add its own MAC (an RS, an NS) to the port's
