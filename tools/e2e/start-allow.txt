@@ -4,7 +4,7 @@ phases/bfd_auth.rs 6
 phases/bfd_echo.rs 7
 phases/bfd_frr.rs 1
 phases/bfd_link.rs 5
-phases/bgp.rs 128
+phases/bgp.rs 84
 phases/bgp_peering.rs 4
 phases/bmp.rs 15
 phases/capture.rs 1

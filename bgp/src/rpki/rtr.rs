@@ -443,6 +443,7 @@ impl Client {
             self.data_at = None;
             warn!(
                 vrps = self.current.len(),
+                evt = "rpki-data-expired",
                 "rpki data expired, every route is not-found until a cache answers"
             );
             self.publish(VrpTable::default());

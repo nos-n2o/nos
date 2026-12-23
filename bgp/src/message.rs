@@ -2239,7 +2239,12 @@ fn decode_mp_reach(
     if safi == SAFI_FLOWSPEC_VPN && nh_len != 0 {
         // RFC 8955 section 4 says length 0; what peers really send is what
         // the `flowspec-vpn` e2e phase records (docs/internals/bgp.md).
-        info!(afi, nh_len, "vpn flowspec next hop stated, ignored");
+        info!(
+            afi,
+            nh_len,
+            evt = "vpn-flowspec-next-hop-stated-ignored",
+            "vpn flowspec next hop stated, ignored"
+        );
     }
     let next_hop: IpAddr = match nh_len {
         _ if safi == SAFI_VPN || (safi == SAFI_FLOWSPEC_VPN && nh_len != 0) => {
