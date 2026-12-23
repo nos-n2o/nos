@@ -1784,59 +1784,10 @@ impl Router {
         self.count(pattern)
     }
 
-    /// Asserts (#190) that the first `after` line past `after_baseline` came
-    /// under `max_ms` after the latest `before` line (both from this
-    /// router's own logs, so no cross-host clock).
-    pub fn assert_delay_under(
-        &self,
-        (before, before_baseline): (&str, usize),
-        (after, after_baseline): (&str, usize),
-        max_ms: u64,
-    ) -> anyhow::Result<()> {
-        let Some(d) = self
-            .logs
-            .delay_ms(before, before_baseline, after, after_baseline)
-        else {
-            bail!(
-                "{}: no '{before}' (past {before_baseline}, have {}) then '{after}' (past {after_baseline}, have {}) pair to time",
-                self.name(),
-                self.count(before),
-                self.count(after)
-            );
-        };
-        log(format!(
-            "{}: '{after}' came {d}ms after '{before}'",
-            self.name()
-        ));
-        if d >= max_ms {
-            bail!(
-                "{}: '{after}' took {d}ms (>= {max_ms}ms) after '{before}'",
-                self.name()
-            );
-        }
-        Ok(())
-    }
-
     /// Daemon timestamp of the newest stored log line (0 if none): a mark to
     /// pass to `timeline_since` later.
     pub fn log_mark(&self) -> u64 {
         self.logs.stamp_of(".", None).unwrap_or(0)
-    }
-
-    /// `(ms since mark, "<router> <line>")` of every `pattern` match stamped at
-    /// or after `mark`, once the log store has gone quiet.
-    pub async fn timeline_since(&self, pattern: &str, mark: u64) -> Vec<(i64, String)> {
-        self.logs.barrier().await;
-        self.logs
-            .matches_from(pattern, mark)
-            .into_iter()
-            .map(|(t, l)| {
-                (
-                    i64::try_from(t).unwrap_or(i64::MAX) - i64::try_from(mark).unwrap_or(0),
-                    format!("{} {l}", self.name()),
-                )
-            })
-            .collect()
     }
 
     /// Every lacp/interface line stamped at or after `from` (`+<ms>ms` from
@@ -1906,22 +1857,6 @@ impl Router {
         }
     }
 
-    /// #1767: "`pattern` did not happen" proven by a positive marker instead of
-    /// a window. Waits (60 s) for a new `marker` line past `marker_base` (a
-    /// line the daemon logs only once it has processed the stimulus, or a
-    /// marker sent after the stimulus through the same ordered channel), lets
-    /// the log store go quiet, then counts `pattern` once.
-    pub async fn assert_absent_after(
-        &self,
-        marker: &str,
-        marker_base: usize,
-        pattern: &str,
-        baseline: usize,
-    ) -> anyhow::Result<()> {
-        self.wait_new(marker, marker_base, 60).await?;
-        self.assert_absent(pattern, baseline).await
-    }
-
     /// Adds the static `marker_prefix(n)` via `REDISTRIBUTE_GATEWAY` to `rt1`
     /// (#1767), leaving every redistribute rule as it is: the marker leaves
     /// this router only where the phase's own rules and policies export a
@@ -1938,33 +1873,6 @@ impl Router {
         Ok(prefix)
     }
 
-    /// `assert_absent_after` once the marker was already awaited: no new
-    /// `pattern` match past `baseline`, after the log store went quiet.
-    pub async fn assert_absent(&self, pattern: &str, baseline: usize) -> anyhow::Result<()> {
-        self.logs.barrier().await;
-        let new = self.logs.matches_since(pattern, baseline);
-        if new.is_empty() {
-            return Ok(());
-        }
-        let origin = self
-            .logs
-            .stamp_of(pattern, baseline.checked_sub(1))
-            .unwrap_or(0);
-        let mut before = self.logs.tail(pattern, new.len() + 3);
-        before.truncate(before.len().saturating_sub(new.len()));
-        bail!(
-            "{}",
-            quiet_failure(
-                self.name(),
-                pattern,
-                "after the stimulus was processed",
-                origin,
-                &new,
-                &before
-            )
-        )
-    }
-
     /// One `GET path`, reduced by `extract`: the snapshot `assert_unchanged`
     /// compares against (#1767).
     pub async fn snapshot(
@@ -1976,16 +1884,14 @@ impl Router {
         Ok(extract(&serde_json::from_str(&body)?))
     }
 
-    /// The same `snapshot` again, after the log store went quiet, must equal
-    /// `before` (#1767): a REST counter that did not move, checked once the
-    /// positive marker of the stimulus was awaited.
+    /// The same `snapshot` again must equal `before` (#1767): a REST counter that
+    /// did not move, checked once the positive marker of the stimulus was awaited.
     pub async fn assert_unchanged(
         &self,
         path: &str,
         before: &Value,
         extract: impl Fn(&Value) -> Value,
     ) -> anyhow::Result<()> {
-        self.logs.barrier().await;
         let now = self.snapshot(path, extract).await?;
         ensure!(
             &now == before,
