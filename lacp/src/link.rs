@@ -488,7 +488,7 @@ impl Port {
             self.mux_state = ms;
             apply_mux_action(mux_action, &mut self.wait_while_deadline);
         }
-        info!(interface = %self.config.interface, receive_state = ?self.receive_state, "lacp receive machine transitioned");
+        info!(interface = %self.config.interface, receive_state = ?self.receive_state, evt = "lacp-receive-state", "lacp receive machine transitioned");
         self.tx.update_periodic(
             &self.config.interface,
             self.config.actor_active,
@@ -514,7 +514,7 @@ impl Port {
             mux_machine::step(self.mux_state, mux_machine::Event::WaitWhileTimerExpired);
         self.mux_state = ms;
         apply_mux_action(action, &mut self.wait_while_deadline);
-        info!(interface = %self.config.interface, mux_state = ?self.mux_state, "lacp mux machine transitioned");
+        info!(interface = %self.config.interface, mux_state = ?self.mux_state, evt = "lacp-mux-state", "lacp mux machine transitioned");
         self.settle();
         self.send_if_changed(sink);
     }
@@ -535,7 +535,7 @@ impl Port {
         );
         self.mux_state = ms;
         apply_mux_action(action, &mut self.wait_while_deadline);
-        info!(interface = %self.config.interface, mux_state = ?self.mux_state, selected, "lacp mux machine transitioned");
+        info!(interface = %self.config.interface, mux_state = ?self.mux_state, selected, evt = "lacp-mux-state", "lacp mux machine transitioned");
         self.settle();
         self.send_if_changed(sink);
     }
@@ -854,7 +854,7 @@ impl Churn {
 
     fn log(&self, side: &str, before: ChurnState, after: ChurnState) {
         if before != after {
-            info!(interface = %self.interface, churn = ?after, "lacp {side} churn machine transitioned");
+            info!(interface = %self.interface, churn = ?after, side, evt = "lacp-churn-state", "lacp {side} churn machine transitioned");
         }
     }
 

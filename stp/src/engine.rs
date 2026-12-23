@@ -232,6 +232,7 @@ impl Engine {
                     revision = m.revision,
                     digest = %digest::hex(&m.digest),
                     instances = m.instances.len(),
+                    evt = events::tag(events::MST_CONFIGURATION),
                     "{}",
                     events::MST_CONFIGURATION
                 );
@@ -382,6 +383,7 @@ impl Engine {
                     revision = new.revision,
                     digest = %digest::hex(&new.digest),
                     instances = new.instances.len(),
+                    evt = events::tag(events::MST_CONFIGURATION),
                     "{}",
                     events::MST_CONFIGURATION
                 );
@@ -510,18 +512,18 @@ impl Engine {
 
     fn log_root(&self, root: BridgeId) {
         if let Some(d) = &self.domain {
-            info!(domain = %d, root = %identity::show_ext(&root), "{}", events::PVST_ROOT_CHANGED);
+            info!(domain = %d, root = %identity::show_ext(&root), evt = events::tag(events::PVST_ROOT_CHANGED), "{}", events::PVST_ROOT_CHANGED);
         } else {
-            info!(root = %identity::show(&root), "{}", events::ROOT_CHANGED);
+            info!(root = %identity::show(&root), evt = events::tag(events::ROOT_CHANGED), "{}", events::ROOT_CHANGED);
         }
     }
 
     fn log_state(&self, port: usize, state: PortState) {
         let name = &self.ports[port].name;
         if let Some(d) = &self.domain {
-            info!(domain = %d, port = %name, state = ?state, "{}", events::PVST_PORT_STATE_CHANGED);
+            info!(domain = %d, port = %name, state = ?state, evt = events::tag(events::PVST_PORT_STATE_CHANGED), "{}", events::PVST_PORT_STATE_CHANGED);
         } else {
-            info!(port = %name, state = ?state, "{}", events::PORT_STATE_CHANGED);
+            info!(port = %name, state = ?state, evt = events::tag(events::PORT_STATE_CHANGED), "{}", events::PORT_STATE_CHANGED);
         }
     }
 
@@ -542,9 +544,9 @@ impl Engine {
         };
         let (db, dp) = (db.as_str(), dp.as_str());
         if let Some(d) = &self.domain {
-            info!(domain = %d, port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, "{}", events::PVST_PORT_ROLE_CHANGED);
+            info!(domain = %d, port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, evt = events::tag(events::PVST_PORT_ROLE_CHANGED), "{}", events::PVST_PORT_ROLE_CHANGED);
         } else {
-            info!(port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, "{}", events::PORT_ROLE_CHANGED);
+            info!(port = %name, role = ?role, port_id = %port_id, designated_bridge = %db, designated_port = %dp, evt = events::tag(events::PORT_ROLE_CHANGED), "{}", events::PORT_ROLE_CHANGED);
         }
     }
 
@@ -848,10 +850,10 @@ impl Engine {
         let name = &self.ports[port].name;
         match edge {
             Edge::Boundary(reason) => {
-                info!(port = %name, reason = %reason, "{}", events::MST_BOUNDARY_PORT);
+                info!(port = %name, reason = %reason, evt = events::tag(events::MST_BOUNDARY_PORT), "{}", events::MST_BOUNDARY_PORT);
             }
             Edge::Internal => {
-                info!(port = %name, digest = %digest::hex(&m.id.digest), "{}", events::MST_REGION_MATCH);
+                info!(port = %name, digest = %digest::hex(&m.id.digest), evt = events::tag(events::MST_REGION_MATCH), "{}", events::MST_REGION_MATCH);
             }
             Edge::Unknown => {}
         }
@@ -917,13 +919,17 @@ impl Engine {
                     self.counters[port].protocol_migration += 1;
                     match (&self.domain, rstp) {
                         (Some(d), true) => {
-                            info!(domain = %d, port = %name, "{}", events::PVST_PORT_MIGRATED_RSTP);
+                            info!(domain = %d, port = %name, evt = events::tag(events::PVST_PORT_MIGRATED_RSTP), "{}", events::PVST_PORT_MIGRATED_RSTP);
                         }
                         (Some(d), false) => {
-                            info!(domain = %d, port = %name, "{}", events::PVST_PORT_MIGRATED_STP);
+                            info!(domain = %d, port = %name, evt = events::tag(events::PVST_PORT_MIGRATED_STP), "{}", events::PVST_PORT_MIGRATED_STP);
                         }
-                        (None, true) => info!(port = %name, "{}", events::PORT_MIGRATED_RSTP),
-                        (None, false) => info!(port = %name, "{}", events::PORT_MIGRATED_STP),
+                        (None, true) => {
+                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_RSTP), "{}", events::PORT_MIGRATED_RSTP)
+                        }
+                        (None, false) => {
+                            info!(port = %name, evt = events::tag(events::PORT_MIGRATED_STP), "{}", events::PORT_MIGRATED_STP)
+                        }
                     }
                 }
                 Action::Log(Event::RootChanged { root, .. }) => self.log_root(root),
@@ -932,7 +938,7 @@ impl Engine {
                 }
                 Action::ErrDisable { port } => {
                     let name = self.ports[port].name.clone();
-                    warn!(port = %name, reason = %"bpdu-guard", "{}", events::PORT_ERR_DISABLED);
+                    warn!(port = %name, reason = %"bpdu-guard", evt = events::tag(events::PORT_ERR_DISABLED), "{}", events::PORT_ERR_DISABLED);
                     out.push(Out::ErrDisabled {
                         port: name,
                         disabled: true,
@@ -940,7 +946,7 @@ impl Engine {
                 }
                 Action::ErrRecover { port } => {
                     let name = self.ports[port].name.clone();
-                    info!(port = %name, "{}", events::PORT_ERR_RECOVERED);
+                    info!(port = %name, evt = events::tag(events::PORT_ERR_RECOVERED), "{}", events::PORT_ERR_RECOVERED);
                     out.push(Out::ErrDisabled {
                         port: name,
                         disabled: false,
@@ -949,21 +955,25 @@ impl Engine {
                 Action::Log(Event::RootInconsistent { port, on }) => {
                     let name = &self.ports[port].name;
                     if on {
-                        warn!(port = %name, "{}", events::PORT_ROOT_INCONSISTENT);
+                        warn!(port = %name, evt = events::tag(events::PORT_ROOT_INCONSISTENT), "{}", events::PORT_ROOT_INCONSISTENT);
                     } else {
-                        info!(port = %name, "{}", events::PORT_ROOT_CONSISTENT);
+                        info!(port = %name, evt = events::tag(events::PORT_ROOT_CONSISTENT), "{}", events::PORT_ROOT_CONSISTENT);
                     }
                 }
                 Action::Log(Event::LoopInconsistent { port, on }) => {
                     let name = &self.ports[port].name;
                     if on {
-                        warn!(port = %name, "{}", events::PORT_LOOP_INCONSISTENT);
+                        warn!(port = %name, evt = events::tag(events::PORT_LOOP_INCONSISTENT), "{}", events::PORT_LOOP_INCONSISTENT);
                     } else {
-                        info!(port = %name, "{}", events::PORT_LOOP_CONSISTENT);
+                        info!(port = %name, evt = events::tag(events::PORT_LOOP_CONSISTENT), "{}", events::PORT_LOOP_CONSISTENT);
                     }
                 }
                 Action::Log(Event::NotQuiescent) => {
-                    error!("{}", events::NOT_QUIESCENT);
+                    error!(
+                        evt = events::tag(events::NOT_QUIESCENT),
+                        "{}",
+                        events::NOT_QUIESCENT
+                    );
                 }
             }
         }
@@ -1046,6 +1056,7 @@ impl Engine {
                 "regional-root" = %identity::show(&v.1),
                 "external-cost" = v.2,
                 "internal-cost" = v.3,
+                evt = events::tag(events::CIST_REGIONAL_ROOT_CHANGED),
                 "{}",
                 events::CIST_REGIONAL_ROOT_CHANGED
             );
@@ -1070,10 +1081,10 @@ impl Engine {
                         }
                     }
                     Action::Log(Event::RoleChanged { port, to, .. }) => {
-                        info!(port = %self.ports[port].name, msti = inst.id, role = ?to, "{}", events::MSTI_PORT_ROLE_CHANGED);
+                        info!(port = %self.ports[port].name, msti = inst.id, role = ?to, evt = events::tag(events::MSTI_PORT_ROLE_CHANGED), "{}", events::MSTI_PORT_ROLE_CHANGED);
                     }
                     Action::Log(Event::RootChanged { root, .. }) => {
-                        info!(msti = inst.id, root = %identity::show(&root), "{}", events::MSTI_ROOT_CHANGED);
+                        info!(msti = inst.id, root = %identity::show(&root), evt = events::tag(events::MSTI_ROOT_CHANGED), "{}", events::MSTI_ROOT_CHANGED);
                     }
                     Action::Log(Event::TopologyChange { port, received }) => {
                         changes.push((inst.id, port, received));
@@ -1081,21 +1092,26 @@ impl Engine {
                     Action::Log(Event::RootInconsistent { port, on }) => {
                         let name = &self.ports[port].name;
                         if on {
-                            warn!(port = %name, msti = inst.id, "{}", events::PORT_ROOT_INCONSISTENT);
+                            warn!(port = %name, msti = inst.id, evt = events::tag(events::PORT_ROOT_INCONSISTENT), "{}", events::PORT_ROOT_INCONSISTENT);
                         } else {
-                            info!(port = %name, msti = inst.id, "{}", events::PORT_ROOT_CONSISTENT);
+                            info!(port = %name, msti = inst.id, evt = events::tag(events::PORT_ROOT_CONSISTENT), "{}", events::PORT_ROOT_CONSISTENT);
                         }
                     }
                     Action::Log(Event::LoopInconsistent { port, on }) => {
                         let name = &self.ports[port].name;
                         if on {
-                            warn!(port = %name, msti = inst.id, "{}", events::PORT_LOOP_INCONSISTENT);
+                            warn!(port = %name, msti = inst.id, evt = events::tag(events::PORT_LOOP_INCONSISTENT), "{}", events::PORT_LOOP_INCONSISTENT);
                         } else {
-                            info!(port = %name, msti = inst.id, "{}", events::PORT_LOOP_CONSISTENT);
+                            info!(port = %name, msti = inst.id, evt = events::tag(events::PORT_LOOP_CONSISTENT), "{}", events::PORT_LOOP_CONSISTENT);
                         }
                     }
                     Action::Log(Event::NotQuiescent) => {
-                        error!(msti = inst.id, "{}", events::NOT_QUIESCENT);
+                        error!(
+                            msti = inst.id,
+                            evt = events::tag(events::NOT_QUIESCENT),
+                            "{}",
+                            events::NOT_QUIESCENT
+                        );
                     }
                     _ => {}
                 }
@@ -1176,6 +1192,7 @@ impl Engine {
                         msti = tree,
                         state = ?now,
                         domains = %domains.join(","),
+                        evt = events::tag(events::MSTI_PORT_STATE_CHANGED),
                         "{}",
                         events::MSTI_PORT_STATE_CHANGED
                     );

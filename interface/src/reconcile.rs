@@ -137,8 +137,8 @@ async fn resync(
     interfaces: &Arc<RwLock<Interfaces>>,
     driver: &dyn InterfaceDriver,
 ) {
-    match config::fetch_config(config_socket).await {
-        Ok(cfg) => {
+    match config::fetch_config_versioned(config_socket).await {
+        Ok((version, cfg)) => {
             if let Err(e) = driver
                 .ensure_mirror_devices(&crate::driver::erspan::specs(&cfg))
                 .await
@@ -206,6 +206,7 @@ async fn resync(
                     warn!(port_aggregate = %d.aggregate, error = %e, "failed to apply conversation steering");
                 }
             }
+            config::applied(version);
         }
         Err(e) => {
             warn!(error = %e, "failed to fetch running config, keeping previous state");

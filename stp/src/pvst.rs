@@ -142,7 +142,7 @@ impl Tree {
 
     fn unblock(&mut self, j: usize, why: &str) -> Out {
         self.blocked[j] = false;
-        info!(domain = %self.domain, port = %self.engine.ports()[j].name, reason = %why, "{}", events::PVID_CONSISTENT);
+        info!(domain = %self.domain, port = %self.engine.ports()[j].name, reason = %why, evt = events::tag(events::PVID_CONSISTENT), "{}", events::PVID_CONSISTENT);
         Out::States(vec![self.assignment(j)])
     }
 }
@@ -288,6 +288,7 @@ impl Pvst {
                     port = %tree.engine.ports()[j].name,
                     expected = tree.vid,
                     got,
+                    evt = events::tag(events::PVID_INCONSISTENT),
                     "{}",
                     events::PVID_INCONSISTENT
                 );

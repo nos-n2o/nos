@@ -255,6 +255,7 @@ impl Daemon {
             info!(
                 trees = pv_live(self.pvst.as_ref()),
                 priority = p.priority,
+                evt = events::tag(events::PLAN_UPDATED_IN_PLACE),
                 "{}",
                 events::PLAN_UPDATED_IN_PLACE
             );
@@ -278,6 +279,7 @@ impl Daemon {
             info!(
                 ports = p.ports.len(),
                 priority = p.priority,
+                evt = events::tag(events::PLAN_UPDATED_IN_PLACE),
                 "{}",
                 events::PLAN_UPDATED_IN_PLACE
             );
@@ -324,7 +326,11 @@ impl Daemon {
             if let Some(held) = (self.held_reader)().await {
                 carried.extend(held.into_iter().map(|p| (p, None)));
             } else {
-                warn!("{}", events::ERR_DISABLED_READ_FAILED);
+                warn!(
+                    evt = events::tag(events::ERR_DISABLED_READ_FAILED),
+                    "{}",
+                    events::ERR_DISABLED_READ_FAILED
+                );
             }
         }
         self.engine = None;
@@ -372,7 +378,7 @@ impl Daemon {
                     });
                 }
             } else {
-                info!(port = %port, "{}", events::PORT_ERR_RECOVERED);
+                info!(port = %port, evt = events::tag(events::PORT_ERR_RECOVERED), "{}", events::PORT_ERR_RECOVERED);
                 init.push(release(port));
             }
         }
