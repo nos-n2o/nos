@@ -42,7 +42,8 @@ async fn probe(r: &Router, tool: &str, body: &str) -> anyhow::Result<(u16, Strin
 }
 
 fn events(body: &str, name: &str) -> usize {
-    body.matches(&format!("event: {name}")).count()
+    body.matches(&format!("event: {name}"))
+        .fold(0, |n, _| n + 1)
 }
 
 pub async fn ping(w: &mut World) -> anyhow::Result<()> {

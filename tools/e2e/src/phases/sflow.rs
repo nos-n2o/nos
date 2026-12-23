@@ -110,7 +110,7 @@ async fn icmp_flows(w: &World) -> anyhow::Result<usize> {
                 && f[10] == IP_A
                 && f[11] == "1"
         })
-        .count())
+        .fold(0, |n, _| n + 1))
 }
 
 /// Waits until the collector holds at least `n` ICMP flow samples (failure bound 30 s).

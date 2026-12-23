@@ -10,9 +10,7 @@
 //! no forwarding. Also RFC 9785 Highest-Preference (#1946). Not covered: HRW, AC-DF, single-active.
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
 
-use anyhow::bail;
 use serde_json::Value;
 
 use super::bgp::{bond_name, netns_a};
@@ -111,15 +109,11 @@ async fn srl_until(
     secs: u64,
     ok: impl Fn(&str) -> bool,
 ) -> anyhow::Result<String> {
-    let mut out = String::new();
-    for _ in 0..secs {
-        out = srl(w, cli).await.unwrap_or_default();
-        if ok(&out) {
-            return Ok(out);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("SR Linux `{cli}` never matched within {secs}s:\n{out}")
+    crate::poll::until(secs, &format!("SR Linux `{cli}` matches"), || async {
+        let out = srl(w, cli).await.unwrap_or_default();
+        Ok(ok(&out).then_some(out))
+    })
+    .await
 }
 
 fn nos_flags() -> Vec<String> {
@@ -271,18 +265,15 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         .await?;
     // The CLI answers before the management server finished loading its models
     // ("Unable to modify configuration ... during yang reload"): retry.
-    let mut out = String::new();
-    for _ in 0..60 {
-        out = w
+    let out = crate::poll::until(180, "SR Linux loaded its models", || async {
+        let out = w
             .dock
             .exec_root(S, &["sh", "-c", "sr_cli < /tmp/es.cli"])
             .await?
             .1;
-        if !out.contains("yang reload") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
-    }
+        Ok((!out.contains("yang reload")).then_some(out))
+    })
+    .await?;
     anyhow::ensure!(
         out.contains("All changes have been committed"),
         "SR Linux: {out}"

@@ -158,7 +158,7 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
                 system_id,
                 reason,
             } if *reason == BFD_DOWN => {
-                info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency down: bfd session down");
+                info!(interface = %name, level = %level, neighbor = %system_id, evt = "isis-adjacency-down-by-bfd", "isis adjacency down: bfd session down");
             }
             Event::Down {
                 level,
@@ -174,11 +174,11 @@ pub(crate) fn log_events(name: &str, events: &[Event]) {
                 planned,
                 first: true,
             } => {
-                info!(interface = %name, level = %level, neighbor = %system_id, remaining, planned, "isis graceful restart: helping neighbor");
+                info!(interface = %name, level = %level, neighbor = %system_id, remaining, planned, evt = "isis-gr-helping-neighbor", "isis graceful restart: helping neighbor");
             }
             Event::Restart { .. } => {}
             Event::BfdWait { level, system_id } => {
-                info!(interface = %name, level = %level, neighbor = %system_id, "isis adjacency waiting for bfd");
+                info!(interface = %name, level = %level, neighbor = %system_id, evt = "isis-adjacency-waiting-for-bfd", "isis adjacency waiting for bfd");
             }
             Event::NoCommonTopology { system_id } => {
                 warn!(interface = %name, neighbor = %system_id, "isis mt: no common topology");
@@ -535,7 +535,7 @@ impl Task {
         {
             self.with_adj(|c| c.stats.auth_failures += 1);
             if self.auth_log.allow(0, e, now) {
-                warn!(pdu = "iih", level = %level, interface = %name, reason = %e, "isis authentication failed");
+                warn!(pdu = "iih", level = %level, interface = %name, reason = %e, evt = "isis-authentication-failed", "isis authentication failed");
             }
             return;
         }

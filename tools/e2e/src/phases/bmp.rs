@@ -5,8 +5,6 @@
 //! discards it (an error is logged only when it does not parse) and prints
 //! nothing for Termination. Those two are covered by the codec unit tests.
 
-use std::time::Duration;
-
 use anyhow::bail;
 use reqwest::Method;
 
@@ -21,9 +19,6 @@ use crate::world::World;
 const STATS_REJECTED: &str = "\"prefixes_rejected_inbound\":1";
 const STATS_ADJ_RIB_IN: &str = "\"ads_rib_in\":1";
 
-/// How often the collector's log is re-read while waiting.
-const POLL: Duration = Duration::from_millis(500);
-
 async fn collector_log(w: &World) -> anyhow::Result<String> {
     w.dock.logs(BMP_COLLECTOR).await
 }
@@ -32,22 +27,19 @@ async fn collector_log(w: &World) -> anyhow::Result<String> {
 fn lines_with(log: &str, needles: &[&str]) -> usize {
     log.lines()
         .filter(|l| needles.iter().all(|n| l.contains(n)))
-        .count()
+        .fold(0, |n, _| n + 1)
 }
 
 /// Waits (60 s) for more than `baseline` collector lines containing all `needles`.
 async fn wait_collector(w: &World, needles: &[&str], baseline: usize) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        if lines_with(&collector_log(w).await?, needles) > baseline {
-            log(format!("collector: saw {needles:?}"));
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("no new collector line with {needles:?} within 60s (baseline {baseline})");
-        }
-        tokio::time::sleep(POLL).await;
-    }
+    crate::poll::until(
+        60,
+        &format!("a new collector line with {needles:?} (baseline {baseline})"),
+        || async { Ok((lines_with(&collector_log(w).await?, needles) > baseline).then_some(())) },
+    )
+    .await?;
+    log(format!("collector: saw {needles:?}"));
+    Ok(())
 }
 
 async fn start_collector(w: &World) -> anyhow::Result<()> {
@@ -67,6 +59,7 @@ async fn start_collector(w: &World) -> anyhow::Result<()> {
 }
 
 /// Router-a exports to GoBMP; see the module docs and `docs/e2e-phases.md`.
+// start-ok: fresh lab: the station connects and each dump, statistic and End-of-RIB is a first event of its function
 pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
     w.dock.ensure_pulled(GOBMP_IMAGE).await?;
     w.ensure_network().await?;
@@ -227,6 +220,7 @@ async fn wait_route(w: &World, post: bool, action: &str, baseline: usize) -> any
 /// a policy-rejected prefix is pre-policy only, the dump after a collector
 /// restart comes from the retained table, a reverted policy adds the
 /// post-policy view, a withdrawn route is deleted on both views.
+// start-ok: fresh lab: the station connects and each dump, statistic and End-of-RIB is a first event of its function
 async fn route_monitoring(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
     log("route monitoring: router-b rejects the prefix, the collector sees it pre-policy only");
     let station = format!("{IP_BMP}:{BMP_PORT}");
@@ -285,12 +279,19 @@ async fn route_monitoring(w: &mut World, a_flags: &[String]) -> anyhow::Result<(
     }
 
     log("route monitoring: the collector restarts, the dump comes from the retained routes");
-    let dump = format!("bmp rib dump sent peer={IP_A} stream=pre-policy routes=1");
-    let dump_base = b.count(&dump);
+    let dump = pat(
+        "bmp-rib-dump-sent",
+        &[
+            kv("peer", &IP_A.to_string()),
+            kv("stream", "pre-policy"),
+            kv("routes", "1"),
+        ],
+    );
+    let dump_base = b.events.cursor();
     w.dock.container_remove(BMP_COLLECTOR).await;
     start_collector(w).await?;
     let b = w.b()?;
-    b.wait_new(&dump, dump_base, 90).await?;
+    b.wait_pat(dump_base, &dump, 90).await?;
     b.wait_pat(
         crate::events::Cursor::START,
         pat(
@@ -397,10 +398,17 @@ async fn adj_rib_out(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
         "--export-policy",
         "bmp-out-deny",
     ]));
-    let applied = w.a()?.count(&super::bgp::in_place(IP_B.s(), "export"));
+    let applied = w.a()?.events.cursor();
     w.a()?.provision_flags(&flags).await?;
     w.a()?
-        .wait_new(&super::bgp::in_place(IP_B.s(), "export"), applied, 30)
+        .wait_pat(
+            applied,
+            pat(
+                "policy-changed-in-place",
+                &[kv("peer", IP_B.s()), kv("kind", "~export")],
+            ),
+            30,
+        )
         .await?;
     flags.extend(strings(&["--static-route", DENIED_PREFIX]));
     let mut both = flags.clone();
@@ -418,18 +426,24 @@ async fn adj_rib_out(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
     // Established stays up: only the station restarts, so the connect-time
     // dump has the peer. Candidates: both statics; sent: the allowed one.
     let a = w.a()?;
-    let dump = format!("bmp adj-rib-out dump sent peer={IP_B}");
-    let (only_post, with_pre) = (
-        format!("{dump} pre=0 post=1"),
-        format!("{dump} pre=2 post=1"),
-    );
-    let (base_post, base_pre) = (a.count(&only_post), a.count(&with_pre));
+    let out_dump = |pre: &str| {
+        pat(
+            "bmp-adj-rib-out-dump-sent",
+            &[
+                kv("peer", &IP_B.to_string()),
+                kv("pre", pre),
+                kv("post", "1"),
+            ],
+        )
+    };
+    let (only_post, with_pre) = (out_dump("0"), out_dump("2"));
+    let c_modes = a.events.cursor();
     let mut post_only = flags.clone();
     post_only.extend(strings(&["--bmp-monitor-out", "post-policy"]));
     a.provision_flags(&post_only).await?;
-    a.wait_new(&only_post, base_post, 90).await?;
+    a.wait_pat(c_modes, &only_post, 90).await?;
     a.provision_flags(&both).await?;
-    a.wait_new(&with_pre, base_pre, 90).await?;
+    a.wait_pat(c_modes, &with_pre, 90).await?;
 
     log("adj-rib-out: withdrawing the advertised prefix deletes it on both views");
     let mut gone = both.clone();
@@ -440,39 +454,47 @@ async fn adj_rib_out(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
 
     log("adj-rib-out: monitor-out none bounces the station and ends the Out stream");
     let a = w.a()?;
-    let conn_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat("bmp-station-connected", &[]),
-    );
+    let conn_base = a.events.cursor();
     let mut none = flags.clone();
     none.extend(strings(&["--bmp-monitor-out", "none"]));
     a.provision_flags(&none).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        pat("bmp-station-connected", &[]),
-        (conn_base) + 1,
-        90,
-    )
-    .await?;
-    let before = count_all_out(&collector_log(w).await?);
+    a.wait_pat(conn_base, pat("bmp-station-connected", &[]), 90)
+        .await?;
+    let frames = |st: &serde_json::Value| {
+        ["route_monitoring_pre", "route_monitoring_post"]
+            .iter()
+            .map(|k| st["frames_sent"][k].as_u64().unwrap_or(0))
+            .sum::<u64>()
+    };
+    let before = frames(&bmp_status(a).await?);
     let mut again = none.clone();
     again.extend(strings(&["--remove-static-route", DENIED_PREFIX]));
+    let c_gone = a.events.cursor();
     w.a()?.provision_flags(&again).await?;
-    tokio::time::sleep(Duration::from_secs(8)).await;
-    let after = count_all_out(&collector_log(w).await?);
+    // Marker: nos-ribd applied the commit and its table no longer holds the static; the
+    // redistribution (and the Out views, if on) follow it in the same daemon step.
+    a.events
+        .next(c_gone, "nos-ribd config-applied", 60, |e| {
+            e.source.starts_with("nos-ribd")
+                && crate::events::milestone_matches(e, "config-applied", &[])
+        })
+        .await?;
+    crate::poll::until(60, "rt1 drops the static", || async {
+        let t = a.routes_walk("rt1", None).await.unwrap_or_default();
+        Ok(t.iter().all(|p| p["prefix"] != DENIED_PREFIX).then_some(()))
+    })
+    .await?;
+    let after = frames(&bmp_status(a).await?);
     if after != before {
-        bail!("Adj-RIB-Out lines kept coming after monitor-out none ({before} -> {after})");
+        bail!("Route Monitoring frames kept coming after monitor-out none ({before} -> {after})");
     }
     Ok(())
-}
-
-fn count_all_out(log: &str) -> usize {
-    lines_with(log, &["\"is_adj_rib_out\":true"])
 }
 
 /// #864: EVPN and VPNv4 routes of a GoBGP speaker peering router-a (the
 /// router that exports to the collector) reach the collector post-policy,
 /// and leave it again when withdrawn.
+// start-ok: fresh lab: the station connects and each dump, statistic and End-of-RIB is a first event of its function
 async fn other_families(w: &mut World) -> anyhow::Result<()> {
     use super::bgp::{gobgp, mpls_ready, start_gobgp, vpn_flags};
     log("route monitoring: EVPN and VPN routes of a GoBGP peer reach the collector post-policy");
@@ -548,11 +570,18 @@ async fn other_families(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("route monitoring: after a collector restart the dump carries both families and their End-of-RIB");
-    let dump = format!("bmp rib dump sent peer={IP_G} stream=post-policy routes=2");
-    let base = w.a()?.count(&dump);
+    let dump = pat(
+        "bmp-rib-dump-sent",
+        &[
+            kv("peer", &IP_G.to_string()),
+            kv("stream", "post-policy"),
+            kv("routes", "2"),
+        ],
+    );
+    let base = w.a()?.events.cursor();
     w.dock.container_remove(BMP_COLLECTOR).await;
     start_collector(w).await?;
-    w.a()?.wait_new(&dump, base, 90).await?;
+    w.a()?.wait_pat(base, &dump, 90).await?;
     for n in [evpn(true, "add"), vpn(true, "add")] {
         wait_collector(w, &n.iter().map(String::as_str).collect::<Vec<_>>(), 0).await?;
     }
@@ -598,18 +627,12 @@ async fn other_families(w: &mut World) -> anyhow::Result<()> {
     log("show bgp bmp: with the collector gone the station backs off and redials");
     w.dock.container_remove(BMP_COLLECTOR).await;
     let a = w.a()?;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
-    loop {
+    crate::poll::until(90, "the station shows backoff with a redial", || async {
         let st = bmp_status(a).await?;
-        if st["state"] == "Backoff"
+        Ok((st["state"] == "Backoff"
             && st["reconnects"].as_u64().unwrap_or(0) >= 1
-            && st["last_error"].is_string()
-        {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("the station never showed backoff with a redial: {st}");
-        }
-        tokio::time::sleep(POLL).await;
-    }
+            && st["last_error"].is_string())
+        .then_some(()))
+    })
+    .await
 }

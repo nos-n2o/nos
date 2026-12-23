@@ -18,23 +18,23 @@ fn echo() -> Vec<String> {
 /// slowed to at least a second (the Poll sequence of RFC 5880 §6.8.3 done).
 async fn echo_running(r: &Router, peer: &str, secs: u64) -> anyhow::Result<()> {
     let path = format!("/v1/bfd/sessions?peer={peer}");
-    let mut last = String::new();
-    for _ in 0..secs * 5 {
-        last = r.rest_expect(Method::GET, &path, None, 200).await?;
-        let v: serde_json::Value = serde_json::from_str(&last)?;
-        let s = &v[0];
-        if s["echo_active"] == true
-            && s["tx_interval_us"].as_u64().is_some_and(|t| t >= 1_000_000)
-            && s["echo_interval_us"].as_u64().is_some_and(|t| t >= 50_000)
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
-    anyhow::bail!(
-        "{}: no echo running with a slow control rate for {peer}: {last}",
-        r.name()
+    crate::poll::until(
+        secs,
+        &format!(
+            "{}: echo running with a slow control rate for {peer}",
+            r.name()
+        ),
+        || async {
+            let v: serde_json::Value =
+                serde_json::from_str(&r.rest_expect(Method::GET, &path, None, 200).await?)?;
+            let s = &v[0];
+            Ok((s["echo_active"] == true
+                && s["tx_interval_us"].as_u64().is_some_and(|t| t >= 1_000_000)
+                && s["echo_interval_us"].as_u64().is_some_and(|t| t >= 50_000))
+            .then_some(()))
+        },
     )
+    .await
 }
 
 /// `bfd-echo`, self-contained. Both routers run `bfd-profile fast` (100 ms x
@@ -46,6 +46,7 @@ async fn echo_running(r: &Router, peer: &str, secs: u64) -> anyhow::Result<()> {
 /// before a control detection time at 1 s would; lifting it brings it back Up
 /// with Echo running again. Finally a real FRR `bfdd` (`router-f`) that
 /// accepts Echo reaches Up and Echo runs through its forwarding too.
+// start-ok: one session-up and echo-active per peer in a fresh lab
 pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));
@@ -150,6 +151,7 @@ pub async fn bfd_echo(w: &mut World) -> anyhow::Result<()> {
 /// about `echo-interval x multiplier` and ribd removes the route; lifting it
 /// brings both back. The session is authenticated (`meticulous-sha1`, RFC 9747
 /// §5): Up proves the signed echo verifies, REST shows `auth_failures` 0.
+// start-ok: one session-up and one route add in a fresh lab
 pub async fn bfd_echo_unaffiliated(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));

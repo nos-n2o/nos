@@ -502,7 +502,7 @@ async fn redeem(
         seen,
     )?;
     if matches!(event, WatchdogEvent::Issued { .. }) {
-        info!(user = ?user, "login ticket redeemed");
+        info!(user = ?user, evt = "login-ticket-redeemed", "login ticket redeemed");
         account_session(ctx, user, started, Realm::Ipc);
     }
     Ok(event)

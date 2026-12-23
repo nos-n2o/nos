@@ -117,7 +117,7 @@ while True:
         sock = socket.create_connection((IP_A, 179), timeout=5)
         break
     except OSError:
-        time.sleep(1)
+        time.sleep(1)  # pace: connect retry rate of the scripted peer
 sock.settimeout(None)
 sock.sendall(msg(1, open_body))
 while recv(sock) != 1:
@@ -133,28 +133,28 @@ def drain():
 
 def keepalive():
     while True:
-        time.sleep(10)
+        time.sleep(10)  # pace: BGP keepalive interval of the scripted peer (hold 90 s)
         sock.sendall(msg(4, b""))
 
 
 threading.Thread(target=drain, daemon=True).start()
 threading.Thread(target=keepalive, daemon=True).start()
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 
 # Good routes: Type 3 + Multicast Flags EC, Type 6 IPv4 (S,G) (v2 + IE) and
 # IPv6 (*,G) (MLDv2), Type 7 and 8 with one ES-Import RT and one EVI-RT.
 sock.sendall(reach(t3(), [RT, ENCAP, MCAST_FLAGS]))
 sock.sendall(reach(t6("10.0.0.5", "232.1.1.1", 0x0A) + t6(None, "ff0e::1", 0x02), [RT, ENCAP]))
 sock.sendall(reach(t7("10.0.0.5", "232.1.1.1", 0x02) + t8(None, "ff0e::1", 0x02), [ES_IMPORT, EVI_RT]))
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 # Malformed: Type 7 without an EVI-RT, Type 8 with two, Type 6 IPv6 with v3.
 sock.sendall(reach(t7("10.0.0.6", "232.2.2.2", 0x02), [ES_IMPORT]))
 sock.sendall(reach(t8("10.0.0.6", "232.3.3.3", 0x02), [ES_IMPORT, EVI_RT, EVI_RT]))
 sock.sendall(reach(t6(None, "ff0e::9", 0x04), [RT, ENCAP]))
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 # Withdraw the Type 6 (S,G) carrying flags different from the announced ones.
 sock.sendall(unreach(t6("10.0.0.5", "232.1.1.1", 0x04)))
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 # #1789: bad NLRI between valid ones: a Type 3 (RD 65010:2), a Type 2 with MAC
 # length 47, a Type 5 with a 40-byte body, a valid Type 2 (RD 65010:2).
 sock.sendall(reach(
@@ -162,4 +162,4 @@ sock.sendall(reach(
     [RT, ENCAP]))
 print("evpnmcast: done", flush=True)
 while True:
-    time.sleep(60)
+    time.sleep(60)  # pace: parks the scripted peer, keepalives run in the thread

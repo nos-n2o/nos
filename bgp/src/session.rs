@@ -1741,6 +1741,7 @@ impl SessionManager {
             if let Some(refused) = self.refused(None) {
                 info!(
                     instance = %self.instance, peer = %remote, refused,
+                    evt = "bgp-listen-range-connection-rejected",
                     "rejecting inbound tcp connection from an address outside every listen-range"
                 );
             }
@@ -1771,6 +1772,7 @@ impl SessionManager {
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
         info!(instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
+            evt = "bgp-dynamic-peer-created",
             "bgp dynamic peer created from listen-range"
         );
         tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));

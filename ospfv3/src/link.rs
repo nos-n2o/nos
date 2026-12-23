@@ -685,7 +685,6 @@ pub async fn run(
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
             Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
-                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup",
                 "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
@@ -726,7 +725,6 @@ pub async fn run(
                         match packet::decode(data) {
                             Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
                                 warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
-                                    evt = "ospfv3-crypto-sequence-not-increasing",
                                     "ospfv3 packet crypto sequence number not increasing, dropping"
                                 );
                             }
@@ -991,7 +989,6 @@ fn handle_hello(
         warn_limited!(
             limiter,
             link = %cfg.attach_point, neighbor = %hello.router_id,
-            evt = "ospfv3-hello-dropped-e-bit-mismatch",
             "dropping ospfv3 hello with mismatched e-bit"
         );
         return false;
@@ -1023,7 +1020,6 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, hello_interval = hello.hello_interval,
             expected = cfg.hello_interval,
-            evt = "ospfv3-hello-dropped-hello-interval-mismatch",
             "dropping ospfv3 hello with mismatched hello-interval"
         );
         return false;
@@ -1108,7 +1104,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -1257,7 +1253,6 @@ async fn handle_dbd(
     {
         warn!(
             neighbor = %dbd.router_id, local_mtu = cfg.mtu, neighbor_mtu = dbd.interface_mtu, link = %cfg.attach_point,
-            evt = "ospfv3-dbd-rejected-neighbor-mtu-exceeds-ours",
             "ospfv3 dbd rejected, neighbor interface mtu exceeds ours"
         );
         return None;
@@ -1396,7 +1391,6 @@ async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                evt = "ospfv3-self-originated-lsa-reflected",
                 "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
@@ -1504,7 +1498,7 @@ fn finish_neighbor_event(
     let actions = if new_state == NeighborState::ExStart && old_state != NeighborState::ExStart {
         let (fresh_adj, negotiation_dbd) = start_negotiation(cfg, local_router_id);
         adj = fresh_adj;
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-neighbor-sequence-mismatch", "ospfv3 neighbor sequence mismatch, restarting negotiation");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor sequence mismatch, restarting negotiation");
         vec![exchange::Action::SendDbd(negotiation_dbd)]
     } else {
         for action in &actions {
@@ -1611,7 +1605,7 @@ fn split_packets<T>(
     if chunks.len() > 1 {
         // LSU is the headline split (the e2e anchor); LSR/LSAck are noise.
         if kind == "lsu" {
-            info!(link = %cfg.attach_point, packets = chunks.len(), evt = "ospfv3-lsu-split", "ospfv3 lsu split");
+            info!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 lsu split");
         } else {
             debug!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 {kind} split");
         }
@@ -1705,13 +1699,12 @@ fn execute_actions(
                     info!(
                         link = %cfg.attach_point, neighbor = %neighbor_id,
                         dd_sequence_number = pkt.dd_sequence_number,
-                        evt = "ospfv3-dbd-chunk-sent-more-remaining",
                         "ospfv3 dbd chunk sent, more remaining"
                     );
                 }
                 let copies = nos_ospf_common::dbd_fault::copies();
                 if copies != 1 {
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, evt = "ospfv3-dbd-fault-injected", "ospfv3 dbd fault injected");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, "ospfv3 dbd fault injected");
                 }
                 ("dbd", vec![packet::encode_dbd(&pkt); copies])
             }
@@ -2042,7 +2035,7 @@ fn kill_bfd_neighbor(cfg: &LinkConfig, status: &StatusHandle, address: Ipv6Addr)
     status.send_modify(|s| {
         for (id, info) in &mut s.neighbors {
             if info.address == address && info.state != NeighborState::Down {
-                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-killed-neighbor", "bfd session down, killing ospfv3 neighbor");
+                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-neighbor-killed", "bfd session down, killing ospfv3 neighbor");
                 info.set_state(bfd::on_bfd_down(info.state));
                 info.adjacency = None;
                 clear_replay_state(info);
@@ -2435,7 +2428,7 @@ fn run_election(
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    evt = "ospfv3-interface-became-dr-other", "ospfv3 interface became dr-other"
+                    "ospfv3 interface became dr-other"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospfv3".into(),
@@ -2897,10 +2890,7 @@ impl LinkManager {
             mm.armed = true;
             match on_startup {
                 Some(_) if mm.after_graceful_restart => {
-                    info!(
-                        evt = "ospfv3-stub-router-on-startup-skipped-after-graceful-restart",
-                        "ospfv3 stub router on-startup skipped after graceful restart"
-                    );
+                    info!("ospfv3 stub router on-startup skipped after graceful restart");
                 }
                 Some(secs) => {
                     mm.until =
@@ -4162,7 +4152,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;

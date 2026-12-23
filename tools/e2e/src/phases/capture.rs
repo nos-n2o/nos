@@ -90,6 +90,39 @@ pub(super) async fn open(
     Ok(if s == 200 { Ok(resp) } else { Err(s) })
 }
 
+/// A packet clock for a quiet window (#2051): `count` frames of `filter` (`""`: all) on
+/// `iface` of `r` after this call. The protocol's own packets are the time, not a sleep;
+/// `secs` only bounds the capture. Take the stimulus first, then wait on this, then check.
+pub(super) async fn clock(
+    r: &Router,
+    iface: &str,
+    filter: &str,
+    count: usize,
+    secs: u64,
+) -> anyhow::Result<()> {
+    let client = r.rest.stream_client().await?;
+    let (n, d) = (count.to_string(), secs.to_string());
+    let mut q = vec![
+        ("interface", iface),
+        ("count", &n[..]),
+        ("duration", &d[..]),
+    ];
+    if !filter.is_empty() {
+        q.push(("filter", filter));
+    }
+    let resp = open(r, &client, &q)
+        .await?
+        .map_err(|s| anyhow::anyhow!("{}: capture refused: {s}", r.name()))?;
+    let (_, pkts) = parse_pcapng(&resp.bytes().await?)?;
+    ensure!(
+        pkts.len() >= count,
+        "{}: {} of {count} frames on {iface} within {secs}s",
+        r.name(),
+        pkts.len()
+    );
+    Ok(())
+}
+
 async fn probe(r: &Router, tool: &str, body: &str) -> anyhow::Result<()> {
     let (s, b) = r
         .rest(Method::POST, &format!("/v1/{tool}"), Some(body))

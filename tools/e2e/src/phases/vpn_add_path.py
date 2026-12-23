@@ -88,7 +88,7 @@ while True:
         sock = socket.create_connection((IP_A, 179), timeout=5)
         break
     except OSError:
-        time.sleep(1)
+        time.sleep(1)  # pace: connect retry rate of the scripted peer
 sock.settimeout(None)
 sock.sendall(msg(1, open_body))
 while recv(sock) != 1:
@@ -104,23 +104,23 @@ def drain():
 
 def keepalive():
     while True:
-        time.sleep(10)
+        time.sleep(10)  # pace: BGP keepalive interval of the scripted peer (hold 90 s)
         sock.sendall(msg(4, b""))
 
 
 threading.Thread(target=drain, daemon=True).start()
 threading.Thread(target=keepalive, daemon=True).start()
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 
 sock.sendall(unicast())
 sock.sendall(vpn_path(1, 100))
-time.sleep(1)
+time.sleep(1)  # pace: connect retry rate of the scripted peer
 sock.sendall(vpn_path(2, 200))
 print("vpnadd: sent paths 1 and 2", flush=True)
 
 while not withdraw:
-    time.sleep(0.5)
+    time.sleep(0.5)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 sock.sendall(vpn_path(2, 0, withdraw=True))
 print("vpnadd: withdrew path 2", flush=True)
 while True:
-    time.sleep(60)
+    time.sleep(60)  # pace: parks the scripted peer, keepalives run in the thread

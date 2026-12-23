@@ -140,16 +140,18 @@ async fn ping_from_b(b: &Router, host: &str) -> anyhow::Result<()> {
     let body = format!(
         r#"{{"host":"{host}","routing_table":"rt1","count":3,"interval_ms":200,"timeout_ms":1000}}"#
     );
-    let mut last = String::new();
-    for _ in 0..30 {
-        let (s, out) = b.rest(Method::POST, "/v1/ping", Some(&body)).await?;
-        if s == 200 && out.matches("event: reply").count() == 3 {
-            return Ok(());
-        }
-        last = format!("{s}: {out}");
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    bail!("router-b never got 3 replies from {host}: {last}")
+    crate::poll::until(
+        30,
+        &format!("router-b gets 3 replies from {host}"),
+        || async {
+            let (s, out) = b.rest(Method::POST, "/v1/ping", Some(&body)).await?;
+            Ok(
+                (s == 200 && out.matches("event: reply").map(|_| 1).sum::<usize>() == 3)
+                    .then_some(()),
+            )
+        },
+    )
+    .await
 }
 
 /// PBR (#1790): one ACL on router-a's `eth1` (in `leak-dst`), permit
@@ -232,6 +234,7 @@ fn src_net(on: bool) -> impl FnOnce(&mut Config) -> anyhow::Result<()> {
     }
 }
 
+// start-ok: fresh lab: the PBR chain comes up once in this phase
 async fn pbr(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     log("pbr: an acl in on eth1 steers 10.77.0.1 to table leak-src and 10.77.9.0/24 to 10.77.5.2");

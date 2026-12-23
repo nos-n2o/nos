@@ -10,9 +10,7 @@
 //! runs), and a kernel-side `max-links` (the Linux bond has none: its `ad_select`
 //! picks one aggregator, not a link count), so step 4 caps NOS only.
 
-use std::time::Duration;
-
-use anyhow::{bail, Context as _};
+use anyhow::Context as _;
 use reqwest::Method;
 use serde_json::{json, Value};
 
@@ -169,15 +167,11 @@ async fn bond_wait(
     secs: u64,
     ok: impl Fn(&Bond) -> bool,
 ) -> anyhow::Result<Bond> {
-    let mut last = Bond::default();
-    for _ in 0..secs {
-        last = bond(w).await?;
-        if ok(&last) {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("kernel bond: {what} not reached in {secs}s: {last:?}")
+    crate::poll::until(secs, &format!("kernel bond: {what}"), || async {
+        let b = bond(w).await?;
+        Ok(ok(&b).then_some(b))
+    })
+    .await
 }
 
 fn mac_bytes(m: &str) -> Vec<u8> {
@@ -274,7 +268,12 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
     a.provision(&nos_flags("slow", &two, &[])).await?;
     bond_rate(w, "slow").await?;
     bond_wait(w, "slow and two distributing", 60, |b| {
-        b.rate == "slow" && b.slaves.iter().filter(|s| distributing(s)).count() == 2
+        b.rate == "slow"
+            && b.slaves
+                .iter()
+                .filter(|s| distributing(s))
+                .fold(0, |n, _| n + 1)
+                == 2
     })
     .await?;
     all_distributing(a, 2).await?;
@@ -362,7 +361,7 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
                         .any(|x| x["interface"] == "eth3" && x["standby"] == true)
                         && p.iter()
                             .filter(|x| x["mux_state"] == "Distributing")
-                            .count()
+                            .fold(0, |n, _| n + 1)
                             == 2
                 })
             })
@@ -379,7 +378,7 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
                 && b.slaves
                     .iter()
                     .filter(|s| s.name != "eth3" && distributing(s))
-                    .count()
+                    .fold(0, |n, _| n + 1)
                     == 2
         },
     )
@@ -524,14 +523,11 @@ async fn lldp_lldpd_steps(w: &World) -> anyhow::Result<()> {
     );
 
     log("step 2: lldpd decodes NOS's TLVs");
-    let mut last = String::new();
-    for _ in 0..60 {
-        last = lldpcli_text(w).await?;
-        if last.contains("router-a") && last.contains("TTL") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let last = crate::poll::until(60, "lldpd shows router-a", || async {
+        let t = lldpcli_text(w).await?;
+        Ok((t.contains("router-a") && t.contains("TTL")).then_some(t))
+    })
+    .await?;
     let j = lldpcli_json(w).await?;
     let text = j.to_string();
     anyhow::ensure!(
@@ -583,18 +579,11 @@ async fn lldp_lldpd_steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     lldpd_start(w, true).await?;
-    let mut t = String::new();
-    for _ in 0..60 {
-        t = lldpcli_text(w).await?;
-        if t.contains("Network Policy") && t.to_lowercase().contains("voice") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(
-        t.contains("Network Policy") && t.to_lowercase().contains("voice"),
-        "lldpd shows no NOS network policy: {t}"
-    );
+    crate::poll::until(60, "lldpd shows the NOS network policy", || async {
+        let t = lldpcli_text(w).await?;
+        Ok((t.contains("Network Policy") && t.to_lowercase().contains("voice")).then_some(t))
+    })
+    .await?;
     nos_neighbor(a, |x| x["med"].is_object()).await?;
 
     log("step 4: shutdown both ways");
