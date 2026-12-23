@@ -667,7 +667,7 @@ pub(crate) async fn apply_to_kernel(
     sync_l3vni(table, rib, gate, driver).await;
     let routes = rib.read().await.best_routes_for_kernel();
     if let Err(e) = driver.apply(table, &routes).await {
-        error!(table = %table, error = %e, "failed to apply routes to kernel");
+        error!(table = %table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply routes to kernel");
         kernel.mark_dirty();
     }
     // A typed marker for the e2e steady-state checks (#2035): every apply, even one

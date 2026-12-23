@@ -670,7 +670,7 @@ fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
         .collect();
     for (pe, mac) in found {
         if g.gateway_warned.insert((pe, mac)) {
-            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
+            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), evt = "default-gateway-mac-differs", "default gateway mac differs from the local anycast gateway mac");
         }
     }
 }
@@ -2181,6 +2181,7 @@ impl Fdb {
             for esi in &stale {
                 info!(domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
+                    evt = "segment-per-es-ad-changed",
                     "segment per-es a-d changed"
                 );
             }

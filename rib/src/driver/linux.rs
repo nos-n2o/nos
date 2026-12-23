@@ -888,7 +888,7 @@ impl LinuxRibDriver {
                 .get_or_insert_with(HashSet::new)
                 .insert(prefix);
             if first {
-                warn!(%prefix, %gateway, table_id, "ipv6 route over an ipv4 next hop not installed: the kernel cannot forward it over ethernet");
+                warn!(%prefix, %gateway, table_id, evt = "ipv6-route-over-ipv4-next-hop-not-installed", "ipv6 route over an ipv4 next hop not installed: the kernel cannot forward it over ethernet");
             }
             return Ok(Placed::Skipped);
         }

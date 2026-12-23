@@ -1272,7 +1272,7 @@ impl Router {
     }
 
     /// Waits until the KEEPALIVE count of the peer grew by `n` since this call.
-    async fn wait_keepalives(&self, n: u64) -> anyhow::Result<()> {
+    pub async fn wait_keepalives(&self, n: u64) -> anyhow::Result<()> {
         let keepalives = |v: &Value| -> Option<u64> {
             v.as_array()?
                 .iter()

@@ -739,7 +739,7 @@ impl BgpRib {
             {
                 warn!(
                     peer = %from, prefix = ?announced.iter().map(|a| a.0).collect::<Vec<_>>(),
-                    otc = ?attrs.otc, role = ?role,
+                    otc = ?attrs.otc, role = ?role, evt = "route-leak-detected",
                     "route leak detected: dropping bgp update (rfc 9234 only-to-customer)"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
