@@ -1995,7 +1995,7 @@ impl RibDriver for LinuxRibDriver {
             .filter(|(l, oif)| *oif == Some(vrf) && *l != m.label)
         {
             self.del_pop_route(*label, vrf).await?;
-            info!(table = %table_name, vrf = %vrf_name, label, "removed mpls pop route");
+            info!(table = %table_name, vrf = %vrf_name, label, evt = "removed-mpls-pop-route", "removed mpls pop route");
         }
         if !existing.contains(&(m.label, Some(vrf))) {
             self.handle
@@ -2004,7 +2004,7 @@ impl RibDriver for LinuxRibDriver {
                 .replace()
                 .execute()
                 .await?;
-            info!(table = %table_name, vrf = %vrf_name, label = m.label, "installed mpls pop route");
+            info!(table = %table_name, vrf = %vrf_name, label = m.label, evt = "installed-mpls-pop-route", "installed mpls pop route");
         }
         self.mpls.lock().unwrap().insert(
             table_id,
@@ -2608,7 +2608,7 @@ impl LinuxRibDriver {
             return Ok(());
         };
         self.del_pop_route(st.label, st.vrf).await?;
-        info!(table = %table_name, vrf = %table_registry::vrf_ifname(table_id), label = st.label, "removed mpls pop route");
+        info!(table = %table_name, vrf = %table_registry::vrf_ifname(table_id), label = st.label, evt = "removed-mpls-pop-route", "removed mpls pop route");
         Ok(())
     }
 }
@@ -2938,7 +2938,7 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
-        info!(%prefix, labels = ?labels, %gateway, table_id, "removed labelled route");
+        info!(%prefix, labels = ?labels, %gateway, table_id, evt = "removed-labelled-route", "removed labelled route");
         if key
             .iter()
             .any(|(_, _, l, _)| nos_proto::srv6_sid_of(l).is_some())
