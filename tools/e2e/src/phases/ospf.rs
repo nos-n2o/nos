@@ -4992,11 +4992,18 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
         f
     };
     let a_split = a.events.cursor();
-    let installed = either_form(0x2001, LSA_TYPE_E_ROUTER, |t| {
-        format!(
-            "ospfv3 lsa installed.*lsa_type={t} .*link_state_id=0.0.0.1.*advertising_router={OSPFV3_ROUTER_ID}"
+    let installed = |t: u16| {
+        pat(
+            "ospfv3-lsa-installed",
+            &[
+                kv("lsa_type", &t.to_string()),
+                kv("link_state_id", "0.0.0.1"),
+                kv("advertising_router", OSPFV3_ROUTER_ID),
+            ],
         )
-    });
+    };
+    let (installed_l, installed_e) = (installed(0x2001), installed(LSA_TYPE_E_ROUTER));
+    let b0 = b.events.cursor();
     a.provision_flags(&with_base(
         A,
         a_flags(
@@ -5022,33 +5029,41 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
     }
     a.wait_ms(a_split, "ospfv3-router-lsa-split", &[], 60)
         .await?;
-    b.wait(&installed).await?;
+    b.events
+        .next(b0, "router-a's fragment 1 installed", 60, |e| {
+            [&installed_l, &installed_e]
+                .iter()
+                .any(|p| crate::events::milestone_matches(e, &p.0, &p.1))
+        })
+        .await?;
 
     // Router-a's own database: both fragments, advertised by itself.
-    let mut ids = Vec::new();
-    for _ in 0..30 {
-        let body = a
-            .rest_expect(Method::GET, "/v1/ospfv3/database", None, 200)
-            .await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        ids = report[0]["result"]
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("ospfv3 database has no result: {body}"))?
-            .iter()
-            .filter(|r| {
-                r["advertising_router"] == OSPFV3_ROUTER_ID
-                    && r["age"].as_u64().is_none_or(|age| age < 3600)
-                    && matches!(r["lsa_type"].as_u64(), Some(0x2001 | 0xA021))
-            })
-            .filter_map(|r| r["link_state_id"].as_str().map(str::to_string))
-            .collect();
-        if ids.iter().any(|i| i == OSPFV3_ROUTER_ID) && ids.iter().any(|i| i == "0.0.0.1") {
-            log(format!("router-a holds router-lsa fragments {ids:?}"));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("router-a never listed router-lsa fragments {OSPFV3_ROUTER_ID} and 0.0.0.1: {ids:?}")
+    let ids = crate::poll::until(
+        30,
+        &format!("router-a never listed router-lsa fragments {OSPFV3_ROUTER_ID} and 0.0.0.1"),
+        || async {
+            let body = a
+                .rest_expect(Method::GET, "/v1/ospfv3/database", None, 200)
+                .await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let ids: Vec<String> = report[0]["result"]
+                .as_array()
+                .ok_or_else(|| anyhow::anyhow!("ospfv3 database has no result: {body}"))?
+                .iter()
+                .filter(|r| {
+                    r["advertising_router"] == OSPFV3_ROUTER_ID
+                        && r["age"].as_u64().is_none_or(|age| age < 3600)
+                        && matches!(r["lsa_type"].as_u64(), Some(0x2001 | 0xA021))
+                })
+                .filter_map(|r| r["link_state_id"].as_str().map(str::to_string))
+                .collect();
+            Ok((ids.iter().any(|i| i == OSPFV3_ROUTER_ID) && ids.iter().any(|i| i == "0.0.0.1"))
+                .then_some(ids))
+        },
+    )
+    .await?;
+    log(format!("router-a holds router-lsa fragments {ids:?}"));
+    Ok(())
 }
 
 /// RFC 7166: matching HMAC-SHA-256 trailer keys on both routers' eth0.0
@@ -5057,7 +5072,6 @@ pub async fn ospfv3_router_lsa_split(w: &mut World) -> anyhow::Result<()> {
 /// new Full; restoring it lets Full form again. `ospf_auth` minus its RFC
 /// 7474 half (no OSPFv3 equivalent). Requires `ospfv3` to have run. Leaves
 /// the profile unauthenticated again, for the phases after it.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full = |neighbor: &str| {
@@ -5074,10 +5088,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         ]);
         f
     };
-    let (a_full, b_full) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        b.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID)),
-    );
+    let (a_full, b_full) = (a.events.cursor(), b.events.cursor());
     log("configuring a matching rfc 7166 key (sa id 300, hmac-sha256) on both routers");
     a.provision_flags(&with_base(
         A,
@@ -5090,7 +5101,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_full,
         "ospfv3-link-driver-started",
         &[
             ("link".to_string(), "eth0.0".to_string()),
@@ -5099,47 +5110,27 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (a_full) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID),
-        (b_full) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(a_full, full(OSPFV3_ROUTER_ID_B), 60).await?;
+    b.wait_pat(b_full, full(OSPFV3_ROUTER_ID), 60).await?;
 
-    let before = a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B));
-    let failures = b.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "ospfv3-packet-authentication-failed",
-            &[kv("link", "eth0.0")],
-        ),
-    );
+    let (before, failures) = (a.events.cursor(), b.events.cursor());
     log("reconfiguring router-a with a mismatched key");
     a.provision_flags(&with_base(
         A,
         with_key("wrong-key", OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
     ))
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        failures,
         pat(
             "ospfv3-packet-authentication-failed",
             &[kv("link", "eth0.0")],
         ),
-        (failures) + 1,
         30,
     )
     .await?;
     log("confirming no new ospfv3 full adjacency forms with mismatched keys");
-    a.assert_count_pat(full(OSPFV3_ROUTER_ID_B), before)?;
+    a.assert_no_pat(before, full(OSPFV3_ROUTER_ID_B))?;
 
     log("restoring the matching key on router-a");
     a.provision_flags(&with_base(
@@ -5147,13 +5138,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         with_key("topsecretkey", OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
     ))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (before) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 60).await?;
 
     log("the secrets live in the admin keystore only: not in the config view, not in any log (#509)");
     for r in [a, b] {
@@ -5162,7 +5147,7 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
 
     log("rotating the secret under the same admin label on both routers re-forms Full");
     let rotated = "rotated-v3-secret";
-    let before = a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.provision_flags(&with_base(
         A,
         with_key(rotated, OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID),
@@ -5173,67 +5158,36 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         with_key(rotated, OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B),
     ))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (before) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 60).await?;
     for r in [a, b] {
         no_leak(r, &[rotated]).await?;
     }
-    let replays = a.count("ospfv3 packet crypto sequence number not increasing");
-    a.assert_absent(
-        "ospfv3 packet crypto sequence number not increasing",
-        replays,
-    )
-    .await?;
 
     // RFC 7166 §4.1 (#612): a SIGKILLed nos-ospfv3d takes a higher persisted
     // boot count (high 32 bits of the trailer sequence), so router-a's replay
     // check accepts the respawn instead of dropping it as a replay.
-    let before = a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B));
-    let drivers = b.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "ospfv3-link-driver-started",
-            &[kv("link", "eth0.0"), kv("authenticated", "true")],
-        ),
-    );
-    let replays = a.count("ospfv3 packet crypto sequence number not increasing");
+    let (before, drivers) = (a.events.cursor(), b.events.cursor());
     log("killing router-b's nos-ospfv3d; it must return to Full without replay drops");
     w.dock.kill_process("router-b", "nos-ospfv3d").await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        drivers,
         pat(
             "ospfv3-link-driver-started",
             &[kv("link", "eth0.0"), kv("authenticated", "true")],
         ),
-        (drivers) + 1,
         60,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (before) + 1,
-        90,
-    )
-    .await?;
-    a.assert_absent(
-        "ospfv3 packet crypto sequence number not increasing",
-        replays,
-    )
-    .await?;
+    a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 90).await?;
+    a.assert_no_pat(
+        before,
+        pat("ospfv3-crypto-sequence-not-increasing", &[]),
+    )?;
 
     // `provision_flags` edits on top of the running config, so leaving the
     // flag out would keep the key: clear it for the phases after this one.
     log("clearing the rfc 7166 key on both routers");
-    let (a_full, b_full) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        b.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID)),
-    );
+    let (a_full, b_full) = (a.events.cursor(), b.events.cursor());
     for r in [a, b] {
         r.edit(|c| {
             nos_proto::Ospfv3ProfileOp::ClearAuth {
@@ -5246,25 +5200,12 @@ pub async fn ospfv3_auth(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
     }
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (a_full) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID),
-        (b_full) + 1,
-        60,
-    )
-    .await
+    a.wait_pat(a_full, full(OSPFV3_ROUTER_ID_B), 60).await?;
+    b.wait_pat(b_full, full(OSPFV3_ROUTER_ID), 60).await
 }
 
 /// RFC 5340 A.3.3 Interface MTU check, `ospf-mtu-mismatch`'s twin (requires
 /// `ospfv3`, runs after `ospfv3-auth`).
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let full = |neighbor: &str| {
@@ -5273,53 +5214,38 @@ pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
             &[kv("link", "eth0.0"), kv("neighbor", neighbor)],
         )
     };
-    let reject = "ospfv3 dbd rejected.*local_mtu=1400 neighbor_mtu=1500";
+    let reject = pat(
+        "ospfv3-dbd-rejected-neighbor-mtu-exceeds-ours",
+        &[kv("local_mtu", "1400"), kv("neighbor_mtu", "1500")],
+    );
     let with = |extra: &[&str]| {
         let mut f = ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID);
         f.extend(strings(extra));
         with_base(A, f)
     };
     let trimmed = pat("ospf-dbd-summary-trimmed", &[kv("removed", "")]);
-    let (trim_a, trim_b) = (
-        a.count_pat(crate::events::Cursor::START, &trimmed),
-        w.b()?.count_pat(crate::events::Cursor::START, &trimmed),
-    );
-    let (before, rejects) = (
-        a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B)),
-        a.count(reject),
-    );
+    let (before, trim_b) = (a.events.cursor(), w.b()?.events.cursor());
     log("setting mtu 1400 on router-a's profile only");
     a.provision_flags(&with(&["--ospfv3-profile-mtu", "1400"]))
         .await?;
-    a.wait_new(reject, rejects, 60).await?;
+    a.wait_pat(before, &reject, 60).await?;
     log("confirming no new ospfv3 full adjacency forms with a larger neighbor mtu");
-    a.assert_count_pat(full(OSPFV3_ROUTER_ID_B), before)?;
+    a.assert_no_pat(before, full(OSPFV3_ROUTER_ID_B))?;
 
     log("setting mtu-ignore on router-a");
     a.provision_flags(&with(&["--ospfv3-mtu-ignore", "true"]))
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (before) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 60).await?;
     // #1140 (RFC 5243, shared code): the re-formed adjacency met populated
     // LSDBs, so one side trimmed its summary.
-    if a.wait_n_pat(crate::events::Cursor::START, &trimmed, (trim_a) + 1, 5)
-        .await
-        .is_err()
-        && w.b()?
-            .wait_n_pat(crate::events::Cursor::START, &trimmed, (trim_b) + 1, 5)
-            .await
-            .is_err()
+    if a.wait_pat(before, &trimmed, 5).await.is_err()
+        && w.b()?.wait_pat(trim_b, &trimmed, 5).await.is_err()
     {
         bail!("no ospfv3 dbd summary was ever trimmed (RFC 5243)");
     }
 
     log("clearing the mtu override and mtu-ignore");
-    let before = a.count_pat(crate::events::Cursor::START, full(OSPFV3_ROUTER_ID_B));
+    let before = a.events.cursor();
     a.edit(|c| {
         let (instance, area_id, name) = (
             OSPFV3_INSTANCE.to_string(),
@@ -5343,13 +5269,7 @@ pub async fn ospfv3_mtu_mismatch(w: &mut World) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("{e}"))
     })
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full(OSPFV3_ROUTER_ID_B),
-        (before) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(before, full(OSPFV3_ROUTER_ID_B), 60).await?;
     ospfv3_bridge_mtu(w).await
 }
 
