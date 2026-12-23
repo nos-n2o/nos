@@ -1011,8 +1011,8 @@ async fn resend_loc_rib(
         message::REFRESH_EORR if remote.enhanced_refresh => {
             rib.end_refresh_in(peer.remote_address, family);
             rib.retention_eorr(peer.remote_address, family);
-            refresh.stale_until.remove(&family);
-            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-eorr", "bgp: received EoRR");
+            let stale_timer_cancelled = refresh.stale_until.remove(&family).is_some();
+            debug!(peer = %peer.remote_address, afi = rr.afi, stale_timer_cancelled, evt = "bgp-received-eorr", "bgp: received EoRR");
         }
         subtype => debug!(
             peer = %peer.remote_address, subtype,
@@ -1527,7 +1527,7 @@ async fn expire_stale(cx: &SessionCtx<'_>, stale_until: &mut HashMap<AddressFami
         stale_until.remove(&family);
         warn!(
             peer = %peer.remote_address, afi = afi_of(family),
-            "bgp: route refresh stale timer expired, purging stale routes"
+            evt = "route-refresh-stale-timer-expired", "bgp: route refresh stale timer expired, purging stale routes"
         );
         rib.end_refresh_in(peer.remote_address, family);
     }
@@ -1743,7 +1743,7 @@ async fn report_established(
         .collect();
     info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        "address families negotiated"
+        evt = "address-families-negotiated", "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the

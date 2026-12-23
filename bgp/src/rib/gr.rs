@@ -188,6 +188,7 @@ impl BgpRib {
     ) {
         info!(
             bgp_routes = routes,
+            evt = "graceful-restart-deferring-route-selection",
             "graceful restart: forwarding state preserved, deferring route selection"
         );
         self.forwarding_preserved = true;
@@ -683,7 +684,7 @@ impl BgpRib {
                 Some(g) if g.has(family) => "forwarding-not-preserved",
                 _ => "no-capability",
             };
-            info!(peer = %peer, family = %family, reason = %reason, "bgp: flushing stale routes");
+            info!(peer = %peer, family = %family, reason = %reason, evt = "flushing-stale-routes", "bgp: flushing stale routes");
             self.purge_stale(peer, family);
         }
         let now = Instant::now();
@@ -1040,7 +1041,7 @@ impl BgpRib {
         }
         info!(
             peer = %peer, families = ?families, restart_time = gr.time,
-            "bgp: peer down, retaining routes as stale"
+            evt = "peer-down-retaining-routes-as-stale", "bgp: peer down, retaining routes as stale"
         );
         // A restart time of 0 keeps nothing (but its long-lived phase).
         self.gr_tick_at(now);

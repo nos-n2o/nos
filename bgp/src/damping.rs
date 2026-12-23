@@ -76,7 +76,7 @@ impl Damping {
         e.penalty = (e.penalty + weight).min(ceiling);
         if !e.suppressed && e.penalty >= f64::from(p.suppress) {
             e.suppressed = true;
-            info!(peer = %peer, %prefix, penalty = e.penalty.round(), "bgp: route suppressed by flap damping");
+            info!(peer = %peer, %prefix, penalty = e.penalty.round(), evt = "route-suppressed-by-flap-damping", "bgp: route suppressed by flap damping");
             return true;
         }
         false

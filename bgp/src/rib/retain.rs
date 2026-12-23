@@ -247,7 +247,7 @@ impl ReevalPass {
             if shown || retained > 0 {
                 info!(
                     peer = %self.peer, family = %family, retained, accepted, changed,
-                    "soft reconfiguration: re-evaluated import policy"
+                    evt = "soft-reconfiguration-re-evaluated-import-policy", "soft reconfiguration: re-evaluated import policy"
                 );
             }
         }

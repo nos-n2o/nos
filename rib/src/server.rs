@@ -386,7 +386,7 @@ impl FullStaging {
                             info!(table = %table,
                                 routes = all.len(),
                                 parts,
-                                "assembled chunked vpn route snapshot"
+                                evt = "assembled-chunked-vpn-route-snapshot", "assembled chunked vpn route snapshot"
                             );
                             out.push(VpnRouteUpdate::Full(all));
                         }
@@ -457,7 +457,7 @@ impl FullStaging {
                         table = %table,
                         routes = all.len(),
                         parts,
-                        "assembled chunked bgp route snapshot"
+                        evt = "assembled-chunked-bgp-route-snapshot", "assembled chunked bgp route snapshot"
                     );
                     out.push(BgpRouteUpdate::Full(all));
                 }

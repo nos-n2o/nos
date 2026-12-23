@@ -1626,7 +1626,7 @@ impl SessionManager {
         if slot.max_prefix_held() {
             debug!(
                 instance = %self.instance, peer = %remote,
-                "rejecting inbound tcp connection from peer held by maximum prefix limit"
+                evt = "rejecting-inbound-tcp-connection-from-peer-held-by-maximum-prefix-limit", "rejecting inbound tcp connection from peer held by maximum prefix limit"
             );
             return;
         }
