@@ -1703,10 +1703,12 @@ impl Router {
     )]
     pub async fn wait_refresh_burst(&self, peer: &str) -> anyhow::Result<()> {
         self.wait_state("/v1/bgp/summary", 60, |v| {
-            let rows = v.as_array().cloned().unwrap_or_default();
-            rows.iter().any(|p| {
-                p["remote_address"].as_str() == Some(peer)
-                    && p["refresh_tokens"].as_u64() == Some(2)
+            // `[{"instance": .., "result": [peer, ..]}, ..]`
+            v.as_array().into_iter().flatten().any(|i| {
+                i["result"].as_array().into_iter().flatten().any(|p| {
+                    p["remote_address"].as_str() == Some(peer)
+                        && p["refresh_tokens"].as_u64() == Some(2)
+                })
             })
         })
         .await
