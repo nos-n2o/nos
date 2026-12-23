@@ -1735,7 +1735,7 @@ impl LinkManager {
             if old.get(key) != Some(t) {
                 info!(area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
-                    "ospf te link received"
+                    evt = "ospf-te-link-received", "ospf te link received"
                 );
             }
         }
