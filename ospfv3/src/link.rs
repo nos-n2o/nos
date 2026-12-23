@@ -725,6 +725,7 @@ pub async fn run(
                         match packet::decode(data) {
                             Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
                                 warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospfv3-crypto-sequence-not-increasing",
                                     "ospfv3 packet crypto sequence number not increasing, dropping"
                                 );
                             }

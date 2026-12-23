@@ -818,6 +818,7 @@ pub async fn run(
                             Ok(pkt) if !accept_crypto_sequence(&cfg, &status, &data, &pkt) => {
                                 warn!(
                                     link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospf-crypto-sequence-not-increasing",
                                     "ospf packet crypto sequence number not increasing, dropping"
                                 );
                             }
@@ -1735,7 +1736,7 @@ impl LinkManager {
             if old.get(key) != Some(t) {
                 info!(area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
-                    "ospf te link received"
+                    evt = "ospf-te-link-received", "ospf te link received"
                 );
             }
         }
