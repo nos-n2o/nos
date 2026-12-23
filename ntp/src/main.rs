@@ -90,7 +90,12 @@ async fn main() -> anyhow::Result<()> {
     };
     // Read-only adjtimex(0): proves the FFI loads, sets nothing.
     match nos_ntp::clock::probe() {
-        Ok(state) => info!(state, clock = clock.name(), "ntp clock probe ok"),
+        Ok(state) => info!(
+            state,
+            clock = clock.name(),
+            evt = "ntp-clock-probe-ok",
+            "ntp clock probe ok"
+        ),
         Err(e) => warn!(error = %e, "ntp clock probe failed"),
     }
 
