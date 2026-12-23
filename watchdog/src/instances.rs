@@ -300,7 +300,9 @@ async fn stop_instance(instances: &mut Instances, name: &str, m: &Managed) {
     let Some(handle) = instances.live.remove(name) else {
         return;
     };
-    info!(name = %name, daemon = %m.daemon, evt = "instance-stopping", "{} removed from config, stopping {}", m.noun, m.daemon);
+    info!(name = %name, "{} removed from config, stopping {}", m.noun, m.daemon);
+    // The typed twin: the message above is built from the daemon's noun.
+    info!(name = %name, daemon = %m.daemon, evt = "instance-stopping", "instance stopping");
     if let Some(endpoint) = &m.endpoint {
         m.registry.remove(endpoint.kind, name).await;
     }

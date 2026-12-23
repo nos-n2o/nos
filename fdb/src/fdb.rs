@@ -2181,6 +2181,7 @@ impl Fdb {
             for esi in &stale {
                 info!(domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
+                    evt = "segment-per-es-ad-changed",
                     "segment per-es a-d changed"
                 );
             }
