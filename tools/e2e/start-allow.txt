@@ -6,4 +6,3 @@ phases/l2_protect.rs 3
 phases/ospf.rs 417
 phases/ping.rs 1
 phases/pki.rs 7
-phases/ssh.rs 11

@@ -106,7 +106,7 @@ impl<K: Keys> Keeper<K> {
             warn!(error = %e, "writing the host key failed");
             return self.written.is_some();
         }
-        info!(fingerprint = %key.fingerprint, "host key");
+        info!(fingerprint = %key.fingerprint, evt = "ssh-host-key", "host key");
         self.written = Some(seed);
         true
     }

@@ -13,11 +13,19 @@ use crate::router::{log, strings};
 use crate::sshc::Ssh;
 use crate::world::World;
 
-const FP: &str = "host key fingerprint=SHA256:";
+fn host_key() -> crate::events::Pat {
+    pat("ssh-host-key", &[])
+}
 
 fn fingerprint(a: &crate::router::Router) -> anyhow::Result<String> {
-    let line = a.logs.last(FP).context("no host key fingerprint line")?;
-    Ok(line[line.find("SHA256:").context("no SHA256")?..].to_string())
+    a.events
+        .last_field("ssh-host-key", &[], "fingerprint")
+        .context("no host key event")
+}
+
+/// A login-broker event of `name` for `user` (the broker prints the user Debug-quoted).
+fn login_ev(name: &str, user: &str) -> crate::events::Pat {
+    pat(name, &[kv("user", &format!("~{user}"))])
 }
 
 /// Needs `up`; leaves `ssh-server` cleared again (the key stays in the keystore). Restarts
@@ -26,7 +34,7 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("ssh-hostkey: first start generates the key");
-    let before = a.count(FP);
+    let before = a.events.cursor();
     a.provision(&[
         "--ssh-server-address",
         IP_A.s(),
@@ -34,11 +42,18 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
         "2222",
     ])
     .await?;
-    a.wait_new(FP, before, 60).await?;
-    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
-        .await?;
-    a.wait("spawned process=nos-sshd.* mdwe=true").await?; // #1210
-                                                           // #1211: nos-sshd runs as root, drops its own caps and is exempt from the trampoline.
+    a.wait_pat(before, host_key(), 60).await?;
+    a.wait_ms(before, "ssh-listening", &[], 90).await?;
+    a.wait_pat(
+        before,
+        pat(
+            "process-spawned",
+            &[kv("process", "~nos-sshd"), kv("mdwe", "true")],
+        ),
+        60,
+    )
+    .await?; // #1210
+             // #1211: nos-sshd runs as root, drops its own caps and is exempt from the trampoline.
     super::drivers::assert_sandbox(w, "nos-sshd", 0, None).await?;
     let f1 = fingerprint(a)?;
 
@@ -52,14 +67,15 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
     if key["secret"] != "<hidden>" || config.contains("OPENSSH") {
         bail!("ssh-host-key must be masked over REST: {key}");
     }
+    // quiet: no daemon event states the absence of a private key in the log text
     if a.count("OPENSSH PRIVATE") != 0 {
         bail!("a private key reached the logs");
     }
 
     log("ssh-hostkey: a respawned nos-sshd keeps the key");
-    let before = a.count(FP);
+    let before = a.events.cursor();
     w.dock.kill_process("router-a", "nos-sshd").await?;
-    a.wait_new(FP, before, 60).await?;
+    a.wait_pat(before, host_key(), 60).await?;
     let now = fingerprint(a)?;
     if now != f1 {
         bail!("host key changed across a restart: {f1} -> {now}");
@@ -72,19 +88,21 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
     // A fresh log follower; `nos-logd`'s buffer may or may not have survived, so the log alone
     // cannot say the line is new: the listener must be back as well (a new `nos-sshd`).
     let a = w.a()?;
-    a.wait_new(FP, 0, 90).await?;
-    let mut up = false;
-    for _ in 0..60 {
-        let (_, t4) = w.dock.exec("router-a", &["cat", "/proc/net/tcp"]).await?;
-        if listeners(&t4).iter().any(|(_, p)| *p == SSH_PORT) {
-            up = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !up {
-        bail!("nos-sshd did not listen again after the container restart");
-    }
+    // start-ok: a fresh events follower after the container restart
+    a.wait_pat(crate::events::Cursor::START, host_key(), 90)
+        .await?;
+    crate::poll::until(
+        60,
+        "nos-sshd listens again after the container restart",
+        || async {
+            let (_, t4) = w.dock.exec("router-a", &["cat", "/proc/net/tcp"]).await?;
+            Ok(listeners(&t4)
+                .iter()
+                .any(|(_, p)| *p == SSH_PORT)
+                .then_some(()))
+        },
+    )
+    .await?;
     let now = fingerprint(a)?;
     if now != f1 {
         bail!("host key changed across a container restart: {f1} -> {now}");
@@ -92,13 +110,13 @@ pub async fn ssh_hostkey(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
 
     log("ssh-hostkey: deleting the label regenerates it");
-    let before = a.count(FP);
+    let before = a.events.cursor();
     a.edit(|cfg| {
         cfg.admin.keys.retain(|key| key.label != SSH_HOST_KEY_LABEL);
         Ok(())
     })
     .await?;
-    a.wait_new(FP, before, 60).await?;
+    a.wait_pat(before, host_key(), 60).await?;
     let f2 = fingerprint(a)?;
     if f2 == f1 {
         bail!("host key was not regenerated after the label was deleted");
@@ -157,8 +175,9 @@ done"#;
 pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let ip = IP_A.s();
-    let user_line = |verb: &str| format!("login ticket {verb} user=\"{LOGIN_USER}\"");
+    let user_line = |verb: &str| login_ev(&format!("login-ticket-{verb}"), LOGIN_USER);
 
+    let c_listen = a.events.cursor();
     a.provision(&[
         "--ssh-server-address",
         ip,
@@ -166,15 +185,11 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
         &SSH_PORT.to_string(),
     ])
     .await?;
-    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
-        .await?;
+    a.wait_ms(c_listen, "ssh-listening", &[], 90).await?;
     login_user(a, true).await?;
 
     log("ssh-login-shell: password login lands in nos, no login prompt");
-    let (issued, redeemed) = (
-        a.count(&user_line("issued")),
-        a.count(&user_line("redeemed")),
-    );
+    let c_login = a.events.cursor();
     let ssh = Ssh::password(ip, SSH_PORT, LOGIN_USER, LOGIN_PASSWORD)
         .await?
         .context("the right password must log in over SSH")?;
@@ -185,15 +200,18 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     if sh.text().contains("login:") || sh.text().contains("password:") {
         bail!("the login shell prompted for credentials: {:?}", sh.text());
     }
-    a.wait_new(&user_line("issued"), issued, 15).await?;
-    a.wait_new(&user_line("redeemed"), redeemed, 15).await?;
+    a.wait_pat(c_login, user_line("issued"), 60).await?;
+    a.wait_pat(c_login, user_line("redeemed"), 60).await?;
 
     log("ssh-login-shell: a commit from that session is attributed to the user");
     let cfg: serde_json::Value =
         serde_json::from_str(&a.rest_expect(Method::GET, "/v1/config", None, 200).await?)?;
     let hostname = cfg["hostname"].as_str().context("hostname")?.to_string();
-    let audit = format!("config commit audit.*actor=\"{LOGIN_USER}\"");
-    let n = a.count(&audit);
+    let audit = pat(
+        "config-commit-audit",
+        &[kv("actor", &format!("~{LOGIN_USER}"))],
+    );
+    let n = a.events.cursor();
     for name in ["ssh-shell-host", hostname.as_str()] {
         sh.send("configure ssh-login").await?;
         sh.expect("(ssh-login)", 20).await?;
@@ -203,10 +221,10 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
         // A commit leaves configuration mode; wait for the operational prompt.
         sh.expect("> ", 20).await?;
     }
-    a.wait_new(&audit, n, 15).await?;
+    a.wait_pat(n, &audit, 60).await?;
 
     log("ssh-login-shell: ssh host <cmd> is refused and redeems nothing");
-    let redeemed = a.count(&user_line("redeemed"));
+    let c_exec = a.events.cursor();
     let mut cmd = ssh.exec("show config").await?;
     cmd.finish(20).await?;
     if !cmd.out.contains("running a command is not supported") || cmd.exit.unwrap_or(0) == 0 {
@@ -216,7 +234,11 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
             cmd.exit
         );
     }
-    a.assert_quiet(&user_line("redeemed"), redeemed, 3).await?;
+    let redeemed = user_line("redeemed");
+    super::pam::quiet_broker(w, a, c_exec, |e| {
+        crate::events::milestone_matches(e, &redeemed.0, &redeemed.1)
+    })
+    .await?;
 
     log("ssh-login-shell: streamlocal and direct-tcpip forwarding are refused");
     // libssh2 cannot open `direct-streamlocal@openssh.com`, so the policy is read from the
@@ -280,10 +302,9 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
         "certificates-revoked",
         &[kv("role", "user"), kv("name", LOGIN_USER)],
     );
-    let revoked = a.count_pat(crate::events::Cursor::START, &gone);
+    let c_revoke = a.events.cursor();
     login_user(a, false).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &gone, (revoked) + 1, 30)
-        .await?;
+    a.wait_pat(c_revoke, &gone, 60).await?;
     if Ssh::password(ip, SSH_PORT, LOGIN_USER, LOGIN_PASSWORD)
         .await?
         .is_some()
@@ -369,27 +390,20 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
     .await?;
 
     log("ssh-login-shell: an unallocated RADIUS user fails over ssh, no ticket, no RADIUS, no allocation");
-    let (tickets, accepted, allocs) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("login-ticket-issued", &[]),
-        ),
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("login-accepted-by-radius", &[]),
-        ),
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("external-user-allocated", &[]),
-        ),
-    );
+    let c_unalloc = a.events.cursor();
     if ssh_as("ssh-rad").await?.is_some() {
         bail!("an unallocated RADIUS user must not log in over ssh");
     }
-    a.assert_quiet("login ticket issued", tickets, 3).await?;
-    a.assert_quiet("login accepted by radius", accepted, 1)
-        .await?;
-    a.assert_quiet("external user allocated", allocs, 1).await?;
+    super::pam::quiet_broker(w, a, c_unalloc, |e| {
+        [
+            "login-ticket-issued",
+            "login-accepted-by-radius",
+            "external-user-allocated",
+        ]
+        .iter()
+        .any(|n| crate::events::milestone_matches(e, n, &[]))
+    })
+    .await?;
 
     for (user, admin) in [("ssh-rad", true), ("ssh-rad-ro", false)] {
         log(format!(
@@ -399,17 +413,16 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
             "external-user-allocated",
             &[kv("user", &format!("\"{user}\""))],
         );
-        let n = a.count_pat(crate::events::Cursor::START, &alloc);
+        let n = a.events.cursor();
         if a.rest.login(user, "pw").await?.is_err() {
             bail!("{user} could not log in over REST");
         }
-        a.wait_n_pat(crate::events::Cursor::START, &alloc, (n) + 1, 15)
-            .await?;
-        let line = |v: &str| format!("login ticket {v} user=\"{user}\"");
-        let (issued, redeemed) = (a.count(&line("issued")), a.count(&line("redeemed")));
+        a.wait_pat(n, &alloc, 60).await?;
+        let line = |v: &str| login_ev(&format!("login-ticket-{v}"), user);
+        let c_user = a.events.cursor();
         let starts = |l: &str| {
             l.matches(&format!("accounting status=1 user={user}"))
-                .count()
+                .fold(0, |n, _| n + 1)
         };
         let starts_before = starts(&w.dock.logs(RADIUS_STUB).await?);
         let ssh = ssh_as(user)
@@ -418,25 +431,28 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
         let mut sh = ssh.shell().await?;
         sh.expect("NOS interactive shell", 30).await?;
         sh.expect("> ", 30).await?;
-        a.wait_new(&line("issued"), issued, 15).await?;
-        a.wait_new(&line("redeemed"), redeemed, 15).await?;
-        let mut started = false;
-        for _ in 0..15 {
-            if starts(&w.dock.logs(RADIUS_STUB).await?) > starts_before {
-                started = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        if !started {
-            bail!("no accounting Start for the {user} ssh login");
-        }
+        a.wait_pat(c_user, line("issued"), 60).await?;
+        a.wait_pat(c_user, line("redeemed"), 60).await?;
+        crate::poll::until(
+            15,
+            &format!("an accounting Start for the {user} ssh login"),
+            || async {
+                Ok((starts(&w.dock.logs(RADIUS_STUB).await?) > starts_before).then_some(()))
+            },
+        )
+        .await?;
         let expect = if admin {
-            format!("config commit audit.*actor=\"{user}\".*claim=Some(Admin)")
+            pat(
+                "config-commit-audit",
+                &[kv("actor", &format!("~{user}")), kv("claim", "~Admin")],
+            )
         } else {
-            "the user's role does not allow it".to_string()
+            pat(
+                "config-request-refused-role",
+                &[kv("actor", &format!("~{user}"))],
+            )
         };
-        let n = a.count(&expect);
+        let n = a.events.cursor();
         sh.send("configure ssh-rad").await?;
         sh.expect("(ssh-rad)", 20).await?;
         sh.send(if admin {
@@ -446,40 +462,37 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
         })
         .await?;
         sh.send("commit").await?;
-        a.wait_new(&expect, n, 20).await?;
+        a.wait_pat(n, &expect, 60).await?;
 
         log(format!(
             "ssh-login-shell: {user}'s show command is accounted to TACACS+ (#1155)"
         ));
         sh.send("show version").await?;
         let want = format!("accounting flags=4 user={user} service=nos task_id=cmd:");
-        let mut seen = false;
-        for _ in 0..15 {
-            let l = w.dock.logs(TACACS_STUB).await?;
-            if l.lines()
-                .any(|x| x.contains(&want) && x.contains("cmd=show version"))
-            {
-                seen = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        if !seen {
-            bail!("the TACACS+ stub never saw the show command of {user}");
-        }
+        crate::poll::until(
+            15,
+            &format!("the TACACS+ stub sees the show command of {user}"),
+            || async {
+                let l = w.dock.logs(TACACS_STUB).await?;
+                Ok(l.lines()
+                    .any(|x| x.contains(&want) && x.contains("cmd=show version"))
+                    .then_some(()))
+            },
+        )
+        .await?;
     }
 
     log("ssh-login-shell: a system account never reaches the broker, even if RADIUS would accept it");
-    let tickets = a.count_pat(
-        crate::events::Cursor::START,
-        pat("login-ticket-issued", &[]),
-    );
+    let c_system = a.events.cursor();
     for user in ["daemon", "root"] {
         if ssh_as(user).await?.is_some() {
             bail!("{user} must not log in over ssh");
         }
     }
-    a.assert_quiet("login ticket issued", tickets, 3).await?;
+    super::pam::quiet_broker(w, a, c_system, |e| {
+        crate::events::milestone_matches(e, "login-ticket-issued", &[])
+    })
+    .await?;
 
     log("ssh-login-shell: an unknown name is rejected over REST, allocated nothing, refused over ssh");
     if a.rest.login("ssh-nope", "pw").await?.is_ok() {
@@ -524,6 +537,7 @@ pub async fn ssh(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let ip = IP_A.s();
 
+    let c_listen = a.events.cursor();
     a.provision(&[
         "--ssh-server-address",
         ip,
@@ -531,8 +545,7 @@ pub async fn ssh(w: &mut World) -> anyhow::Result<()> {
         &SSH_PORT.to_string(),
     ])
     .await?;
-    a.wait_ms(crate::events::Cursor::START, "ssh-listening", &[], 90)
-        .await?;
+    a.wait_ms(c_listen, "ssh-listening", &[], 90).await?;
 
     log("ssh: listening on the VRF address only");
     let (_, t4) = w.dock.exec("router-a", &["cat", "/proc/net/tcp"]).await?;
@@ -567,8 +580,7 @@ pub async fn ssh(w: &mut World) -> anyhow::Result<()> {
 
     log("ssh: clearing the config removes the listener and the process");
     a.provision(&strings(&["--clear-ssh-server"])).await?;
-    let mut gone = false;
-    for _ in 0..30 {
+    crate::poll::until(30, "nos-sshd and its listener are gone", || async {
         let (_, o) = w.dock.exec("router-a", &["cat", "/proc/net/tcp"]).await?;
         let (_, c) = w
             .dock
@@ -577,16 +589,11 @@ pub async fn ssh(w: &mut World) -> anyhow::Result<()> {
                 &["sh", "-c", "cat /proc/[0-9]*/comm 2>/dev/null"],
             )
             .await?;
-        if !listeners(&o).iter().any(|(_, p)| *p == SSH_PORT) && !c.lines().any(|l| l == "nos-sshd")
-        {
-            gone = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !gone {
-        bail!("nos-sshd or its listener survived --clear-ssh-server");
-    }
+        Ok((!listeners(&o).iter().any(|(_, p)| *p == SSH_PORT)
+            && !c.lines().any(|l| l == "nos-sshd"))
+        .then_some(()))
+    })
+    .await?;
     if Ssh::password(ip, SSH_PORT, E2E_USER, E2E_PASSWORD)
         .await
         .is_ok()

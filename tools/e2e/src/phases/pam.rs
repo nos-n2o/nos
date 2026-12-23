@@ -6,7 +6,8 @@ use anyhow::{bail, Context};
 use reqwest::Method;
 
 use crate::consts::*;
-use crate::router::log;
+use crate::events::{kv1 as kv, pat, Pat};
+use crate::router::{log, Router};
 use crate::world::World;
 
 /// Runs `pamtester <service> <user> <op>` on router-a with `password` on stdin (no tty in
@@ -40,27 +41,31 @@ fn refused(what: &str, (code, out): (i64, String), needle: &str) -> anyhow::Resu
 pub async fn pam(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     // pam_nos asks for a login ticket (#992), not a certificate: success is `ticket issued`.
-    let user_line = |verb: &str, user: &str| match verb {
-        "accepted" => format!("login ticket issued user=\"{user}\""),
-        _ => format!("login {verb} user=\"{user}\""),
+    let user_line = |verb: &str, user: &str| -> Pat {
+        let name = if verb == "accepted" {
+            "login-ticket-issued"
+        } else {
+            "login-rejected"
+        };
+        pat(name, &[kv("user", &format!("~{user}"))])
     };
 
     log("pam: right password");
-    let n = a.count(&user_line("accepted", E2E_USER));
+    let c = a.events.cursor();
     let (code, out) = pamtester(w, PAM_SERVICE, E2E_USER, E2E_PASSWORD, "authenticate").await?;
     if code != 0 || !out.contains("successfully authenticated") {
         bail!("the right password must authenticate, got exit {code}: {out}");
     }
-    a.wait_new(&user_line("accepted", E2E_USER), n, 15).await?;
+    a.wait_pat(c, user_line("accepted", E2E_USER), 60).await?;
 
     log("pam: wrong password");
-    let n = a.count(&user_line("rejected", E2E_USER));
+    let c = a.events.cursor();
     let r = pamtester(w, PAM_SERVICE, E2E_USER, PAM_WRONG_PASSWORD, "authenticate").await?;
     refused("a wrong password", r, "Authentication failure")?;
-    a.wait_new(&user_line("rejected", E2E_USER), n, 15).await?;
+    a.wait_pat(c, user_line("rejected", E2E_USER), 60).await?;
 
     log("pam: unknown user");
-    let n = a.count(&user_line("rejected", PAM_UNKNOWN_USER));
+    let c = a.events.cursor();
     let r = pamtester(
         w,
         PAM_SERVICE,
@@ -70,28 +75,27 @@ pub async fn pam(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     refused("an unknown user", r, "Authentication failure")?;
-    a.wait_new(&user_line("rejected", PAM_UNKNOWN_USER), n, 15)
+    a.wait_pat(c, user_line("rejected", PAM_UNKNOWN_USER), 60)
         .await?;
 
     log("pam: empty password is refused locally, the broker never hears of it");
-    let any = "login \\(ticket issued\\|rejected\\) user=";
-    let n = a.count(any);
+    let c = a.events.cursor();
     let r = pamtester(w, PAM_SERVICE, E2E_USER, "", "authenticate").await?;
     refused("an empty password", r, "Authentication failure")?;
-    a.assert_quiet(any, n, 3).await?;
+    broker_never_heard(w, a, c).await?;
 
     log("pam: acct_mgmt without a prior authenticate");
-    let n = a.count(any);
+    let c = a.events.cursor();
     let (code, out) = pamtester(w, PAM_SERVICE, E2E_USER, E2E_PASSWORD, "acct_mgmt").await?;
     if code == 0 {
         bail!("acct_mgmt alone must be refused, got: {out}");
     }
-    a.assert_quiet(any, n, 3).await?;
+    broker_never_heard(w, a, c).await?;
 
     // /run/nos is group `nos` only: `nobody` can read neither ca.crt nor the broker socket, so
     // the module cannot get an answer and must fail closed (a different error than a denial).
     log("pam: no access to the CA or the broker fails closed");
-    let n = a.count(any);
+    let c = a.events.cursor();
     let (code, out) = w
         .dock
         .exec_as(
@@ -113,9 +117,48 @@ pub async fn pam(w: &mut World) -> anyhow::Result<()> {
         (code, out),
         "cannot retrieve authentication info",
     )?;
-    a.assert_quiet(any, n, 2).await?;
+    broker_never_heard(w, a, c).await?;
 
     nss(w).await
+}
+
+/// "The broker never heard of the login" (#2051): a sentinel login of an unknown user is
+/// rejected after the stimulus; the broker's events come in order, so no event `bad`
+/// accepts sits before the sentinel's rejection.
+pub(super) async fn quiet_broker(
+    w: &World,
+    a: &Router,
+    c: crate::events::Cursor,
+    bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+) -> anyhow::Result<()> {
+    let r = pamtester(
+        w,
+        PAM_SERVICE,
+        PAM_UNKNOWN_USER,
+        E2E_PASSWORD,
+        "authenticate",
+    )
+    .await?;
+    refused("the sentinel login", r, "Authentication failure")?;
+    a.events
+        .none_before(c, "the sentinel rejection", 60, bad, |e| {
+            crate::events::milestone_matches(
+                e,
+                "login-rejected",
+                &[kv("user", &format!("~{PAM_UNKNOWN_USER}"))],
+            )
+        })
+        .await
+}
+
+async fn broker_never_heard(w: &World, a: &Router, c: crate::events::Cursor) -> anyhow::Result<()> {
+    let of_user = |e: &nos_proto::TelemetryEvent, name: &str| {
+        crate::events::milestone_matches(e, name, &[kv("user", &format!("~{E2E_USER}"))])
+    };
+    quiet_broker(w, a, c, |e| {
+        of_user(e, "login-ticket-issued") || of_user(e, "login-rejected")
+    })
+    .await
 }
 
 /// `nos-configd` mirrors the user names into `/run/nos-users/passwd` (#999): a created user

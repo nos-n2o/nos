@@ -9,6 +9,7 @@ use anyhow::{bail, Context};
 use reqwest::Method;
 use serde_json::{json, Value};
 
+use crate::events::pat;
 use crate::router::{log, Router};
 use crate::world::World;
 
@@ -124,8 +125,8 @@ pub async fn restconf_conformance(w: &mut World) -> anyhow::Result<()> {
             200,
         )
         .await?;
-    let sessions = "inbound bgp session ended\\|outbound bgp session ended\\|spawning nos-";
-    let baseline = a.count_fresh(sessions).await;
+    let flaps = a.bgp_flaps().await?;
+    let c_put = a.events.cursor();
     a.rest_expect_full(
         Method::PUT,
         "/restconf/data/nos-config:config",
@@ -140,8 +141,11 @@ pub async fn restconf_conformance(w: &mut World) -> anyhow::Result<()> {
     if after.as_deref() != Some(etag.as_str()) {
         bail!("router-a: PUT of the unchanged config moved the ETag ({etag} -> {after:?})");
     }
-    a.assert_quiet(sessions, baseline, 5).await?;
+    // quiet: a no-op PUT commits nothing, so no daemon marker exists; the REST round trip
+    // above is the order, and the state (flap counters, daemon starts) is what is read.
     a.established().await?;
+    a.assert_no_flap(&flaps).await?;
+    a.assert_no_pat(c_put, pat("process-starting", &[]))?;
     log("router-a: PUT of the GET document is a no-op");
 
     // PUT of the tag leaf itself: Dot1q, then the RFC 7951 `empty` form of
