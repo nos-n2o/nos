@@ -1020,6 +1020,7 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, hello_interval = hello.hello_interval,
             expected = cfg.hello_interval,
+            evt = "ospfv3-hello-dropped-hello-interval-mismatch",
             "dropping ospfv3 hello with mismatched hello-interval"
         );
         return false;
@@ -1104,7 +1105,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -2890,7 +2891,10 @@ impl LinkManager {
             mm.armed = true;
             match on_startup {
                 Some(_) if mm.after_graceful_restart => {
-                    info!("ospfv3 stub router on-startup skipped after graceful restart");
+                    info!(
+                        evt = "ospfv3-stub-router-on-startup-skipped-after-graceful-restart",
+                        "ospfv3 stub router on-startup skipped after graceful restart"
+                    );
                 }
                 Some(secs) => {
                     mm.until =

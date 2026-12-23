@@ -487,6 +487,7 @@ pub(super) fn handle_hello(
         warn_limited!(
             limiter,
             link = %cfg.attach_point, hello_interval = hello.hello_interval, expected = cfg.hello_interval,
+            evt = "ospf-hello-dropped-hello-interval-mismatch",
             "dropping ospf hello with mismatched hello-interval"
         );
         return false;
@@ -602,7 +603,7 @@ pub(super) fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospf-neighbor-adjacency-torn-down-back-to-init", "ospf neighbor adjacency torn down, back to init");
     }
     // RFC 3623 §3: a neighbor in grace keeps the DR/BDR it declared before
     // the restart; its first Hellos after the respawn list none.
@@ -1413,6 +1414,7 @@ fn evict_same_address(cfg: &LinkConfig, status: &StatusHandle, source: Ipv4Addr,
             {
                 warn!(
                     link = %cfg.attach_point, neighbor = %id, replaced_by = %new_id,
+                    evt = "ospf-neighbor-evicted-same-address-new-router-id",
                     "ospf neighbor evicted, same source address under a new router id"
                 );
                 info.set_state(neighbor::step(

@@ -12,7 +12,7 @@ use super::frr::{frr_dump_on_err, frr_start};
 // Kept for `bgp.rs`, which PR #1940 still edits.
 pub(super) use super::frr::frr_until;
 use crate::consts::*;
-use crate::events::RoutePat;
+use crate::events::{EvQ, RoutePat};
 use crate::events::{kv1 as kv, pat};
 use crate::router::{keep_ospfv3_profiles, log, strings, Id, Router, A, B, C, D, E};
 use crate::world::World;
@@ -231,40 +231,90 @@ async fn quiet_settled(r: &Router, pat: &str, baseline: usize) -> anyhow::Result
     r.assert_absent(pat, baseline).await
 }
 
+/// The value of field `key` of the milestone `name`, when `e` is one.
+fn ms_field<'a>(e: &'a nos_proto::TelemetryEvent, name: &str, key: &str) -> Option<&'a str> {
+    match &e.kind {
+        nos_proto::EventKind::Milestone { name: n, fields } if n == name => fields
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str()),
+        _ => None,
+    }
+}
+
 /// Waits (60s at most) until no router has installed or originated a Router-,
-/// Network- or other topology LSA for 8s. LSAs are flooded every 5s and held
+/// Network- or other topology LSA over 8 accepted Hellos (the protocol's own clock,
+/// not a window). LSAs are flooded every 5s and held
 /// back by MinLSInterval, so a change made just before a restart reaches a
 /// helper after it entered grace and, per RFC 3623 §3.2 (c), ends it: a
 /// conformant transient that is not what a restart phase measures (#1027).
 async fn topology_settled(routers: &[&Router]) -> anyhow::Result<()> {
-    lsas_settled(
-        "ospf lsa installed.*lsa_type=[1-57] \\|ospf lsa originated",
-        routers,
-    )
-    .await
+    lsas_settled("ospf", routers).await
 }
 
-/// `topology_settled` for OSPFv3: no LSA installed or originated for 8s.
+/// `topology_settled` for OSPFv3: no LSA installed or originated over 8 Hellos.
 async fn topology_settled3(routers: &[&Router]) -> anyhow::Result<()> {
-    lsas_settled("ospfv3 lsa installed\\|ospfv3 lsa originated", routers).await
+    lsas_settled("ospfv3", routers).await
 }
 
-async fn lsas_settled(pat: &str, routers: &[&Router]) -> anyhow::Result<()> {
+/// Retries a span of 8 accepted Hellos per router (protocol time) until none of them
+/// saw `proto` install a topology LSA (types 1-5, 7 for OSPFv2) or originate one.
+async fn lsas_settled(proto: &str, routers: &[&Router]) -> anyhow::Result<()> {
+    let (installed, originated) = (
+        format!("{proto}-lsa-installed"),
+        format!("{proto}-lsa-originated"),
+    );
+    let bad = |e: &nos_proto::TelemetryEvent| {
+        matches!(&e.kind, nos_proto::EventKind::Milestone { name, .. } if *name == originated)
+            || (matches!(&e.kind, nos_proto::EventKind::Milestone { name, .. } if *name == installed)
+                && (proto == "ospfv3"
+                    || ms_field(e, &installed, "lsa_type")
+                        .is_some_and(|t| matches!(t, "1" | "2" | "3" | "4" | "5" | "7"))))
+    };
     for _ in 0..8 {
-        let mut before = Vec::new();
-        for r in routers {
-            before.push(r.count_fresh(pat).await);
-        }
-        tokio::time::sleep(Duration::from_secs(8)).await;
         let mut quiet = true;
-        for (r, n) in routers.iter().zip(before) {
-            quiet &= r.count_fresh(pat).await == n;
+        let curs: Vec<_> = routers.iter().map(|r| r.events.cursor()).collect();
+        for (r, c) in routers.iter().zip(&curs) {
+            r.wait_n_pat(*c, pat(&format!("{proto}-hello-accepted"), &[]), 8, 120)
+                .await?;
+        }
+        for (r, c) in routers.iter().zip(&curs) {
+            quiet &= r.events.count_since(*c, bad) == 0;
         }
         if quiet {
             return Ok(());
         }
     }
-    anyhow::bail!("the ospf topology LSAs never settled for 8s within 64s")
+    anyhow::bail!("the {proto} topology LSAs never settled over 8 Hellos within 8 spans")
+}
+
+/// Polls `GET <path>` (`/v1/ospf/instance`) until the last SPF run is over 11 s old: the
+/// throttle is back to its quiet delay (holddown 10 s, #1212). State, not a wait.
+async fn spf_idle(r: &Router, path: &str) -> anyhow::Result<()> {
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS * 2,
+        &format!("{}: the SPF throttle never went idle", r.name()),
+        || async {
+            let body = r.rest_expect(Method::GET, path, None, 200).await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            Ok(report[0]["result"]["last_spf_age_secs"]
+                .as_u64()
+                .is_some_and(|age| age > 11)
+                .then_some(()))
+        },
+    )
+    .await
+}
+
+/// Waits for `n` accepted Hellos of `proto` on `r` (its protocol clock) after `from`.
+async fn hellos(
+    r: &Router,
+    proto: &str,
+    from: crate::events::Cursor,
+    n: usize,
+) -> anyhow::Result<()> {
+    r.wait_n_pat(from, pat(&format!("{proto}-hello-accepted"), &[]), n, 120)
+        .await
 }
 
 /// #1437: the operator columns of `GET /v1/<proto>/neighbors` for the row of
@@ -279,18 +329,22 @@ async fn assert_neighbor_fields(
     addr: Option<&str>,
     role: serde_json::Value,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..15 {
-        let body = r
-            .rest_expect(Method::GET, &format!("/v1/{proto}/neighbors"), None, 200)
-            .await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        let row = report[0]["result"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|n| n["neighbor_router_id"] == peer && n["link"] == link);
-        if let Some(n) = row {
+    let last = std::cell::RefCell::new(String::new());
+    let (last, role) = (&last, &role);
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{proto} neighbor {peer} on {link} lacks the #1437 fields"),
+        || async move {
+            let body = r
+                .rest_expect(Method::GET, &format!("/v1/{proto}/neighbors"), None, 200)
+                .await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let row = report[0]["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|n| n["neighbor_router_id"] == peer && n["link"] == link);
+            let Some(n) = row else { return Ok(None) };
             let ok = n["state"] == "Full"
                 && n["address"]
                     .as_str()
@@ -299,33 +353,37 @@ async fn assert_neighbor_fields(
                 && n["dead_in_secs"]
                     .as_u64()
                     .is_some_and(|d| d <= u64::from(OSPF_DEAD_SECS))
-                && n["role"] == role;
-            if ok {
-                return Ok(());
+                && n["role"] == *role;
+            if !ok {
+                last.replace(n.to_string());
             }
-            last = n.to_string();
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::bail!("{proto} neighbor {peer} on {link} lacks the #1437 fields: {last}")
+            Ok(ok.then_some(()))
+        },
+    )
+    .await
+    .with_context(|| format!("last row: {}", last.borrow()))
 }
 
 /// #1438: `GET /v1/<proto>/interfaces` lists `link` as a running
 /// point-to-point interface with the fixture's timers, one known and one
 /// `Full` neighbor (polled: the counts follow the adjacency).
 async fn assert_interface_row(r: &Router, proto: &str, link: &str) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..15 {
-        let body = r
-            .rest_expect(Method::GET, &format!("/v1/{proto}/interfaces"), None, 200)
-            .await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        let row = report[0]["result"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|i| i["link"] == link);
-        if let Some(i) = row {
+    let last = std::cell::RefCell::new(String::new());
+    let last = &last;
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{proto} interface {link} is not the expected running p2p row"),
+        || async move {
+            let body = r
+                .rest_expect(Method::GET, &format!("/v1/{proto}/interfaces"), None, 200)
+                .await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let row = report[0]["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|i| i["link"] == link);
+            let Some(i) = row else { return Ok(None) };
             let address_ok = if proto == "ospfv3" {
                 i["address"]
                     .as_str()
@@ -333,7 +391,7 @@ async fn assert_interface_row(r: &Router, proto: &str, link: &str) -> anyhow::Re
             } else {
                 i["address"].as_str().is_some_and(|a| a.contains('/'))
             };
-            if i["network_type"] == "PointToPoint"
+            let ok = i["network_type"] == "PointToPoint"
                 && i["state"] == "PointToPoint"
                 && i["hello_interval"] == OSPF_HELLO_SECS
                 && i["dead_interval"] == OSPF_DEAD_SECS
@@ -341,20 +399,21 @@ async fn assert_interface_row(r: &Router, proto: &str, link: &str) -> anyhow::Re
                 && i["cost"].as_u64().is_some_and(|c| c >= 1)
                 && i["neighbor_count"] == 1
                 && i["full_neighbor_count"] == 1
-                && address_ok
-            {
-                return Ok(());
+                && address_ok;
+            if !ok {
+                last.replace(i.to_string());
             }
-            last = i.to_string();
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::bail!("{proto} interface {link} is not the expected running p2p row: {last}")
+            Ok(ok.then_some(()))
+        },
+    )
+    .await
+    .with_context(|| format!("last row: {}", last.borrow()))
 }
 
 pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let age0 = a.count_fresh("ospf lsa installed.*age=0$").await;
+    // start-ok: once per phase, the hello-mismatch drop and the first adjacency
+    let cur0 = a.events.cursor();
     let init_b = pat(
         "ospf-neighbor-state-changed-to-init",
         &[kv("link", "eth0.0"), kv("neighbor", OSPF_ROUTER_ID_B)],
@@ -373,7 +432,7 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
         timers(ospf(OSPF_ROUTER_ID_B), 5, OSPF_DEAD_SECS),
     ))
     .await?;
-    a.wait("dropping ospf hello with mismatched hello-interval")
+    a.wait_ms(cur0, "ospf-hello-dropped-hello-interval-mismatch", &[], 60)
         .await?;
     // #1211: nos-ospfd keeps CAP_NET_RAW through the sandbox trampoline.
     super::drivers::assert_sandbox(w, "nos-ospfd", 1, Some(CAP_EFF_NET_RAW)).await?;
@@ -474,8 +533,14 @@ pub async fn ospf_phase(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // RFC 2328 §13.3: every LSA crosses the link with InfTransDelay added to
     // its age, so nothing ever lands at age 0 — not even a just-originated one.
-    a.wait_new("ospf lsa installed.*age=[1-9]", 0, 15).await?;
-    quiet_settled(a, "ospf lsa installed.*age=0$", age0).await?;
+    a.events
+        .next(cur0, "ospf lsa installed with age 1-9", 60, |e| {
+            ms_field(e, "ospf-lsa-installed", "age")
+                .and_then(|v| v.parse::<u32>().ok())
+                .is_some_and(|n| (1..=9).contains(&n))
+        })
+        .await?;
+    a.assert_no_pat(cur0, pat("ospf-lsa-installed", &[kv("age", "0")]))?;
 
     // The same profile on a broadcast (multi-access) link: each router's own
     // bd-ospf bridge, trunked from eth0 over dot1q. Equal priority, so the
@@ -871,7 +936,10 @@ pub async fn ospf_flood(w: &mut World) -> anyhow::Result<()> {
     // before this phase starts, so its last LSA origination (one 10 s tick
     // later) must be in the baseline: wait until the topology LSAs settled.
     topology_settled(&[a, b]).await?;
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    // The acks and retransmissions of that change: 5 more Hellos of protocol time.
+    let settled = (a.events.cursor(), b.events.cursor());
+    hellos(a, "ospf", settled.0, 5).await?;
+    hellos(b, "ospf", settled.1, 5).await?;
     // Steady state, on protocol time: the `lsu_floods` counter is the same after 15
     // accepted Hellos (#2035), no quiet window.
     a.assert_no_flood_over_hellos("ospf", 15, 120).await?;
@@ -897,34 +965,39 @@ async fn wait_external_lsa(
     metric: u32,
     type2: bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..60 {
-        let body = r
-            .rest_expect(Method::GET, "/v1/ospf/database", None, 200)
-            .await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        let found = report[0]["result"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|l| {
-                l["lsa_type"] == 5
-                    && l["advertising_router"] == advertiser
-                    && l["link_state_id"] == link_state_id
-                    && l["age"].as_u64().is_some_and(|a| a < 3600)
-                    && l["external_metric"] == metric
-                    && l["external_type2"] == type2
-            });
-        if found {
-            return Ok(());
-        }
-        last = body;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: no type-5 {link_state_id} with metric {metric} type2={type2} in its database: {last}",
-        r.name()
+    let last = std::cell::RefCell::new(String::new());
+    let last = &last;
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!(
+            "{}: no type-5 {link_state_id} with metric {metric} type2={type2} in its database",
+            r.name()
+        ),
+        || async move {
+            let body = r
+                .rest_expect(Method::GET, "/v1/ospf/database", None, 200)
+                .await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let found = report[0]["result"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|l| {
+                    l["lsa_type"] == 5
+                        && l["advertising_router"] == advertiser
+                        && l["link_state_id"] == link_state_id
+                        && l["age"].as_u64().is_some_and(|a| a < 3600)
+                        && l["external_metric"] == metric
+                        && l["external_type2"] == type2
+                });
+            if !found {
+                last.replace(body);
+            }
+            Ok(found.then_some(()))
+        },
     )
+    .await
+    .with_context(|| format!("database: {}", last.borrow()))
 }
 
 /// Polls `r`'s `GET <path>` (`/v1/ospf/instance` or `/v1/ospfv3/instance`,
@@ -938,34 +1011,36 @@ async fn wait_instance(
     abr: bool,
     areas: &[&str],
 ) -> anyhow::Result<serde_json::Value> {
-    let mut last = String::new();
-    for _ in 0..60 {
-        let body = r.rest_expect(Method::GET, path, None, 200).await?;
-        let report: serde_json::Value = serde_json::from_str(&body)?;
-        let s = &report[0]["result"];
-        let has_area = |id: &str| {
-            s["areas"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|a| a["area_id"] == id && a["lsa_count"].as_u64().is_some_and(|n| n >= 1))
-        };
-        if s["router_id"] == router_id
-            && s["abr"] == abr
-            && s["asbr"] == false
-            && s["spf_runs"].as_u64().is_some_and(|n| n >= 1)
-            && s["last_spf_age_secs"].is_u64()
-            && areas.iter().all(|id| has_area(id))
-        {
-            return Ok(s.clone());
-        }
-        last = body;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: {path} never matched abr={abr} {areas:?}: {last}",
-        r.name()
+    let last = std::cell::RefCell::new(String::new());
+    let last = &last;
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{}: {path} never matched abr={abr} {areas:?}", r.name()),
+        || async move {
+            let body = r.rest_expect(Method::GET, path, None, 200).await?;
+            let report: serde_json::Value = serde_json::from_str(&body)?;
+            let s = &report[0]["result"];
+            let has_area =
+                |id: &str| {
+                    s["areas"].as_array().into_iter().flatten().any(|a| {
+                        a["area_id"] == id && a["lsa_count"].as_u64().is_some_and(|n| n >= 1)
+                    })
+                };
+            if s["router_id"] == router_id
+                && s["abr"] == abr
+                && s["asbr"] == false
+                && s["spf_runs"].as_u64().is_some_and(|n| n >= 1)
+                && s["last_spf_age_secs"].is_u64()
+                && areas.iter().all(|id| has_area(id))
+            {
+                return Ok(Some(s.clone()));
+            }
+            last.replace(body);
+            Ok(None)
+        },
     )
+    .await
+    .with_context(|| format!("instance: {}", last.borrow()))
 }
 
 /// A third router with a lower router-id joins the broadcast segment: the
@@ -1127,7 +1202,7 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // Link State ID is router-b's bridge address: ours under a stale
     // router-id, so the restarted router-b flushes it. Then the id is restored.
     let stale0 = b.events.cursor();
-    let base1 = p2p_baseline(a, OSPF_ROUTER_ID_B);
+    let base1 = p2p_baseline(a);
     log("renumbering router-b's router-id; it must flush its previous incarnation's network-lsa");
     b.provision_flags(&with_base(B, ospf(OSPF_ROUTER_ID_B_RENUMBERED)))
         .await?;
@@ -1139,7 +1214,7 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // same address, so router-a evicts the old entry at once (never on the
     // broadcast bridge) and the sweep frees it one dead interval (40s) later.
     p2p_replaced(a, OSPF_ROUTER_ID_B, OSPF_ROUTER_ID_B_RENUMBERED, base1).await?;
-    let base2 = p2p_baseline(a, OSPF_ROUTER_ID_B_RENUMBERED);
+    let base2 = p2p_baseline(a);
     let full0 = a.count_pat(
         crate::events::Cursor::START,
         pat(
@@ -1169,15 +1244,9 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     p2p_replaced(a, OSPF_ROUTER_ID_B_RENUMBERED, OSPF_ROUTER_ID_B, base2).await
 }
 
-/// Log counts of `r`'s eviction and removal lines for neighbor `old`.
-fn p2p_baseline(r: &crate::router::Router, old: &str) -> (usize, usize) {
-    (
-        r.count(&format!("ospf neighbor evicted.*neighbor={old} ")),
-        r.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-entry-removed", &[kv("neighbor", old)]),
-        ),
-    )
+/// The cursor before `r`'s eviction and removal of neighbor `old`.
+fn p2p_baseline(r: &crate::router::Router) -> crate::events::Cursor {
+    r.events.cursor()
 }
 
 /// #956: `r`'s point-to-point neighbor `old` was replaced by `new` from the
@@ -1187,18 +1256,21 @@ async fn p2p_replaced(
     r: &crate::router::Router,
     old: &str,
     new: &str,
-    (evicted0, removed0): (usize, usize),
+    from: crate::events::Cursor,
 ) -> anyhow::Result<()> {
-    r.wait_new(
-        &format!("ospf neighbor evicted.*neighbor={old} replaced_by={new}"),
-        evicted0,
+    r.wait_ms(
+        from,
+        "ospf-neighbor-evicted-same-address-new-router-id",
+        &[
+            ("neighbor".to_string(), old.to_string()),
+            ("replaced_by".to_string(), new.to_string()),
+        ],
         60,
     )
     .await?;
-    r.wait_n_pat(
-        crate::events::Cursor::START,
+    r.wait_pat(
+        from,
         pat("ospf-neighbor-entry-removed", &[kv("neighbor", old)]),
-        (removed0) + 1,
         90,
     )
     .await
@@ -1210,8 +1282,11 @@ async fn p2p_replaced(
 /// (ECMP) — then withdraw it.
 pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let installed = format!("ospf lsa installed.*advertising_router={OSPF_ROUTER_ID_B}");
-    let before = a.count(&installed);
+    let installed = pat(
+        "ospf-lsa-installed",
+        &[kv("advertising_router", OSPF_ROUTER_ID_B)],
+    );
+    let before = a.events.cursor();
     b.provision(&[
         "--loopback-address",
         OSPF_SPF_LOOPBACK_ADDRESS,
@@ -1219,16 +1294,7 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
         OSPF_PROFILE,
     ])
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        pat(
-            "ospf-lsa-installed",
-            &[kv("advertising_router", OSPF_ROUTER_ID_B)],
-        ),
-        (before) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(before, &installed, 60).await?;
     // RFC 2328 §16.1 2(d) ECMP (#33): router-b is one hop away over both the
     // p2p eth0.0 link and the bd-ospf bridge, both at cost 1, so the route
     // carries both of router-b's addresses as one RTA_MULTIPATH kernel route.
@@ -1288,28 +1354,41 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
 
-    let removed = format!("removed route prefix={OSPF_SPF_LOOPBACK_ADDRESS}");
-    let removed0 = a.count(&removed);
+    let removed = RoutePat {
+        prefix: OSPF_SPF_LOOPBACK_ADDRESS,
+        installed: false,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     // #1212: the SPF throttle (ospf-common `Timers::default`) stays in
     // `long_wait` (5 s) until `holddown` (10 s) passes without a change, so
     // after the churn above the removal would be delayed 5 s by design, not
-    // by the event-driven push. Let it fall back to `quiet` first.
-    for _ in 0..6 {
-        let spf = a.count_pat(crate::events::Cursor::START, pat("ospf-spf-scheduled", &[]));
-        tokio::time::sleep(Duration::from_secs(11)).await;
-        if a.count_pat(crate::events::Cursor::START, pat("ospf-spf-scheduled", &[])) == spf {
-            break;
-        }
-    }
-    // Time from the first install after this point, not the newest one
-    // before the removal.
-    let installed0 = a.count_fresh(&installed).await;
+    // by the event-driven push. Let it fall back to `quiet` first: the daemon
+    // reports the age of its last SPF run.
+    spf_idle(a, "/v1/ospf/instance").await?;
+    let cur = a.events.cursor();
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
-    a.wait_new(&removed, removed0, 60).await?;
+    let lsa = a
+        .events
+        .next(cur, "router-b's new Router-LSA", 60, |e| {
+            installed.weight_of(e) > 0
+        })
+        .await?;
+    let gone = a
+        .events
+        .next(cur, "route removal", 60, |e| removed.matches(e))
+        .await?;
     // #190: the route push is event-driven, so once router-b's new Router-LSA
     // is installed the route leaves the kernel table well inside the old 2s
     // poll (the LSA's own arrival is still bounded by origination/flooding).
-    a.assert_delay_under((&installed, installed0), (&removed, removed0), 1000)?;
+    // timer: route push latency, under 1 s after the LSA (receive stamps)
+    anyhow::ensure!(
+        crate::events::gap(&lsa, &gone).0 < Duration::from_secs(1),
+        "the route left {:?} after the LSA, not within 1s",
+        crate::events::gap(&lsa, &gone).0
+    );
     // `next-hop-reachability` needs the loopback unreachable from its start.
     a.wait_ospf_route_gone(OSPF_SPF_LOOPBACK_ADDRESS, 15).await
 }

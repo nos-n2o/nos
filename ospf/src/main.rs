@@ -206,7 +206,9 @@ async fn main() -> anyhow::Result<()> {
                 unix_now() + u64::from(grace_period),
                 &full,
             ) {
-                Ok(()) => info!(instance = %args.instance, "ospf graceful restart marker written"),
+                Ok(()) => {
+                    info!(instance = %args.instance, evt = "ospf-graceful-restart-marker-written", "ospf graceful restart marker written")
+                }
                 Err(e) => {
                     tracing::warn!(instance = %args.instance, error = %e, "cannot write ospf graceful restart marker");
                 }
