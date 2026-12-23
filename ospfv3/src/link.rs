@@ -1395,6 +1395,7 @@ async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
+                evt = "ospfv3-self-originated-lsa-reflected",
                 "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
@@ -2040,7 +2041,7 @@ fn kill_bfd_neighbor(cfg: &LinkConfig, status: &StatusHandle, address: Ipv6Addr)
     status.send_modify(|s| {
         for (id, info) in &mut s.neighbors {
             if info.address == address && info.state != NeighborState::Down {
-                warn!(link = %cfg.attach_point, neighbor = %id, "bfd session down, killing ospfv3 neighbor");
+                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-killed-neighbor", "bfd session down, killing ospfv3 neighbor");
                 info.set_state(bfd::on_bfd_down(info.state));
                 info.adjacency = None;
                 clear_replay_state(info);

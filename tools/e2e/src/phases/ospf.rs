@@ -184,10 +184,6 @@ fn route_event_for(e: &nos_proto::TelemetryEvent, prefix: &str) -> bool {
     }
 }
 
-fn full_p2p(neighbor: &str) -> String {
-    format!("ospf neighbor reached full link=eth0.0 neighbor={neighbor}")
-}
-
 async fn both_full_p2p(a: &Router, b: &Router) -> anyhow::Result<()> {
     a.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID_B).await?;
     b.wait_ospf_full("ospf", "eth0.0", OSPF_ROUTER_ID).await
@@ -232,12 +228,6 @@ async fn router_a_holds_two_lsas(a: &Router) -> anyhow::Result<()> {
 }
 
 // --- phases ---
-
-/// Instant negative check (#886): `assert_absent` lets lines still in flight
-/// land first, so it judges the settled log store.
-async fn quiet_settled(r: &Router, pat: &str, baseline: usize) -> anyhow::Result<()> {
-    r.assert_absent(pat, baseline).await
-}
 
 /// The value of field `key` of the milestone `name`, when `e` is one.
 fn ms_field<'a>(e: &'a nos_proto::TelemetryEvent, name: &str, key: &str) -> Option<&'a str> {
@@ -9568,8 +9558,10 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
     a.wait_route_pat(p0, &primary, 60).await?;
 
     // The move: one replace of the installed route, then quiet.
-    let replaced = format!("added route prefix={prefix}.*backup=false.* replaced=true");
-    let r0 = a.count(&replaced);
+    let replaced = crate::events::RouteQ::new(prefix, true)
+        .backup(false)
+        .replaced(true);
+    let r0 = a.events.cursor();
     a.provision_flags(&vlan(
         A,
         OSPFV3_ROUTER_ID,
@@ -9578,11 +9570,11 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
         false,
     ))
     .await?;
-    a.wait_new(&replaced, r0, 60).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    let r1 = a.count(&replaced);
-    // quiet: a repeated replace has no stimulus to mark
-    a.assert_quiet(&replaced, r1, 20).await?;
+    a.wait_ev(r0, &replaced, 60).await?;
+    // Nothing replaces it again: 15 Hellos of router-a's own clock after the first replace.
+    let r1 = a.events.cursor();
+    a.quiet_over_hellos("ospfv3", r1, 15, 120, |e| replaced.matches(e))
+        .await?;
 
     // Cleanup so the following phases see the lab they expect.
     b.provision(&["--clear-ospfv3-loopback-profile", OSPFV3_PROFILE])
@@ -9602,18 +9594,16 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
 /// and prematurely ages its Network-LSA (legacy 0x2002 or, in extended-lsa
 /// mode, E-Network 0xa022); router-a, still adjacent over
 /// `eth0.0`, flushes it within seconds instead of at `MaxAge` an hour later.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-    // `logs::bre` has top-level `\|` only, no `\( \)` groups.
-    let either = |f: &dyn Fn(u16) -> String| format!(r"{}\|{}", f(0x2002), f(0xa022));
-    let aged = either(&|t| format!("ospfv3 lsa prematurely aged lsa_type={t} "));
-    let flushed = either(&|t| {
-        format!(
-            "ospfv3 lsa maxage flushed .*lsa_type={t} .*advertising_router={OSPFV3_ROUTER_ID_B}"
-        )
-    });
-    let (aged0, flushed0) = (b.count(&aged), a.count(&flushed));
+    let aged = lsa_either("ospfv3-lsa-prematurely-aged", 0x2002, 0xa022, &[]);
+    let flushed = lsa_either(
+        "ospfv3-lsa-maxage-flushed",
+        0x2002,
+        0xa022,
+        &[("advertising_router", OSPFV3_ROUTER_ID_B)],
+    );
+    let (aged0, flushed0) = (b.events.cursor(), a.events.cursor());
     let leave = strings(&[
         "--broadcast-domain",
         BD,
@@ -9624,8 +9614,8 @@ pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
     c.provision_flags(&with_base(crate::router::C, leave))
         .await?;
     // Dead interval (40s) on router-b, then one origination tick.
-    b.wait_new(&aged, aged0, 90).await?;
-    a.wait_new(&flushed, flushed0, 60).await?;
+    wait_after(b, aged0, "the network lsa aged", 90, &aged).await?;
+    wait_after(a, flushed0, "the network lsa flushed", 60, &flushed).await?;
 
     // RFC 2328 §13.4 (#731): a SIGKILLed router-b restarts with an empty
     // LSDB and gets its own Router-LSA back from router-a with a newer
@@ -9634,20 +9624,13 @@ pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
         "ospfv3-neighbor-reached-full",
         &[kv("link", "eth0.0"), kv("neighbor", OSPFV3_ROUTER_ID_B)],
     );
-    let (reflected0, full0) = (
-        b.count("ospfv3 self-originated lsa received with newer sequence"),
-        a.count_pat(crate::events::Cursor::START, &full_on_a),
-    );
+    let (reflected0, full0) = (b.events.cursor(), a.events.cursor());
     log("killing router-b's nos-ospfv3d; it must re-originate above its reflected router-lsa");
     w.dock.kill_process("router-b", "nos-ospfv3d").await?;
-    b.wait_new(
-        "ospfv3 self-originated lsa received with newer sequence",
-        reflected0,
-        90,
-    )
-    .await?;
+    b.wait_pat(reflected0, pat("ospfv3-self-originated-lsa-reflected", &[]), 90)
+        .await?;
     b.wait_pat(
-        crate::events::Cursor::START,
+        reflected0,
         pat(
             "ospfv3-lsa-originated",
             &[
@@ -9658,8 +9641,7 @@ pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full_on_a, (full0) + 1, 90)
-        .await
+    a.wait_pat(full0, &full_on_a, 90).await
 }
 
 /// Passive interface (#1137, requires `ospf`): router-a attaches a second,
@@ -9668,7 +9650,6 @@ pub async fn ospfv3_flush(w: &mut World) -> anyhow::Result<()> {
 /// active link) but no link starts and no OSPF event ever names it; clearing
 /// `passive` starts the link in place, setting it again stops it; the
 /// subinterface is deleted at the end.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let tag = SUBINTERFACE_TAG;
@@ -9712,38 +9693,43 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
     let started = pat("ospf-link-driver-started", &[kv("link", &link.clone())]);
     let stopped = pat("ospf-link-stopped", &[kv("link", &link.clone())]);
     let route = crate::events::RouteQ::new(lan, true).source("Ospf");
-    let (adv0, route0) = (
-        a.count_pat(crate::events::Cursor::START, &advertised),
-        b.count_route(&route),
-    );
+    let (adv0, route0) = (a.events.cursor(), b.events.cursor());
 
     log("attaching a passive profile to router-a's eth0.300");
     a.provision_flags(&flags(&["--ospf-passive", "true"]))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &advertised, (adv0) + 1, 60)
-        .await?;
-    b.wait_n_route(&route, route0, 60).await?;
+    a.wait_pat(adv0, &advertised, 60).await?;
+    b.wait_ev(route0, &route, 60).await?;
     // #1212: "no link starts, no OSPF event names it". Not bare `link={link}`:
     // that also matches `kernel interface down ... reason=absent`, logged
     // while nos-interfaced has not yet created the device (`GET /v1/interfaces`
     // is config-derived, so it cannot tell when the device exists).
-    let events = format!(
-        "ospf link driver started link={link}\\|ospf link stopped link={link}\\|ospf neighbor .*link={link}\\|ospf hello.*link={link}"
+    // The `advertised` marker above is the same daemon's: a start would be before it.
+    let names = |e: &nos_proto::TelemetryEvent| match &e.kind {
+        nos_proto::EventKind::Milestone { name, fields } => {
+            (name == "ospf-link-driver-started"
+                || name == "ospf-link-stopped"
+                || name.starts_with("ospf-neighbor-")
+                || name.starts_with("ospf-hello-"))
+                && fields.iter().any(|(k, v)| k == "link" && *v == link)
+        }
+        _ => false,
+    };
+    anyhow::ensure!(
+        a.events.count_since(adv0, names) == 0,
+        "an OSPF event names the passive link {link}"
     );
-    a.assert_absent(&events, a.count(&events)).await?;
 
     log("clearing passive: the link starts in place");
     let adv1 = a.events.cursor();
     a.provision_flags(&flags(&["--ospf-passive", "false"]))
         .await?;
-    a.wait_pat(crate::events::Cursor::START, &started, 60)
-        .await?;
+    a.wait_pat(adv1, &started, 60).await?;
 
     log("passive again: the link stops, the stub returns");
     a.provision_flags(&flags(&["--ospf-passive", "true"]))
         .await?;
-    a.wait_pat(crate::events::Cursor::START, &stopped, 60)
-        .await?;
+    a.wait_pat(adv1, &stopped, 60).await?;
     a.wait_ms(
         adv1,
         "ospf-passive-interface-advertised",
@@ -9776,7 +9762,6 @@ pub async fn ospf_passive(w: &mut World) -> anyhow::Result<()> {
 /// DR election, router-a must learn router-b's own interface address as a /32
 /// stub (§12.4.1.4) and route to a loopback behind it; clearing the override
 /// restores point-to-point and the bridge's DR/BDR election.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_bridge = |neighbor: &str| {
@@ -9805,11 +9790,7 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
             .unwrap_or_default()
     );
 
-    let (p0, q0, bq0) = (
-        a.events.cursor(),
-        a.count_pat(crate::events::Cursor::START, full_bridge(OSPF_ROUTER_ID_B)),
-        b.count_pat(crate::events::Cursor::START, full_bridge(OSPF_ROUTER_ID)),
-    );
+    let (p0, bq0) = (a.events.cursor(), b.events.cursor());
     log("forcing network-type point-to-multipoint on both routers' shared profile");
     a.provision_flags(&with_base(A, set(OSPF_ROUTER_ID, "point-to-multipoint")))
         .await?;
@@ -9817,25 +9798,14 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_full_since(p0, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full_bridge(OSPF_ROUTER_ID_B),
-        (q0) + 1,
-        90,
-    )
-    .await?;
+    a.wait_pat(p0, full_bridge(OSPF_ROUTER_ID_B), 90).await?;
     // No election ever runs on a point-to-multipoint link. (The baseline is
     // taken once both ends have restarted: router-b was still broadcast, and
     // elected itself DR again, while only router-a had flipped.)
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &full_bridge(OSPF_ROUTER_ID),
-        (bq0) + 1,
-        90,
-    )
-    .await?;
-    let dr0 = b.count_pat(crate::events::Cursor::START, &became_dr);
-    b.assert_count_pat(&became_dr, dr0)?;
+    b.wait_pat(bq0, full_bridge(OSPF_ROUTER_ID), 90).await?;
+    let dr0 = b.events.cursor();
+    b.quiet_over_hellos("ospf", dr0, 5, 120, |e| became_dr.weight_of(e) > 0)
+        .await?;
 
     // §12.4.1.4: router-b's Router-LSA carries a /32 stub for its own bridge
     // address (the subnet stub is gone), which router-a's SPF turns into a route.
@@ -9872,18 +9842,14 @@ pub async fn ospf_p2mp(w: &mut World) -> anyhow::Result<()> {
     a.wait_ospf_route_gone(lo, 15).await?;
 
     log("clearing the network-type override: point-to-point and the bridge election are back");
-    let (p0, dr0) = (
-        a.events.cursor(),
-        b.count_pat(crate::events::Cursor::START, &became_dr),
-    );
+    let (p0, dr0) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(A, set(OSPF_ROUTER_ID, "clear")))
         .await?;
     b.provision_flags(&with_base(B, set(OSPF_ROUTER_ID_B, "clear")))
         .await?;
     a.wait_full_since(p0, "ospf", "eth0.0", OSPF_ROUTER_ID_B, 90)
         .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &became_dr, (dr0) + 1, 60)
-        .await?;
+    b.wait_pat(dr0, &became_dr, 60).await?;
     a.wait_ospf_route_gone(&stub, 10).await
 }
 
@@ -9980,10 +9946,10 @@ async fn set_eth2(w: &World, state: &str) -> anyhow::Result<()> {
 /// Cutting router-a's link to router-b then carries a ping as IP-in-IP
 /// through router-d until SPF moves the primary to router-e.
 #[allow(clippy::too_many_lines)]
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
         .await?;
+    let (cur_a, cur_d) = (w.a()?.events.cursor(), w.get(D)?.events.cursor());
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     w.dock.ensure_helper_image(HOST_IMAGE).await?;
     for n in 1..=RING.len() {
@@ -10023,19 +9989,19 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     }
     let (a, d) = (w.a()?, w.get(D)?);
     for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 5)] {
-        a.wait_new(
-            &format!(
-                "ospf neighbor reached full link={link} neighbor={}",
-                ring_router_id(neighbor)
+        a.wait_pat(
+            cur_a,
+            pat(
+                "ospf-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &ring_router_id(neighbor))],
             ),
-            0,
             90,
         )
         .await?;
     }
     // Every rLFA router builds the decapsulating device: any may be a PQ node.
     d.wait_pat(
-        crate::events::Cursor::START,
+        cur_d,
         pat(
             "created-remote-lfa-tunnel-device",
             &[kv("device", RLFA_DEVICE)],
@@ -10050,7 +10016,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         .gateway(&d_lo.clone())
         .backup(true)
         .tunnel(true);
-    a.wait_n_route(&tunnel, 0, 90).await?;
+    a.wait_ev(cur_a, &tunnel, 90).await?;
     let table = a.routes_walk("rt1", None).await?;
     let shown = table.iter().any(|p| {
         p["prefix"] == b_prefix.as_str()
@@ -10065,27 +10031,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     // once by a config change, so a resync runs while its answers are refused;
     // the running links keep their values and every adjacency stays up.
     let b = w.get(B)?;
-    let stops = (
-        a.count_pat(crate::events::Cursor::START, pat("ospf-link-stopped", &[])),
-        b.count_pat(crate::events::Cursor::START, pat("ospf-link-stopped", &[])),
-    );
-    let downs = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-state-changed-to-down", &[]),
-        ),
-        b.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-state-changed-to-down", &[]),
-        ),
-    );
-    let (fallback0, stream0) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-link-resolution-failed-keeping-running-link", &[]),
-        ),
-        a.count("ospf link stream connected"),
-    );
+    let (kill_a, kill_b) = (a.events.cursor(), b.events.cursor());
     // The refused window is the watchdog's 1 s restart backoff: the fallback
     // line lands 0.2 s after the kill when the provision is quick, but a
     // loaded host can finish the resync after nos-interfaced is back, and
@@ -10099,10 +10045,9 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         let mut flags = ring_flags(A, 1, "eth1", &format!("{RLFA_RING_PREFIX}.1.1/24"), true);
         flags.extend(strings(&["--ospf-max-metric-on-startup", metric]));
         a.provision_flags(&flags).await?;
-        if a.wait_n_pat(
-            crate::events::Cursor::START,
+        if a.wait_pat(
+            kill_a,
             pat("ospf-link-resolution-failed-keeping-running-link", &[]),
-            (fallback0) + 1,
             6,
         )
         .await
@@ -10116,18 +10061,19 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     if !fell_back {
         bail!("router-a: no 'ospf link resolution failed' line after three nos-interfaced kills");
     }
-    a.wait_new("ospf link stream connected", stream0, 20)
-        .await?;
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    for (r, n_stop, n_down) in [(a, stops.0, downs.0), (b, stops.1, downs.1)] {
-        for (pat, n) in [
-            ("ospf link stopped", n_stop),
-            ("ospf neighbor state changed to down", n_down),
-        ] {
-            if r.count(pat) > n {
-                bail!("{}: '{pat}' moved after a nos-interfaced kill", r.name());
-            }
-        }
+    a.wait_pat(
+        kill_a,
+        pat("link-stream-connected", &[kv("daemon", "ospf")]),
+        20,
+    )
+    .await?;
+    // Steady state on protocol time: no link stopped, no neighbor down over 15 Hellos.
+    for (r, cur) in [(a, kill_a), (b, kill_b)] {
+        r.quiet_over_hellos("ospf", cur, 15, 120, |e| {
+            milestone_any(e, &["ospf-link-stopped", "ospf-neighbor-state-changed-to-down"])
+        })
+        .await
+        .with_context(|| format!("{}: moved after a nos-interfaced kill", r.name()))?;
     }
     let mut flags = ring_flags(A, 1, "eth1", &format!("{RLFA_RING_PREFIX}.1.1/24"), true);
     flags.extend(strings(&["--ospf-max-metric-on-startup", "0"]));
@@ -10140,7 +10086,6 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     let via_e = crate::events::RouteQ::new(&b_prefix.clone(), true)
         .gateway(&format!("{RLFA_RING_PREFIX}.5.1"))
         .backup(false);
-    let via_e0 = a.count_route(&via_e);
     let absent0 = a.events.cursor();
     let filter = format!("ip proto 4 and dst host {d_lo}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", "any", &filter];
@@ -10155,6 +10100,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         dock.in_netns(HOST_IMAGE, "router-d", &tcpdump),
         dock.in_netns(HOST_IMAGE, "router-a", &ping),
         async {
+            // pace: the ping must be running when the link goes (#735); no event marks it
             tokio::time::sleep(Duration::from_secs(6)).await;
             log("cutting router-a's link to router-b");
             dock.ip(
@@ -10185,89 +10131,59 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
         5,
     )
     .await?;
-    a.wait_n_route(&via_e, via_e0, 15).await?;
-    a.wait_route(&b_prefix, false, None, None, Some(true), None)
-        .await?;
+    a.wait_ev(absent0, &via_e, 15).await?;
+    a.wait_ev(
+        absent0,
+        &crate::events::RouteQ::new(&b_prefix, false).backup(true),
+        15,
+    )
+    .await?;
 
     // The link back: the direct primary and the tunnel backup return.
     let direct = crate::events::RouteQ::new(&b_prefix.clone(), true)
         .gateway(&format!("{RLFA_RING_PREFIX}.1.2"))
         .backup(false);
-    let (direct0, tunnel0) = (a.count_route(&direct), a.count_route(&tunnel));
+    let back0 = a.events.cursor();
     ring_link(w, 1).await?;
-    a.wait_n_route(&direct, direct0, 90).await?;
-    a.wait_n_route(&tunnel, tunnel0, 60).await?;
+    a.wait_ev(back0, &direct, 90).await?;
+    a.wait_ev(back0, &tunnel, 60).await?;
 
     // #277: carrier loss alone tears the link down at once, with no dead
     // timer. router-b sets its end down; router-a sees the peer's carrier go.
-    let full = format!(
-        "ospf neighbor reached full link=eth1.0 neighbor={}",
-        ring_router_id(2)
-    );
-    let (nc, ad, full0) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat(
-                "ospf-link-kernel-interface-down",
-                &[kv("link", "eth1.0"), kv("reason", "no-carrier")],
-            ),
-        ),
-        b.count_pat(
-            crate::events::Cursor::START,
-            pat(
-                "ospf-link-kernel-interface-down",
-                &[kv("link", "eth2.0"), kv("reason", "admin-down")],
-            ),
-        ),
-        a.count(&full),
-    );
-    let dead0 = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-state-changed-to-down", &[]),
-        ),
-        b.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-state-changed-to-down", &[]),
-        ),
+    let full = pat(
+        "ospf-neighbor-reached-full",
+        &[kv("link", "eth1.0"), kv("neighbor", &ring_router_id(2))],
     );
     sync_to_reapply(b).await?;
+    let (cut_a, cut_b) = (a.events.cursor(), b.events.cursor());
     set_eth2(w, "down").await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        cut_a,
         pat(
             "ospf-link-kernel-interface-down",
             &[kv("link", "eth1.0"), kv("reason", "no-carrier")],
         ),
-        (nc) + 1,
         5,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
+    b.wait_pat(
+        cut_b,
         pat(
             "ospf-link-kernel-interface-down",
             &[kv("link", "eth2.0"), kv("reason", "admin-down")],
         ),
-        (ad) + 1,
         5,
     )
     .await?;
-    if a.count_pat(
-        crate::events::Cursor::START,
-        pat("ospf-neighbor-state-changed-to-down", &[]),
-    ) > dead0.0
-        || b.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-neighbor-state-changed-to-down", &[]),
-        ) > dead0.1
-    {
-        bail!("a dead timer expired: link-down detection did not come from the stream");
-    }
+    let dead = pat("ospf-neighbor-state-changed-to-down", &[]);
+    a.assert_no_pat(cut_a, &dead)
+        .and(b.assert_no_pat(cut_b, &dead))
+        .context("a dead timer expired: link-down detection did not come from the stream")?;
     set_eth2(w, "up").await?;
-    a.wait_new(&full, full0, 60).await?;
+    a.wait_pat(cut_a, &full, 60).await?;
 
     // remote-lfa off deletes the device.
+    let off_d = d.events.cursor();
     d.provision_flags(&ring_flags(
         D,
         4,
@@ -10277,7 +10193,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     ))
     .await?;
     d.wait_pat(
-        crate::events::Cursor::START,
+        off_d,
         pat(
             "deleted-remote-lfa-tunnel-device",
             &[kv("device", RLFA_DEVICE)],
@@ -10297,14 +10213,15 @@ struct BfdScenario {
     /// `--ospf-bfd` / `--ospfv3-bfd` and their removal.
     on: &'static str,
     off: &'static str,
-    /// The neighbor's BFD peer address as a log pattern (`fe80::` for v3).
+    /// The neighbor's BFD peer address as the milestone's `peer` (`~fe80::` for v3: contains).
     peer: String,
     /// router-b's loopback flags and prefix: the route that must vanish.
     loopback: Vec<String>,
     prefix: &'static str,
     /// The v3 UDP filter matches `ipv6`.
     v6: bool,
-    full_a: String,
+    a_rid: &'static str,
+    b_rid: &'static str,
     base_a: Vec<String>,
     base_b: Vec<String>,
 }
@@ -10338,32 +10255,41 @@ pub(super) async fn bfd_filter(w: &World, dev: &str, v6: bool, drop: bool) -> an
 /// lifting the drop restores Full and the route; a local `shutdown` on the BFD
 /// profile (`AdminDown`) kills nothing.
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let daemon = s.daemon;
-    let down = format!(
-        "bfd session down peer={} diag=control-detection-time-expired",
-        s.peer
+    let down = pat(
+        "bfd-session-down",
+        &[
+            kv("peer", &s.peer),
+            kv("diag", "control-detection-time-expired"),
+        ],
     );
-    let up = format!("bfd session up peer={}", s.peer);
-    let killing = format!("bfd session down, killing {daemon} neighbor link=eth0.0");
-    let add = format!("added route prefix={} .*source=Some(Ospf)", s.prefix);
+    let up = pat("bfd-session-up", &[kv("peer", &s.peer)]);
+    let killing = pat(
+        &format!("{daemon}-bfd-killed-neighbor"),
+        &[kv("link", "eth0.0")],
+    );
+    let full_a = pat(
+        &format!("{daemon}-neighbor-reached-full"),
+        &[kv("link", "eth0.0"), kv("neighbor", s.b_rid)],
+    );
+    let add = crate::events::RouteQ::new(s.prefix, true).source("Ospf");
     // #443: the route may survive on another hop (router-c on the bridge), so a
     // changed hop set (re-add with one next hop) counts as much as a removal.
-    let removed = format!(
-        "removed route prefix={0}\\|added route prefix={0} .*next_hops=1",
-        s.prefix
-    );
+    let removed = crate::events::RouteQ::new(s.prefix, false);
+    let narrowed = crate::events::RouteQ::new(s.prefix, true).next_hops(1);
+    let torn_names = [
+        format!("{daemon}-neighbor-adjacency-torn-down-back-to-init"),
+        format!("{daemon}-neighbor-state-changed-to-down"),
+    ];
+    let torn = |e: &nos_proto::TelemetryEvent| {
+        milestone_any(e, &[torn_names[0].as_str(), torn_names[1].as_str()])
+    };
+    let full_path = format!("/v1/{daemon}/neighbors");
 
     log("bfd on the shared profile must not reset the adjacency");
-    let torn =
-        format!("{daemon} neighbor adjacency torn down\\|{daemon} neighbor state changed to down");
-    let (torn_a, torn_b, full_a) = (
-        a.count_fresh(&torn).await,
-        b.count_fresh(&torn).await,
-        a.count_fresh(&s.full_a).await,
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     let with = |base: &[String], extra: &[String]| {
         let mut f = base.to_vec();
         f.extend(extra.iter().cloned());
@@ -10373,30 +10299,38 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     a.provision_flags(&with(&s.base_a, &on)).await?;
     b.provision_flags(&with(&s.base_b, &[on.clone(), s.loopback.clone()].concat()))
         .await?;
-    a.wait_new(&up, 0, 30).await?;
-    b.wait_ms(
-        crate::events::Cursor::START,
-        "bfd-session-up",
-        &[("peer".to_string(), String::new())],
-        90,
-    )
-    .await?;
-    a.wait_new(&add, 0, 60).await?;
-    a.assert_absent(&torn, torn_a).await?;
-    quiet_settled(b, &torn, torn_b).await?;
-    quiet_settled(a, &s.full_a, full_a).await?;
+    a.wait_pat(cur_a, &up, 30).await?;
+    b.wait_ms(cur_b, "bfd-session-up", &[kv("peer", "")], 90)
+        .await?;
+    a.wait_ev(cur_a, &add, 60).await?;
+    // Protocol time: 3 Hellos of each router's own clock, no teardown and no new Full.
+    a.quiet_over_hellos(daemon, cur_a, 3, 120, |e| torn(e) || full_a.weight_of(e) > 0)
+        .await?;
+    b.quiet_over_hellos(daemon, cur_b, 3, 120, torn).await?;
 
     log("UDP 3784 dropped on router-a: BFD Down kills the neighbor in under a second");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    let (n_down, n_kill, n_removed) = (a.count(&down), a.count(&killing), a.count(&removed));
-    let full_base = a.count(&s.full_a);
-    let n_add = a.count(&add);
+    let drop0 = a.events.cursor();
     bfd_filter(w, "eth0", s.v6, true).await?;
     let result = async {
-        a.wait_new(&down, n_down, 10).await?;
-        a.wait_new(&killing, n_kill, 5).await?;
-        a.assert_delay_under((&down, n_down), (&killing, n_kill), 1000)?;
-        a.wait_new(&removed, n_removed, 15).await
+        let down_ev = a
+            .events
+            .next(drop0, "bfd session down", 10, |e| down.weight_of(e) > 0)
+            .await?;
+        let kill_ev = a
+            .events
+            .next(drop0, "the neighbor killed", 5, |e| killing.weight_of(e) > 0)
+            .await?;
+        // timer: the kill follows the BFD Down within a second (receive stamps)
+        anyhow::ensure!(
+            crate::events::gap(&down_ev, &kill_ev).0 < Duration::from_secs(1),
+            "the neighbor was killed {:?} after the BFD Down, not within 1s",
+            crate::events::gap(&down_ev, &kill_ev).0
+        );
+        wait_after(a, drop0, "the route removed or narrowed", 15, |e| {
+            removed.matches(e) || narrowed.matches(e)
+        })
+        .await
     }
     .await;
     let lifted = bfd_filter(w, "eth0", s.v6, false).await;
@@ -10404,65 +10338,58 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
     lifted?;
 
     log("drop lifted: Full and the route come back");
-    a.wait_new(&s.full_a, full_base, 90).await?;
-    a.wait_new(&add, n_add, 60).await?;
+    a.wait_pat(drop0, &full_a, 90).await?;
+    a.wait_ev(drop0, &add, 60).await?;
 
     log("local shutdown on the BFD profile is AdminDown: no neighbor is killed");
-    let n_kill = a.count(&killing);
+    let shut0 = a.events.cursor();
     a.edit(|c| {
         c.bfd_profiles.iter_mut().for_each(|p| p.shutdown = true);
         Ok(())
     })
     .await?;
-    // quiet: nos-bfdd applies the shutdown on its 10 s tick; no line marks it
-    a.assert_quiet(&killing, n_kill, 5).await?;
-    a.edit(|c| {
-        c.bfd_profiles.iter_mut().for_each(|p| p.shutdown = false);
-        Ok(())
+    // nos-bfdd applies the shutdown on its 10 s tick: its AdminDown frame is the marker,
+    // then 3 Hellos of router-a's clock show nothing was killed or torn.
+    a.wait_ms(shut0, "bfd-session-admin-down-sent", &[], 60)
+        .await?;
+    a.quiet_over_hellos(daemon, shut0, 3, 120, |e| {
+        killing.weight_of(e) > 0 || torn(e)
     })
     .await?;
-    // The session must be Up again before router-b signals AdminDown, or
-    // there is nothing to signal. `nos-bfdd` applies a profile change on its
-    // 10 s reconcile tick, then `bfd fast` negotiates in under a second; the
-    // "up" line is not a reliable event (it can land before any baseline).
-    // ponytail: fixed 12 s; poll the session state if BFD gets a REST view.
-    tokio::time::sleep(Duration::from_secs(12)).await;
-
-    // #620, RFC 5882 §3.2: the peer's AdminDown is not a path failure for
-    // OSPF either: hello/dead is its own liveness check.
-    log("#620: the peer's AdminDown (router-b's profile in shutdown) kills no neighbor");
-    let sig = format!(
-        "bfd session down peer={} diag=neighbor-signaled-session-down",
-        s.peer
+    let sig = pat(
+        "bfd-session-down",
+        &[
+            kv("peer", &s.peer),
+            kv("diag", "neighbor-signaled-session-down"),
+        ],
     );
-    let (n_sig, n_kill, torn_a, n_up) = (
-        a.count(&sig),
-        a.count(&killing),
-        a.count(&torn),
-        a.count(&up),
-    );
+    let sig0 = a.events.cursor();
     super::bfd::set_shutdown(b, true).await?;
-    a.wait_new(&sig, n_sig, 10).await?;
-    a.assert_absent(&killing, n_kill).await?;
-    a.assert_absent(&torn, torn_a).await?;
+    a.wait_pat(sig0, &sig, 60).await?;
+    a.quiet_over_hellos(daemon, sig0, 3, 120, |e| {
+        killing.weight_of(e) > 0 || torn(e)
+    })
+    .await?;
     super::bfd::set_shutdown(b, false).await?;
-    a.wait_new(&up, n_up, 30).await?;
-    a.assert_absent(&killing, n_kill).await?;
+    a.wait_pat(sig0, &up, 60).await?;
+    anyhow::ensure!(
+        a.events.count_ev(sig0, &killing) == 0,
+        "a neighbor was killed by an AdminDown"
+    );
 
     // #659: a removed session tells its peer AdminDown, so the neighbour's
     // adjacency closes at once (RFC 5882 §3.2) and re-forms without bfd.
     log("removing bfd: a peer's AdminDown may tear the adjacency down once, then it re-forms");
-    a.wait_new(&s.full_a, 0, 90).await?;
-    let (torn_a, full_a) = (a.count(&torn), a.count(&s.full_a));
+    full_now(a, &full_path, s.b_rid).await?;
+    let rm0 = a.events.cursor();
     a.provision_flags(&with(&s.base_a, &off)).await?;
     b.provision_flags(&with(&s.base_b, &[off, s.loopback.clone()].concat()))
         .await?;
-    // Whether router-a sees it depends on which side retires first: only a
-    // torn adjacency has to come back.
-    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-    if a.count(&torn) > torn_a {
-        a.wait_new(&s.full_a, full_a, 90).await?;
-    }
+    // Whether the adjacency is torn depends on which side retires first: 5 Hellos of
+    // router-a's own clock cover it, and only then both sides must be Full again.
+    hellos(a, daemon, rm0, 5).await?;
+    full_now(a, &full_path, s.b_rid).await?;
+    full_now(b, &full_path, s.a_rid).await?;
     // Leave no loopback behind: `ospfv3-lfa` re-provisions this very prefix
     // and waits for a *new* route add, which an identical config never gives.
     let clear = format!("--clear-{}-loopback-profile", s.daemon);
@@ -10489,17 +10416,33 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
 async fn bfd_lab_timers(w: &World, v6: bool, hello: u16, dead: u16) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let c = w.c().ok();
-    let link = format!("link=broadcast-domain:{BD}");
-    let mut waits: Vec<(&Router, String, u64)> = Vec::new();
+    let bd = format!("broadcast-domain:{BD}");
+    let mut waits: Vec<(&Router, crate::events::Pat, u64)> = Vec::new();
     if v6 {
-        let full = |peer: &str| format!("ospfv3 neighbor reached full link=eth0.0 neighbor={peer}");
+        let full = |peer: &str| {
+            pat(
+                "ospfv3-neighbor-reached-full",
+                &[kv("link", "eth0.0"), kv("neighbor", peer)],
+            )
+        };
         waits.push((a, full(OSPFV3_ROUTER_ID_B), 60));
         waits.push((b, full(OSPFV3_ROUTER_ID), 60));
     } else {
-        waits.push((a, full_p2p(OSPF_ROUTER_ID_B), 90));
-        waits.push((b, full_p2p(OSPF_ROUTER_ID), 90));
+        let p2p = |peer: &str| {
+            pat(
+                "ospf-neighbor-reached-full",
+                &[kv("link", "eth0.0"), kv("neighbor", peer)],
+            )
+        };
+        waits.push((a, p2p(OSPF_ROUTER_ID_B), 90));
+        waits.push((b, p2p(OSPF_ROUTER_ID), 90));
         if let Some(c) = c {
-            let full = |peer: &str| format!("ospf neighbor reached full {link} neighbor={peer}");
+            let full = |peer: &str| {
+                pat(
+                    "ospf-neighbor-reached-full",
+                    &[kv("link", &bd), kv("neighbor", peer)],
+                )
+            };
             waits.push((a, full(OSPF_ROUTER_ID_B), 90));
             waits.push((a, full(OSPF_ROUTER_ID_C), 90));
             waits.push((b, full(OSPF_ROUTER_ID), 90));
@@ -10507,15 +10450,13 @@ async fn bfd_lab_timers(w: &World, v6: bool, hello: u16, dead: u16) -> anyhow::R
             waits.push((c, full(OSPF_ROUTER_ID), 90));
             waits.push((c, full(OSPF_ROUTER_ID_B), 90));
             // The bridge waits one dead interval before it elects (40 s here).
-            waits.push((b, format!("ospf interface became dr {link}"), 90));
-            waits.push((a, format!("ospf interface became backup {link}"), 90));
-            waits.push((c, format!("ospf interface became dr-other {link}"), 90));
+            let role = |r: &str| pat(&format!("ospf-interface-became-{r}"), &[kv("link", &bd)]);
+            waits.push((b, role("dr"), 90));
+            waits.push((a, role("backup"), 90));
+            waits.push((c, role("dr-other"), 90));
         }
     }
-    let mut bases = Vec::new();
-    for (r, pat, _) in &waits {
-        bases.push(r.count_fresh(pat).await);
-    }
+    let curs: Vec<_> = waits.iter().map(|(r, ..)| r.events.cursor()).collect();
     if v6 {
         a.provision_flags(&with_base(
             A,
@@ -10540,8 +10481,8 @@ async fn bfd_lab_timers(w: &World, v6: bool, hello: u16, dead: u16) -> anyhow::R
             .await?;
         }
     }
-    for ((r, pat, secs), base) in waits.iter().zip(bases) {
-        r.wait_new(pat, base, *secs).await?;
+    for ((r, pat, secs), cur) in waits.iter().zip(curs) {
+        r.wait_pat(cur, pat, *secs).await?;
     }
     if !v6 {
         let mut all = vec![a, b];
@@ -10579,7 +10520,8 @@ pub async fn ospf_bfd(w: &mut World) -> anyhow::Result<()> {
             ]),
             prefix: OSPF_SPF_LOOPBACK_ADDRESS,
             v6: false,
-            full_a: full_p2p(OSPF_ROUTER_ID_B),
+            a_rid: OSPF_ROUTER_ID,
+            b_rid: OSPF_ROUTER_ID_B,
             base_a: with_base(A, ospf(OSPF_ROUTER_ID)),
             base_b: with_base(B, ospf(OSPF_ROUTER_ID_B)),
         },
@@ -10597,7 +10539,7 @@ pub async fn ospfv3_bfd(w: &mut World) -> anyhow::Result<()> {
             daemon: "ospfv3",
             on: "--ospfv3-bfd",
             off: "--no-ospfv3-bfd",
-            peer: "fe80::.*".to_string(),
+            peer: "~fe80::".to_string(),
             loopback: strings(&[
                 "--ospfv3-loopback-address",
                 OSPFV3_LFA_LOOPBACK_ADDRESS,
@@ -10606,9 +10548,8 @@ pub async fn ospfv3_bfd(w: &mut World) -> anyhow::Result<()> {
             ]),
             prefix: OSPFV3_LFA_LOOPBACK_ADDRESS,
             v6: true,
-            full_a: format!(
-                "ospfv3 neighbor reached full link=eth0.0 neighbor={OSPFV3_ROUTER_ID_B}"
-            ),
+            a_rid: OSPFV3_ROUTER_ID,
+            b_rid: OSPFV3_ROUTER_ID_B,
             base_a: with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)),
             base_b: with_base(B, ospfv3(OSPFV3_ADDRESS_B, OSPFV3_ROUTER_ID_B)),
         },
@@ -11889,22 +11830,4 @@ pub async fn ospfv3_cost(w: &mut World) -> anyhow::Result<()> {
         .await?;
     }
     a.established().await
-}
-
-#[cfg(test)]
-mod timeline_tests {
-    use super::format_timeline;
-
-    #[test]
-    fn timeline_sorted_offset_and_capped() {
-        let e = vec![
-            (30, "b y".to_string()),
-            (-2, "a x".into()),
-            (10, "b z".into()),
-        ];
-        assert_eq!(
-            format_timeline(e, 2),
-            vec!["t+-2ms a x".to_string(), "t+10ms b z".into()]
-        );
-    }
 }
