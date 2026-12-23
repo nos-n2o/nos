@@ -20,6 +20,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035). Bursts of kernel route changes and per-item milestones are sent in batches (`RouteChangedBatch`, `evt_key`): a 75,000-route install is a few hundred events and none is shed.
 
 - **OSPFv3 SRv6 locators** (RFC 9513): `nos-ospfv3d` advertises the `srv6-locator` of the routing tables that name the instance (Locator LSA, SRv6 Capabilities TLV, a router prefix), installs the locator routes of its neighbours and re-originates them across an ABR. See [OSPFv3](docs/protocols/ospfv3.md#advertise-an-srv6-locator-rfc-9513).
+- **`GET /v1/events` milestones**: every daemon emits `config-applied{commit}` once it reconciled a committed config, `nos-bgpd` emits `refresh-dropped{peer,afi}` when its ROUTE-REFRESH limiter drops a request, and `show bgp neighbor` (and `GET /v1/bgp/...`) lists `refresh_tokens`, the limiter tokens left (#2051)
 
 ### Fixed
 
