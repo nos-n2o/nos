@@ -1923,51 +1923,6 @@ impl Router {
         );
         Ok(())
     }
-
-    /// Asserts no *new* match appears for `secs` seconds after `baseline`.
-    pub async fn assert_quiet(
-        &self,
-        pattern: &str,
-        baseline: usize,
-        secs: u64,
-    ) -> anyhow::Result<()> {
-        log(format!(
-            "{}: quiet check '{pattern}' baseline={baseline}",
-            self.name()
-        ));
-        // Offsets are relative to the baseline-th match, or to the last line
-        // stored now when the baseline is 0.
-        let origin = self
-            .logs
-            .stamp_of(pattern, baseline.checked_sub(1))
-            .unwrap_or(0);
-        tokio::time::sleep(Duration::from_secs(secs)).await;
-        crate::timing::add_quiet(Duration::from_secs(secs));
-        let new = self.logs.matches_since(pattern, baseline);
-        if new.is_empty() {
-            return Ok(());
-        }
-        // The matches before the baseline show the transitions that preceded.
-        let mut before = self.logs.tail(pattern, new.len() + 3);
-        before.truncate(before.len().saturating_sub(new.len()));
-        let from = if origin > 0 {
-            origin
-        } else {
-            self.log_mark().saturating_sub(secs * 1000)
-        };
-        bail!(
-            "{}{}",
-            quiet_failure(
-                self.name(),
-                pattern,
-                &format!("within a {secs}s window"),
-                origin,
-                &new,
-                &before
-            ),
-            self.lacp_dump(from).await
-        )
-    }
 }
 
 /// `{remote_address: flap_count}` of every peer of a `GET /v1/bgp/summary`
@@ -2038,35 +1993,6 @@ pub fn neighbor_in(report: &Value, peer: &str, link: &str, state: &str) -> bool 
         .flatten()
         .flat_map(|r| r["result"].as_array().into_iter().flatten())
         .any(|n| n["neighbor_router_id"] == peer && n["link"] == link && n["state"] == state)
-}
-
-/// The `assert_quiet` failure text: each offending line as `+<ms>ms <line>`
-/// (capped at 10), and the window.
-fn quiet_failure(
-    name: &str,
-    pattern: &str,
-    window: &str,
-    origin: u64,
-    new: &[(u64, String)],
-    before: &[String],
-) -> String {
-    let mut s = format!(
-        "{name}: {} unexpected new log line(s) matching '{pattern}' {window}:",
-        new.len()
-    );
-    for (t, l) in new.iter().take(10) {
-        let _ = write!(s, "\n  +{}ms {l}", t.saturating_sub(origin));
-    }
-    if new.len() > 10 {
-        let _ = write!(s, "\n  and {} more", new.len() - 10);
-    }
-    if !before.is_empty() {
-        s.push_str("\n  preceding matches:");
-        for l in before {
-            let _ = write!(s, "\n    {l}");
-        }
-    }
-    s
 }
 
 /// Largest body one batched `PUT` sends: under `nos-restd`'s default body
@@ -2279,18 +2205,6 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("router-a") && e.contains("9.5 s"));
-    }
-
-    #[test]
-    fn quiet_failure_lists_offsets_and_caps_at_ten() {
-        let new: Vec<_> = (0..12u64).map(|i| (1000 + i, format!("l{i}"))).collect();
-        let s = quiet_failure("a", "p", "within a 5s window", 990, &new, &["old1".into()]);
-        assert!(s.contains("12 unexpected"));
-        assert!(s.contains("5s window"));
-        assert!(s.contains("+10ms l0"));
-        assert!(s.contains("+19ms l9"));
-        assert!(!s.contains("l10"));
-        assert!(s.contains("and 2 more\n  preceding matches:\n    old1"));
     }
 
     #[test]

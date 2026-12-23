@@ -22,8 +22,8 @@ Template: `loopback` in `phases/drivers.rs`.
 1. **Provisioning**: new flags go in `tools/nos-provision/src/lib.rs`'s `Args`, ops in `build_ops` — one flag per toggle, a thin linear list of `ConfigOp`s.
 2. **A phase function** in `tools/e2e/src/phases/<area>.rs`: `async fn <thing>(w: &mut World) -> anyhow::Result<()>`; `w.a()?`/`w.b()?` are the routers, `a.provision(&["--flag", "value"])` applies the base flags plus yours. The lab image has `ping`, `arping`, `tcpdump` and `ip` (#1762) for traffic and kernel read-back, but assert on NOS state first:
    - State first (#1765): `a.wait_state(PATH, SECS, |json| ...)` on a `show` view, or a helper on it (`established`, `wait_ospf_route_present`).
-   - A log line only for an event with no state: `a.wait_new(PATTERN, BASELINE, SECS)`, `BASELINE = a.count(PATTERN)` taken **before** the stimulus.
-   - Negative checks (#1767): after a positive marker, `assert_absent(_after)`, `assert_unchanged`, `assert_no_flap`. `assert_quiet` only with `// timer: <name> <value>` (a protocol timer) or `// quiet: <reason>` on the line above (unit test).
+   - An event with no state: tag the daemon `info!` (`evt = "name"`) and wait with `r.events.next`; never parse logs.
+   - Negative checks: `none_before(cur, .., bad, marker)` after a marker of the same daemon (`config-applied`), `assert_unchanged`, `assert_no_flap`; a protocol timer is `events::gap(..).within(t, Band)` with `// timer:`.
    - Patterns: the `info!` message, then `field=value` per field in order (`reason="x"`, `source=Some(Ospf)`); POSIX BRE (`\|` alternation, bare `(` literal). A derived value (table id 100) gets a "why deterministic" comment in `consts.rs`.
 3. **Wire it in**: `phases/mod.rs` (`run`, `ALL`, a group), a row in `docs/e2e-phases.md`, a rule in `tools/ci/e2e-paths.txt` for a new phase file, a `tools/e2e/budgets.txt` line if it takes more than 60 s (`cargo test -p nos-e2e` checks all four).
 4. **Run it** against real containers (`up`, `established`, the phase, `established`, `down`) and fix forward until it passes.
