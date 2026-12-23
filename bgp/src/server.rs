@@ -396,6 +396,7 @@ impl EvpnStaging {
                 routes = r.len(),
                 parts,
                 instance = %instance,
+                evt = "bgp-chunked-evpn-snapshot-assembled",
                 "assembled chunked evpn route snapshot"
             );
         }
@@ -428,6 +429,7 @@ impl VpnStaging {
             && let VpnPrefixUpdate::Full(r) = &update
         {
             info!(table = %table, routes = r.len(), parts, instance = %instance,
+                evt = "bgp-chunked-vpn-export-snapshot-assembled",
                 "assembled chunked vpn export snapshot"
             );
         }

@@ -92,7 +92,7 @@ pub async fn run(
                                 break;
                             }
                             None => {
-                                warn!("diff stream closed, reconnecting");
+                                warn!(evt = "bgp-diff-stream-closed", "diff stream closed, reconnecting");
                                 break;
                             }
                         },

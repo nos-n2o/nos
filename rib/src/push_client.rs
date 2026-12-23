@@ -159,7 +159,7 @@ async fn run<F: Feed>(
             warn!(table = %table, bgp_instance = %name, "failed to send the {what} snapshot to nos-bgpd, retrying");
             continue;
         }
-        info!(table = %table, bgp_instance = %name, routes = current.routes.len(), "sent initial {what} snapshot to nos-bgpd");
+        info!(table = %table, bgp_instance = %name, routes = current.routes.len(), what = %what, evt = "sent-initial-snapshot-to-nos-bgpd", "sent initial {what} snapshot to nos-bgpd");
         let mut last = keyed::<F>(&current.routes);
         let mut buf = [0u8; 64];
         loop {

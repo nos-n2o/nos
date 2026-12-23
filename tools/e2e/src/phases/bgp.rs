@@ -8130,12 +8130,12 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
 pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     let mut flags = vpn_flags("65000:1");
     flags.extend(strings(&["--vpn-loopback-address", VPN6_EXPORT_A]));
-    let cur = w.a()?.events.cursor();
     gobgp_speaker(w, flags, &["l3vpn-ipv4-unicast", "l3vpn-ipv6-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
+    // start-ok: `gobgp_speaker` started router-a just now: one session, one such event.
     a.wait_pat(
-        cur,
+        crate::events::Cursor::START,
         pat(
             "address-families-negotiated",
             &[kv("peer", IP_G.s()), kv("families", "~\"vpnv6\"")],
@@ -9561,7 +9561,8 @@ async fn wait_capture_open(w: &World, host: &str, files: &[&str]) -> anyhow::Res
     Ok(())
 }
 
-/// The sender of `arp_broadcast`'s barrier request, in the CE/host subnet.
+/// The target of `arp_broadcast`'s barrier request: an address of the CE/host subnet nobody
+/// holds, so no PE answers it and it floods like the request it follows.
 const ARP_SENTINEL: &str = "192.168.10.250";
 
 /// One ARP broadcast, as `(CE eth0, CE eth1, host)` request counts: sent by the
@@ -9593,33 +9594,34 @@ async fn arp_broadcast(w: &World, ce_link: Option<&str>) -> anyhow::Result<(usiz
     wait_capture_open(w, H_HOST, &["/tmp/h"]).await?;
     // arping's exit code says whether a reply came back, which is none of this
     // check's business.
-    // A second request from another sender follows the first on the same paths: once it is
-    // captured where a request must arrive, the first one has been through every path.
-    let arping = |sender: &'static str| {
+    // A second request, for an address nobody holds, follows the first on the same paths:
+    // once it is captured where a request must arrive, the first one has been through every
+    // path.
+    let arping = |what: &'static str| {
         let (host, args): (&str, Vec<&str>) = match ce_link {
             Some(link) => (
                 CE_HOST,
                 vec![
-                    "arping", "-c", "1", "-w", "3", "-I", link, "-s", sender, H_IP,
+                    "arping", "-c", "1", "-w", "3", "-I", link, "-s", sender, what,
                 ],
             ),
             None => (
                 H_HOST,
                 vec![
-                    "arping", "-c", "1", "-w", "3", "-I", "eth0", "-s", sender, CE_IP,
+                    "arping", "-c", "1", "-w", "3", "-I", "eth0", "-s", sender, what,
                 ],
             ),
         };
         async move { w.dock.exec(host, &args).await }
     };
-    let _ = arping(sender).await?;
+    let _ = arping(target).await?;
     let _ = arping(ARP_SENTINEL).await?;
     crate::poll::until(30, "the sentinel ARP request was captured", || async {
         let seen = if ce_link.is_some() {
-            arp_requests(w, H_HOST, "/tmp/h", target, ARP_SENTINEL).await?
+            arp_requests(w, H_HOST, "/tmp/h", ARP_SENTINEL, sender).await?
         } else {
-            arp_requests(w, CE_HOST, "/tmp/e0", target, ARP_SENTINEL).await?
-                + arp_requests(w, CE_HOST, "/tmp/e1", target, ARP_SENTINEL).await?
+            arp_requests(w, CE_HOST, "/tmp/e0", ARP_SENTINEL, sender).await?
+                + arp_requests(w, CE_HOST, "/tmp/e1", ARP_SENTINEL, sender).await?
         };
         Ok((seen > 0).then_some(()))
     })
@@ -12280,29 +12282,45 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         "unicast across the VXLAN: {dfn} (the DF, the host's PE) loses its CE link, so every frame enters {ndfn}"
     ));
     let carrier_df = |up: bool| {
-        format!(
-            "segment port carrier changed domain={EVPN_DOMAIN} port={} up={up}",
-            df.bond
+        pat(
+            "segment-port-carrier-changed",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("port", &df.bond),
+                kv("up", &up.to_string()),
+            ],
         )
     };
     // Before the DF's Type-4 arrived, the other PE may have elected itself alone.
-    let df_ndf = format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={} role=df",
-        ndf.bond
+    let df_ndf = pat(
+        "df-elected",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("port", &ndf.bond),
+            kv("role", "df"),
+        ],
     );
-    let df_ndf_base = ndfr.count(&df_ndf);
+    let (cur_d, cur_n) = (dfr.events.cursor(), ndfr.events.cursor());
     host_sh(w, CE_HOST, &format!("ip link set {} down", df.ce_eth)).await?;
     link_lost(w, dfn, &[df.net_ce]).await;
-    dfr.wait(&carrier_df(false)).await?;
-    ndfr.wait_new(&df_ndf, df_ndf_base, 60).await?;
+    dfr.wait_pat(cur_d, carrier_df(false), 60).await?;
+    ndfr.wait_pat(cur_n, &df_ndf, 60).await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
     host_sh(w, CE_HOST, &format!("ping -c 3 -W 2 {H_IP}")).await?;
     host_sh(w, H_HOST, &format!("ping -c 3 -W 2 {CE_IP}")).await?;
     // The DF's own segment is down: the CE's MAC goes to the other PE.
-    dfr.wait(&format!(
-        "remote mac installed domain={EVPN_DOMAIN} mac={ce_mac} vtep={}",
-        ndf.id.ip
-    ))
+    dfr.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [format!(
+                "domain={EVPN_DOMAIN} mac={ce_mac} vtep={}",
+                ndf.id.ip
+            )],
+        ),
+        0,
+        60,
+    )
     .await?;
 
     neigh_suppression(w, &dp).await?;
@@ -12310,54 +12328,53 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "{dfn}'s CE link back: it is the DF again and pins the CE's MAC to its bond"
     ));
-    let df_df = format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={} role=df",
-        df.bond
+    let df_df = pat(
+        "df-elected",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("port", &df.bond),
+            kv("role", "df"),
+        ],
     );
-    let pinned = format!(
-        "remote mac pinned domain={EVPN_DOMAIN} mac={ce_mac} port={}",
-        df.bond
+    let pinned = pat(
+        "remote-mac-pinned",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("mac", &ce_mac),
+            kv("port", &df.bond),
+        ],
     );
-    let (df_base, pin_base) = (dfr.count(&df_df), dfr.count(&pinned));
+    let back = dfr.events.cursor();
     link_back(w, dfn, &[df.net_ce], &["eth1"]).await?;
-    dfr.wait(&carrier_df(true)).await?;
-    dfr.wait_new(&pinned, pin_base, 30).await?;
-    dfr.wait_new(&df_df, df_base, 60).await?;
-    let mut fdb = String::new();
-    for _ in 0..10 {
-        fdb = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                dfn,
-                &["bridge", "fdb", "show", "dev", &df.bond],
-            )
-            .await?;
-        if fdb
-            .lines()
-            .any(|l| l.contains(&ce_mac) && l.contains("static"))
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !fdb
-        .lines()
-        .any(|l| l.contains(&ce_mac) && l.contains("static"))
-    {
-        bail!(
-            "{dfn}'s {} holds no pin for the CE's MAC {ce_mac}: {fdb}",
+    dfr.wait_pat(back, carrier_df(true), 60).await?;
+    dfr.wait_pat(back, &pinned, 60).await?;
+    dfr.wait_pat(back, &df_df, 60).await?;
+    crate::poll::until(
+        30,
+        &format!(
+            "{dfn}'s {} holds no pin for the CE's MAC {ce_mac}",
             df.bond
-        );
-    }
-
-    log("BUM: one broadcast from the host reaches the CE once, through the DF only");
-    host_sh(
-        w,
-        CE_HOST,
-        &format!("ip link set {} up; sleep 1", df.ce_eth),
+        ),
+        || async {
+            let fdb = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    dfn,
+                    &["bridge", "fdb", "show", "dev", &df.bond],
+                )
+                .await?;
+            Ok(fdb
+                .lines()
+                .any(|l| l.contains(&ce_mac) && l.contains("static"))
+            .then_some(()))
+        },
     )
     .await?;
+
+    log("BUM: one broadcast from the host reaches the CE once, through the DF only");
+    ce_link_up(w, df.ce_eth).await?;
     let counts = arp_broadcast(w, None).await?;
     let (via_df, via_non_df) = (on_ce_eth(counts, df.ce_eth), on_ce_eth(counts, ndf.ce_eth));
     if (via_df, via_non_df) != (1, 0) {
@@ -12420,16 +12437,11 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         "multicast-snooping-applied",
         &[kv("domain", EVPN_DOMAIN), kv("igmp", "true")],
     );
-    let (base_a, base_b) = (
-        a.count_pat(crate::events::Cursor::START, &applied),
-        b.count_pat(crate::events::Cursor::START, &applied),
-    );
+    let (snoop_a, snoop_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&snoop(A, EVPN_DP_RD_A)).await?;
     b.provision_flags(&snoop(B, EVPN_DP_RD_B)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &applied, (base_a) + 1, 60)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &applied, (base_b) + 1, 60)
-        .await?;
+    a.wait_pat(snoop_a, &applied, 60).await?;
+    b.wait_pat(snoop_b, &applied, 60).await?;
     let report = |action: &'static str| {
         let dock = &w.dock;
         let eth = df.ce_eth;
@@ -12527,20 +12539,25 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--port-aggregate-df-algorithm", "modulo"]));
         f
     };
-    let role = |bond: &str, r: &str| {
-        format!(
-            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
-             algorithm=modulo ac_df=true pes={IP_A},{IP_B}"
+    let role = |bond: &str, r: &str, alg: &str| {
+        pat(
+            "df-elected",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("esi", ESI),
+                kv("port", bond),
+                kv("role", r),
+                kv("algorithm", alg),
+                kv("ac_df", "true"),
+                kv("pes", &format!("{IP_A},{IP_B}")),
+            ],
         )
     };
-    let (base_a, base_b) = (
-        a.count(&role(bond_a, "df")),
-        b.count(&role(bond_b, "non-df")),
-    );
+    let (mod_a, mod_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&df_alg(A, EVPN_DP_RD_A)).await?;
     b.provision_flags(&df_alg(B, EVPN_DP_RD_B)).await?;
-    a.wait_new(&role(bond_a, "df"), base_a, 60).await?;
-    b.wait_new(&role(bond_b, "non-df"), base_b, 60).await?;
+    a.wait_pat(mod_a, role(bond_a, "df", "modulo"), 60).await?;
+    b.wait_pat(mod_b, role(bond_b, "non-df", "modulo"), 60).await?;
     local_bias_readback(w, "router-a", bond_a, &vxlan, IP_B.s(), false).await?;
     local_bias_readback(w, "router-b", bond_b, &vxlan, IP_A.s(), true).await?;
     let counts = arp_broadcast(w, None).await?;
@@ -12673,20 +12690,13 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         ]));
         f
     };
-    let pref_role = |bond: &str, r: &str| {
-        format!(
-            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
-             algorithm=preference ac_df=true pes={IP_A},{IP_B}"
-        )
-    };
-    let (base_a, base_b) = (
-        a.count(&pref_role(bond_a, "non-df")),
-        b.count(&pref_role(bond_b, "df")),
-    );
+    let (pref_a, pref_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&pref(A, EVPN_DP_RD_A, "30000")).await?;
     b.provision_flags(&pref(B, EVPN_DP_RD_B, "60000")).await?;
-    a.wait_new(&pref_role(bond_a, "non-df"), base_a, 60).await?;
-    b.wait_new(&pref_role(bond_b, "df"), base_b, 60).await?;
+    a.wait_pat(pref_a, role(bond_a, "non-df", "preference"), 60)
+        .await?;
+    b.wait_pat(pref_b, role(bond_b, "df", "preference"), 60)
+        .await?;
     local_bias_readback(w, "router-a", bond_a, &vxlan, IP_B.s(), true).await?;
     local_bias_readback(w, "router-b", bond_b, &vxlan, IP_A.s(), false).await?;
 
@@ -12697,7 +12707,7 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     host_sh(
         w,
         CE_HOST,
-        &format!("ip link set {} down; sleep 1", other_pe.ce_eth),
+        &format!("ip link set {} down", other_pe.ce_eth),
     )
     .await?;
     host_sh(w, CE_HOST, &format!("ping -c 3 -W 2 {H_IP}")).await?;
@@ -12717,20 +12727,24 @@ async fn same_segment_no_move(w: &World, mac: &str, pes: [(Id, &str); 2]) -> any
     log("the CE's MAC on both PEs' segment is not a mac move (#172)");
     for (id, other) in pes {
         w.get(id)?
-            .wait(&format!(
-                "evpn route learned .*:\\[{ESI}\\]:\\[0\\]:\\[48\\]:\\[{mac}\\].* next_hop={other} "
-            ))
+            .wait_n_route(
+                &crate::events::RouteQ::keys(
+                    "evpn-route-learned",
+                    [format!(
+                        "re:evpn route learned .*:\\[{ESI}\\]:\\[0\\]:\\[48\\]:\\[{mac}\\].* next_hop={other} "
+                    )],
+                ),
+                0,
+                60,
+            )
             .await?;
     }
     for (id, _) in pes {
         let r = w.get(id)?;
-        // Baselines at the end of the wait above: earlier phases may have logged both.
-        let (lost, dup) = (
-            r.count_fresh("local mac mobility lost").await,
-            r.count("duplicate mac detected"),
-        );
-        r.assert_absent("local mac mobility lost", lost).await?;
-        r.assert_absent("duplicate mac detected", dup).await?;
+        // From the end of the wait above: earlier phases may have logged both.
+        let from = r.events.cursor();
+        r.assert_no_ms(from, "local-mac-mobility-lost", &[])?;
+        r.assert_no_ms(from, "duplicate-mac-detected-freezing", &[])?;
     }
     Ok(())
 }
@@ -12742,9 +12756,10 @@ async fn ce_arps_host(w: &World) -> anyhow::Result<(i64, usize)> {
     host_sh(
         w,
         H_HOST,
-        "rm -f /tmp/h; timeout 8 tcpdump -l -n -Q in -i eth0 arp >/tmp/h 2>&1 & sleep 2",
+        "rm -f /tmp/h; timeout 8 tcpdump -l -n -Q in -i eth0 arp >/tmp/h 2>&1 &",
     )
     .await?;
+    wait_capture_open(w, H_HOST, &["/tmp/h"]).await?;
     let (code, _) = w
         .dock
         .exec(
@@ -12754,7 +12769,22 @@ async fn ce_arps_host(w: &World) -> anyhow::Result<(i64, usize)> {
             ],
         )
         .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // A request for an address nobody holds follows on the same path (the suppressed one
+    // answers locally, so it cannot be its own barrier): once it is captured, the first has
+    // been through.
+    let _ = w
+        .dock
+        .exec(
+            CE_HOST,
+            &[
+                "arping", "-c", "1", "-w", "3", "-I", "bond0", "-s", CE_IP, ARP_SENTINEL,
+            ],
+        )
+        .await?;
+    crate::poll::until(30, "the sentinel ARP request reached the host", || async {
+        Ok((arp_requests(w, H_HOST, "/tmp/h", ARP_SENTINEL, CE_IP).await? > 0).then_some(()))
+    })
+    .await?;
     Ok((code, arp_requests(w, H_HOST, "/tmp/h", H_IP, CE_IP).await?))
 }
 
@@ -12783,6 +12813,7 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
     ));
     let mut on_a = evpn_pe_flags(ndf.id, ndf.rd);
     on_a.extend(strings(&["--evpn-neigh-suppress", "true"]));
+    let sup_cur = a.events.cursor();
     a.provision_flags(&on_a).await?;
     let mut on_b = evpn_pe_flags(df.id, df.rd);
     on_b.extend(strings(&["--evpn-redistribute-arp-bgp", "r1"]));
@@ -12818,7 +12849,7 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
         )
         .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        sup_cur,
         "vxlan-neigh-suppression-set",
         &[
             ("vxlan".to_string(), vxlan.clone()),
@@ -12827,10 +12858,17 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&format!(
-        "remote neighbour installed domain={EVPN_DOMAIN} mac={h_mac} ip={H_IP} vtep={}",
-        df.id.ip
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "remote-neighbour-installed",
+            [format!(
+                "remote neighbour installed domain={EVPN_DOMAIN} mac={h_mac} ip={H_IP} vtep={}",
+                df.id.ip
+            )],
+        ),
+        0,
+        60,
+    )
     .await?;
     let link = w
         .dock
@@ -12860,23 +12898,16 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
     }
 
     log("neigh-suppress off again: the request floods to the host");
-    let base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "vxlan-neigh-suppression-set",
-            &[kv("vxlan", &vxlan.clone()), kv("suppress", "false")],
-        ),
-    );
+    let off_cur = a.events.cursor();
     let mut off_a = evpn_pe_flags(ndf.id, ndf.rd);
     off_a.extend(strings(&["--evpn-neigh-suppress", "false"]));
     a.provision_flags(&off_a).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        off_cur,
         pat(
             "vxlan-neigh-suppression-set",
             &[kv("vxlan", &vxlan.clone()), kv("suppress", "false")],
         ),
-        (base) + 1,
         30,
     )
     .await?;
@@ -12905,9 +12936,8 @@ async fn bridge_port_state(
     dev: &str,
     want: &str,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w
+    crate::poll::until(30, &format!("bridge port {dev} never read state {want}"), || async {
+        let last = w
             .dock
             .in_netns(
                 NETNS_HELPER_IMAGE,
@@ -12915,12 +12945,19 @@ async fn bridge_port_state(
                 &["bridge", "-d", "link", "show", "dev", dev],
             )
             .await?;
-        if last.contains(&format!(" state {want}")) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("bridge port {dev} never read state {want}: {last}")
+        Ok(last.contains(&format!(" state {want}")).then_some(()))
+    })
+    .await
+}
+
+/// Brings the CE's `eth` up and waits for its carrier (the veth's peer is up).
+async fn ce_link_up(w: &World, eth: &str) -> anyhow::Result<()> {
+    host_sh(w, CE_HOST, &format!("ip link set {eth} up")).await?;
+    crate::poll::until(30, &format!("the CE's {eth} never got carrier"), || async {
+        let carrier = host_sh(w, CE_HOST, &format!("cat /sys/class/net/{eth}/carrier")).await?;
+        Ok((carrier.trim() == "1").then_some(()))
+    })
+    .await
 }
 
 /// Pings `ip` from `host` until one reply comes back, for at most `secs`.
@@ -12951,7 +12988,7 @@ pub(super) async fn ping_until(w: &World, host: &str, ip: &str, secs: u32) -> an
             dp_dump(w, host).await;
             dumped = true;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await; // pace: one probe a second, `secs` counts tries
     }
     dp_dump(w, host).await;
     bail!("{host} never reached {ip} within {secs}s: {}", last.trim())
@@ -13021,7 +13058,14 @@ pub async fn evpn_single_active(w: &mut World) -> anyhow::Result<()> {
         )
     };
     let carrier = |bond: &str, up: bool| {
-        format!("segment port carrier changed domain={EVPN_DOMAIN} port={bond} up={up}")
+        pat(
+            "segment-port-carrier-changed",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("port", bond),
+                kv("up", &up.to_string()),
+            ],
+        )
     };
 
     log("single-active: the non-DF's port is blocked outright, the DF's forwards");
@@ -13074,46 +13118,30 @@ pub async fn evpn_single_active(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-a loses its CE link: router-b takes over and unblocks, the CE follows");
-    let df_base = b.count_pat(crate::events::Cursor::START, role(&bond_b, "df"));
-    let up_base = a.count(&carrier(&bond_a, true));
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     // The link itself (the bond's only member) goes away, so the bond loses
     // carrier and nothing can bring it back until the link returns.
     link_lost(w, "router-a", &[NET_CE_A]).await;
-    a.wait(&carrier(&bond_a, false)).await?;
-    // Longer than nos-interfaced's 10s reconcile tick, which re-upped a bond
-    // taken down with `ip link set` (#169).
-    // timer: nos-interfaced reconcile tick 10s
-    a.assert_quiet(&carrier(&bond_a, true), up_base, 12).await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_b, "df"),
-        (df_base) + 1,
-        60,
-    )
+    a.wait_pat(cur_a, carrier(&bond_a, false), 60).await?;
+    // Over two of nos-interfaced's reconcile ticks (10s), which re-upped a bond taken down
+    // with `ip link set` (#169): the carrier does not come back.
+    let bond_up = carrier(&bond_a, true);
+    let down = a.events.cursor();
+    a.quiet_over_marker("interface-reapply-done", down, 2, 90, |e| {
+        crate::events::milestone_matches(e, &bond_up.0, &bond_up.1)
+    })
     .await?;
+    b.wait_pat(cur_b, role(&bond_b, "df"), 60).await?;
     bridge_port_state(w, "router-b", &bond_b, "forwarding").await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
     ping_until(w, H_HOST, CE_IP, 30).await?;
 
     log("CE link back: router-a is elected again and router-b is blocked again");
-    let a_df = a.count_pat(crate::events::Cursor::START, role(&bond_a, "df"));
-    let b_non_df = b.count_pat(crate::events::Cursor::START, role(&bond_b, "non-df"));
+    let (back_a, back_b) = (a.events.cursor(), b.events.cursor());
     link_back(w, "router-a", &[NET_CE_A], &["eth1"]).await?;
-    a.wait_new(&carrier(&bond_a, true), up_base, 30).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_a, "df"),
-        (a_df) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_b, "non-df"),
-        (b_non_df) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(back_a, carrier(&bond_a, true), 60).await?;
+    a.wait_pat(back_a, role(&bond_a, "df"), 60).await?;
+    b.wait_pat(back_b, role(&bond_b, "non-df"), 60).await?;
     bridge_port_state(w, "router-b", &bond_b, "disabled").await?;
     bridge_port_state(w, "router-a", &bond_a, "forwarding").await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
@@ -13303,12 +13331,22 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
     let vx = format!("vx{L3_VNI}");
     let filter = format!("icmp and dst host {IRB_HOST_IP}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", &vx, &filter];
-    let (captured, pinged) =
-        tokio::join!(w.dock.in_netns(HOST_IMAGE, "router-b", &tcpdump), async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            ping_until(w, CE_HOST, IRB_HOST_IP, 25).await
-        });
-    pinged?;
+    // The CE pings once a second until the capture has its request (the capture opens in
+    // its own time: no probe is lost to it).
+    let pinger = async {
+        loop {
+            let _ = w
+                .dock
+                .exec(CE_HOST, &["ping", "-c", "1", "-W", "1", IRB_HOST_IP])
+                .await;
+            tokio::time::sleep(Duration::from_secs(1)).await; // pace: one probe a second
+        }
+    };
+    let captured = tokio::select! {
+        c = w.dock.in_netns(HOST_IMAGE, "router-b", &tcpdump) => c,
+        () = pinger => unreachable!("the pinger never ends"),
+    };
+    ping_until(w, CE_HOST, IRB_HOST_IP, 25).await?;
     let captured =
         captured.with_context(|| format!("no echo request to {IRB_HOST_IP} on router-b's {vx}"))?;
     log(format!("router-b's {vx}: {}", captured.trim()));
@@ -13368,8 +13406,8 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
     if ma == mb {
         bail!("both SVI bridges already share {ma} before anycast-gateway-mac");
     }
-    let dup = "duplicate mac detected";
-    let dup_base = (a.count(dup), b.count(dup));
+    let dup = "duplicate-mac-detected-freezing";
+    let dup_cur = (a.events.cursor(), b.events.cursor());
     for r in [a, b] {
         r.edit(|c| {
             c.anycast_gateway_mac = Some(ANYCAST_MAC.parse().map_err(anyhow::Error::msg)?);
@@ -13385,17 +13423,12 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
         .await?;
     }
     for r in [a, b] {
-        let mut mac = String::new();
-        for _ in 0..30 {
-            mac = svi_mac(w, r).await?;
-            if mac == ANYCAST_MAC {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        if mac != ANYCAST_MAC {
-            bail!("{}: SVI bridge MAC is {mac}, not {ANYCAST_MAC}", r.name());
-        }
+        crate::poll::until(
+            30,
+            &format!("{}: SVI bridge MAC is not {ANYCAST_MAC}", r.name()),
+            || async { Ok((svi_mac(w, r).await? == ANYCAST_MAC).then_some(())) },
+        )
+        .await?;
     }
 
     log("the host resolves its gateway to the anycast MAC");
@@ -13431,8 +13464,8 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
             bail!("{}: the anycast MAC is a remote FDB entry: {fdb}", r.name());
         }
     }
-    a.assert_absent(dup, dup_base.0).await?;
-    b.assert_absent(dup, dup_base.1).await?;
+    a.assert_no_ms(dup_cur.0, dup, &[])?;
+    b.assert_no_ms(dup_cur.1, dup, &[])?;
 
     log("the host moves behind router-a and keeps its gateway entry");
     w.dock.network_disconnect(NET_IRB, "router-b").await;
@@ -13463,13 +13496,18 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
     if !neigh.contains(ANYCAST_MAC) {
         bail!("{IRB_HOST}'s gateway entry changed after the move: {neigh}");
     }
-    a.assert_absent(dup, dup_base.0).await?;
+    a.assert_no_ms(dup_cur.0, dup, &[])?;
 
     log("router-b overrides the domain's MAC: router-a warns once");
-    let warn = format!(
-        "default gateway mac differs from the local anycast gateway mac domain={IRB_DOMAIN} pe={IP_B} mac={ANYCAST_MAC_B}"
+    let warn = pat(
+        "default-gateway-mac-differs",
+        &[
+            kv("domain", IRB_DOMAIN),
+            kv("pe", IP_B.s()),
+            kv("mac", ANYCAST_MAC_B),
+        ],
     );
-    let warn_base = a.count(&warn);
+    let warn_cur = a.events.cursor();
     b.edit(|c| {
         let d = c
             .broadcast_domains
@@ -13480,9 +13518,13 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait_new(&warn, warn_base, 30).await?;
-    // timer: nos-interfaced resync 10s
-    a.assert_quiet(&warn, warn_base + 1, 12).await?;
+    a.wait_pat(warn_cur, &warn, 30).await?;
+    // Once: over two of nos-interfaced's resync ticks (10s) no second warning comes.
+    let once = a.events.cursor();
+    a.quiet_over_marker("interface-reapply-done", once, 2, 90, |e| {
+        crate::events::milestone_matches(e, &warn.0, &warn.1)
+    })
+    .await?;
 
     // Back as the stage found it: router-b's link, no anycast MAC.
     a.edit(|c| {
@@ -13639,6 +13681,30 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
     f
 }
 
+/// A milestone `name` with the field `key` = `value`, `routes` at least `min_routes` and
+/// `parts` at least 2: a chunked snapshot assembled from parts.
+fn assembled_with(
+    name: &'static str,
+    key: (&'static str, String),
+    min_routes: u64,
+) -> impl Fn(&nos_proto::TelemetryEvent) -> bool {
+    move |e| {
+        let nos_proto::EventKind::Milestone { name: got, fields } = &e.kind else {
+            return false;
+        };
+        let num = |k: &str| {
+            fields
+                .iter()
+                .find(|(f, _)| f == k)
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+        };
+        got == name
+            && fields.iter().any(|(k, v)| *k == key.0 && *v == key.1)
+            && num("routes").is_some_and(|r| r >= min_routes)
+            && num("parts").is_some_and(|p| p >= 2)
+    }
+}
+
 /// `evpn-l3-chunked` (#721): a Type-5 `Full` larger
 /// than `EVPN_PUSH_BYTES` (4 MiB) crosses `nos-bgpd` -> `nos-ribd` as
 /// `FullPart`s and is applied once. Router-b originates 75 000 static /32s
@@ -13700,7 +13766,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     let started = std::time::Instant::now();
-    let closed = b.count("diff stream closed");
+    let closed = b.events.cursor();
     // One commit, one burst (#764): 75 000 Type-5 updates, which may or may
     // not overflow router-b's 8 192-entry per-peer outbox (the FSM drains it
     // concurrently), and must never reset the session.
@@ -13767,9 +13833,8 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     .context("committing the statics (did nos-configd die?)")?;
     // A configd that dies on a commit shows as every daemon's diff stream
     // closing: fail at once, not after an hour.
-    if b.count("diff stream closed") != closed {
-        bail!("router-b: nos-configd died committing the statics");
-    }
+    b.assert_no_ms(closed, "bgp-diff-stream-closed", &[])
+        .context("router-b: nos-configd died committing the statics")?;
     log(format!(
         "router-b: {total} statics committed in one burst after {}s",
         started.elapsed().as_secs()
@@ -13793,15 +13858,11 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // session, and the next establishment overflowed again, forever.
     log("router-b clears its session: the initial EVPN dump overflows the outbox");
     let (coalescing, drained) = (
-        format!("bgp: outbox full, coalescing peer={IP_A}"),
-        format!("bgp: outbox backlog drained peer={IP_A}"),
+        pat("bgp-outbox-full-coalescing", &[kv("peer", IP_A.s())]),
+        pat("bgp-outbox-backlog-drained", &[kv("peer", IP_A.s())]),
     );
     let established = pat("bgp-session-established", &[]);
-    let (coalescing_base, drained_base, est_base) = (
-        b.count(&coalescing),
-        b.count(&drained),
-        b.count_pat(crate::events::Cursor::START, &established),
-    );
+    let clear_cur = b.events.cursor();
     b.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_A}/clear"),
@@ -13809,28 +13870,16 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &established,
-        (est_base) + 1,
-        60,
-    )
-    .await?;
+    b.wait_pat(clear_cur, &established, 60).await?;
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
-    b.wait_new(&coalescing, coalescing_base, 120).await?;
-    b.wait_new(&drained, drained_base, 300).await?;
+    b.wait_pat(clear_cur, &coalescing, 120).await?;
+    b.wait_pat(clear_cur, &drained, 300).await?;
     wait_evpn_accepted(a, total, 600).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await?;
 
     log("router-a gets its six IP-VRFs: each nos-ribd must assemble one chunked Full");
-    let assembled = |t: &str| {
-        format!("assembled chunked evpn route snapshot table={t} routes=7[0-9][0-9][0-9][0-9] parts=[2-9]")
-    };
-    let mut asm_base = Vec::new();
-    for (t, _) in CHUNKED_TABLES {
-        asm_base.push(stdout_count(w, a.name(), &assembled(t)).await?);
-    }
+    let asm_cur = a.events.cursor();
     let removed = a.count_route(&crate::events::RouteQ::new("", false).starts());
     let applied = std::time::Instant::now();
     a.provision_flags(&l3_pe_flags(A, L3_RD_A, L3_GW_A.s()))
@@ -13839,34 +13888,32 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         a.provision_flags(&chunked_table_flags(A, table, *vni))
             .await?;
     }
-    // Counted on the container's stdout, not the REST log follower: the
-    // 75 000 `added route` lines that follow overrun logd's 1024-entry tail
-    // channel and the follower silently drops lines, `assembled` included
-    // (#838: tenant3's line was lost on tokio 1.53.1 and 1.53.2 alike).
-    for ((t, _), base) in CHUNKED_TABLES.iter().zip(&asm_base) {
-        let deadline = std::time::Instant::now() + Duration::from_mins(15);
-        while stdout_count(w, a.name(), &assembled(t)).await? <= *base {
-            if std::time::Instant::now() > deadline {
-                bail!("router-a: no 'assembled' line for {t} within 900s");
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+    // The typed milestone of each table's `nos-ribd` (not a log line: the 75 000 `added route`
+    // lines overrun the log follower, #838).
+    for (t, _) in CHUNKED_TABLES {
+        a.events
+            .next(
+                asm_cur,
+                &format!("router-a: assembled chunked snapshot for {t}"),
+                900,
+                assembled_with(
+                    "rib-chunked-evpn-snapshot-assembled",
+                    ("table", t.to_string()),
+                    7 * 10_000,
+                ),
+            )
+            .await?;
         log(format!("router-a: assembled chunked snapshot for {t}"));
     }
     // The routes are in each table (REST, not the log: 75 000 `added route`
     // lines overrun the harness's log follower, which then drops lines).
     for ((table, vni), last) in CHUNKED_TABLES.iter().zip(&lasts) {
-        let mut found = false;
-        for _ in 0..60 {
-            if table_has_evpn(a, table, *vni, &last.to_string()).await? {
-                found = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        if !found {
-            bail!("router-a: {table} never listed {last} as an evpn route");
-        }
+        crate::poll::until(300, &format!("router-a: {table} never listed {last} as an evpn route"), || async {
+            Ok(table_has_evpn(a, table, *vni, &last.to_string())
+                .await?
+                .then_some(()))
+        })
+        .await?;
     }
     log(format!(
         "router-a installed all tables {}s after creating them",
@@ -13887,8 +13934,9 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // EVPN set per RIB change, so the receive path slowed to about one
     // UPDATE per copy.
     log("router-b clears its session again: router-a re-learns with six consumers");
-    let removed_out = stdout_count(w, a.name(), "removed route").await?;
-    let est_base = b.count_pat(crate::events::Cursor::START, &established);
+    let removed_q = crate::events::RouteQ::new("", false).starts();
+    let removed_out = a.count_route(&removed_q);
+    let est_base = b.events.cursor();
     let second = std::time::Instant::now();
     b.rest_expect(
         Method::POST,
@@ -13897,38 +13945,26 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &established,
-        (est_base) + 1,
-        60,
-    )
-    .await?;
-    // Counted on stdout: 75 000 removals overrun the REST log follower.
-    let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    while stdout_count(w, a.name(), "removed route").await? <= removed_out {
-        if std::time::Instant::now() > deadline {
-            bail!("router-a: no route removed within 300s of the session clear");
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+    b.wait_pat(est_base, &established, 60).await?;
+    a.wait_n_route(&removed_q, removed_out, 300)
+        .await
+        .context("router-a: no route removed after the session clear")?;
     wait_evpn_accepted(a, total, 600).await?;
     log(format!(
         "router-a's bgpd holds all {total} Type-5 routes again after {}s (second burst)",
         second.elapsed().as_secs()
     ));
     for ((table, vni), last) in CHUNKED_TABLES.iter().zip(&lasts) {
-        let mut found = false;
-        for _ in 0..120 {
-            if table_has_evpn(a, table, *vni, &last.to_string()).await? {
-                found = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        if !found {
-            bail!("router-a: {table} never listed {last} again after the second burst");
-        }
+        crate::poll::until(
+            600,
+            &format!("router-a: {table} never listed {last} again after the second burst"),
+            || async {
+                Ok(table_has_evpn(a, table, *vni, &last.to_string())
+                    .await?
+                    .then_some(()))
+            },
+        )
+        .await?;
     }
     log(format!(
         "router-a's tables hold the second burst {}s after the clear",
@@ -13942,46 +13978,51 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // with the extra RTs, so chunked, and router-b's bgpd must assemble it
     // and apply it once: the same set, so router-a withdraws nothing.
     log("router-b restarts its tenant nos-ribd: its Type-5 Full reaches bgpd chunked");
-    let originated = format!(
-        "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=125[0-9][0-9] parts=[2-9]"
-    );
-    // Baselines once the follower caught up with the second burst's lines.
-    // The removal baseline is read on the container's stdout: the REST follower lags
-    // the second burst's 75 000 lines, so a `count_fresh` baseline counted them as new
-    // (35 159 "unexpected" lines, #2035).
-    let orig_base = b.count_fresh(&originated).await;
-    // quiet: ponytail: a settle window, not an ordered signal. The six `nos-ribd`s may still
-    // be draining the second burst's removals; `rib-kernel-applied` now carries `routes`, but
-    // the milestone did not reach the harness through the 450 000 `RouteChanged` events of
-    // this phase (tried, #2035). Replace with a drain event once per-route events are sampled.
-    // The baseline is taken once their count stops growing.
-    // Unchanged for more than one 10 s re-apply tick of the ribds, on the wall clock (a read
-    // of the container log takes seconds, so counting polls is not a duration): a tick-driven
-    // removal batch must have shown by then (49 stray removals, #2035).
+    let orig_cur = b.events.cursor();
+    // The six `nos-ribd`s may still be draining the second burst's removals;
+    // `rib-kernel-applied` carries `routes`, but the milestone did not reach the harness
+    // through the 450 000 `RouteChanged` events of this phase (tried, #2035). The baseline
+    // is taken once their removal count stops growing: unchanged for more than one 10 s
+    // re-apply tick of the ribds, on the wall clock (a tick-driven removal batch must have
+    // shown by then, 49 stray removals, #2035). The poll counts typed removal events.
     let last = std::cell::Cell::new(usize::MAX);
     let since = std::cell::Cell::new(std::time::Instant::now());
-    crate::poll::until(300, "router-a's removal log settled", || async {
-        let n = stdout_count(w, a.name(), "removed route").await?;
+    crate::poll::until(300, "router-a's removals settled", || async {
+        let n = a.count_route(&removed_q);
         if last.replace(n) != n {
             since.set(std::time::Instant::now());
         }
         Ok((since.get().elapsed() >= Duration::from_secs(12)).then_some(()))
     })
     .await?;
-    let removed_out = stdout_count(w, a.name(), "removed route").await?;
-    let withdrawn = a.count_route(&crate::events::RouteQ::keys(
+    let removed_out = a.count_route(&removed_q);
+    let withdrawn_q = crate::events::RouteQ::keys(
         "evpn-route-withdrawn",
         ["evpn route withdrawn".to_string()],
-    ));
+    );
+    let withdrawn = a.count_route(&withdrawn_q);
     w.dock
         .kill_process_matching("router-b", "nos-ribd", &format!("--table {L3_TABLE} "))
         .await?;
-    b.wait_new(&originated, orig_base, 300).await?;
-    let _ = crate::logd_mem::sample(&*w, b, "origination").await;
-    // quiet: router-b's Full sends router-a nothing when unchanged; no marker.
-    a.assert_quiet("evpn route withdrawn", withdrawn, 10)
+    b.events
+        .next(
+            orig_cur,
+            "router-b's bgpd assembled the chunked Full",
+            300,
+            assembled_with(
+                "bgp-chunked-evpn-snapshot-assembled",
+                ("source", format!("table:{L3_TABLE}")),
+                12_500,
+            ),
+        )
         .await?;
-    let removed_now = stdout_count(w, a.name(), "removed route").await?;
+    let _ = crate::logd_mem::sample(&*w, b, "origination").await;
+    // Router-b's Full sends router-a nothing when unchanged. Its bgpd processed the Full, so
+    // any withdrawal precedes its next KEEPALIVE on the session (one ordered TCP stream):
+    // router-a counts one more, then nothing may have come.
+    a.wait_keepalives(1).await?;
+    a.assert_count_route(&withdrawn_q, withdrawn)?;
+    let removed_now = a.count_route(&removed_q);
     anyhow::ensure!(
         removed_now == removed_out,
         "router-a: {} route(s) removed after router-b's unchanged Full",
@@ -14046,9 +14087,19 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     gobgp_speaker(w, vpn_flags("65000:1"), &["l3vpn-ipv4-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "sent initial vpn snapshot to nos-bgpd table={VPN_TABLE} bgp_instance=r1"
-    ))
+    // start-ok: `gobgp_speaker` started router-a just now: one initial snapshot.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "sent-initial-snapshot-to-nos-bgpd",
+            &[
+                kv("what", "vpn"),
+                kv("table", VPN_TABLE),
+                kv("bgp_instance", "r1"),
+            ],
+        ),
+        60,
+    )
     .await?;
     let n = CHUNKED_PER_TABLE as usize;
     let (table2, rd2) = ("vrf-red2", "65000:101");
@@ -14058,10 +14109,14 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     ));
     // #1893: no VPN route may be withdrawn from the edit until GoBGP has
     // converged (a new table's loopback counted up before `lo<id>` existed,
-    // then down: the whole export went and came back). Lossless count.
-    let edit_withdrawn =
-        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
-    let edit_wd_base = stdout_count(w, "router-a", &edit_withdrawn).await?;
+    // then down: the whole export went and came back).
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-advertisement-withdrawn",
+        [format!(
+            "re:vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\."
+        )],
+    );
+    let edit_wd_base = a.count_route(&withdrawn);
     let started = std::time::Instant::now();
     a.edit(|config| {
         let red = config
@@ -14129,24 +14184,17 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     // Per VRF, n statics + the loopback's connected /24 (`rib::vpn::originated`
     // exports every non-Vpn/Evpn best route) (#1501).
     let want = 2 * n + 2;
-    let mut held = 0;
-    for _ in 0..120 {
-        held = gobgp_vpnv4_count(w).await?;
-        if held >= want {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-    if held < want {
-        bail!("GoBGP holds only {held} of {want} VPNv4 routes");
-    }
-    // Settle, so `>=` cannot hide a duplicate or extra route.
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    held = gobgp_vpnv4_count(w).await?;
+    let held = crate::poll::until(600, &format!("GoBGP holds fewer than {want} VPNv4 routes"), || async {
+        let held = gobgp_vpnv4_count(w).await?;
+        Ok((held >= want).then_some(held))
+    })
+    .await?;
+    // `>=` must not hide a duplicate or extra route: the first count that reached `want` is
+    // it, and the count after the chunked `Full` below must be the same.
     if held != want {
         bail!("GoBGP holds {held} VPNv4 routes, expected exactly {want}");
     }
-    let edit_wd = stdout_count(w, "router-a", &edit_withdrawn).await? - edit_wd_base;
+    let edit_wd = a.count_route(&withdrawn) - edit_wd_base;
     if edit_wd > 0 {
         bail!("router-a withdrew {edit_wd} VPN routes between the edit and convergence");
     }
@@ -14159,19 +14207,25 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "killing {VPN_TABLE}'s nos-ribd: its export Full reaches bgpd chunked"
     ));
-    let assembled = format!(
-        "assembled chunked vpn export snapshot table={VPN_TABLE} routes=125[0-9][0-9] parts=[2-9] instance=r1"
-    );
     // Any RD: neither VRF may lose a static.
-    let withdrawn =
-        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
-    let (asm_base, wd_base) = (a.count(&assembled), a.count(&withdrawn));
+    let (asm_cur, wd_base) = (a.events.cursor(), a.count_route(&withdrawn));
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
         .await?;
-    a.wait_new(&assembled, asm_base, 300).await?;
+    a.events
+        .next(
+            asm_cur,
+            "router-a's bgpd assembled the chunked vpn export Full",
+            300,
+            assembled_with(
+                "bgp-chunked-vpn-export-snapshot-assembled",
+                ("table", VPN_TABLE.to_string()),
+                12_500,
+            ),
+        )
+        .await?;
     let _ = crate::logd_mem::sample(&*w, a, "vpn-export-chunked").await;
-    a.assert_absent(&withdrawn, wd_base).await?;
+    a.assert_count_route(&withdrawn, wd_base)?;
     let after = gobgp_vpnv4_count(w).await?;
     if after != held {
         bail!("GoBGP went from {held} to {after} VPNv4 routes across the chunked Full");

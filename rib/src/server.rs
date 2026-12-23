@@ -371,6 +371,7 @@ impl FullStaging {
                     info!(table = %table,
                         routes = r.len(),
                         parts,
+                        evt = "rib-chunked-evpn-snapshot-assembled",
                         "assembled chunked evpn route snapshot"
                     );
                 }

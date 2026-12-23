@@ -205,7 +205,7 @@ impl OutboxTx {
         };
         let mut backlog = self.0.backlog.lock().expect("never held across a panic");
         if backlog.is_empty() {
-            warn!(peer = %self.0.peer, "bgp: outbox full, coalescing");
+            warn!(peer = %self.0.peer, evt = "bgp-outbox-full-coalescing", "bgp: outbox full, coalescing");
         }
         backlog.push(update);
         self.0.pending.store(true, Ordering::Release);
@@ -345,7 +345,7 @@ impl BgpRib {
             for m in trail {
                 tx.send(m);
             }
-            info!(%peer, prefixes = backlog.drained, "bgp: outbox backlog drained");
+            info!(%peer, prefixes = backlog.drained, evt = "bgp-outbox-backlog-drained", "bgp: outbox backlog drained");
             backlog.drained = 0;
         } else {
             backlog.markers = trail;
