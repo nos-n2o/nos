@@ -386,6 +386,8 @@ impl Daemon {
         self.emit(init).await;
         self.emit_pvst(pvst_init).await;
         self.sync_links().await;
+        // The e2e marker that no release follows a rebuild (a daemon's events keep their order).
+        info!(evt = "spanning-tree-apply-done", "spanning tree apply done");
     }
 
     /// After `Pvst::apply_plan`: size `prt` to the slots, reset the trees
@@ -461,7 +463,7 @@ impl Daemon {
             let carrier = !matches!(g, Gate::Down(_));
             if self.rt[i].carrier != Some(carrier) {
                 if carrier {
-                    info!(port = %cfg.name, "port carrier up");
+                    info!(port = %cfg.name, evt = "port-carrier-up", "port carrier up");
                 } else {
                     info!(port = %cfg.name, evt = "port-carrier-lost", "port carrier lost");
                 }
@@ -570,7 +572,7 @@ impl Daemon {
                 let carrier = !matches!(gate(&self.links, &link), Gate::Down(_));
                 if self.prt[t][j].carrier != Some(carrier) {
                     if carrier {
-                        info!(port = %link, "port carrier up");
+                        info!(port = %link, evt = "port-carrier-up", "port carrier up");
                     } else {
                         info!(port = %link, evt = "port-carrier-lost", "port carrier lost");
                     }
@@ -722,7 +724,7 @@ impl Daemon {
         {
             for (p, rt) in e.ports().iter().zip(self.rt.iter_mut()) {
                 if rt.enabled {
-                    info!(port = %p.name, count = rt.rx, "bpdu rx");
+                    info!(port = %p.name, count = rt.rx, evt = "bpdu-rx", "bpdu rx");
                 }
                 rt.rx = 0;
             }

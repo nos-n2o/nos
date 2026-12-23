@@ -291,7 +291,7 @@ async fn spawn_instance(instances: &mut Instances, name: &str, m: &Managed) {
         .with_role_uid(m.child_gid)
         .with_sandbox(m.sandbox_exec.as_deref());
     let (daemon, noun) = (m.daemon, m.noun);
-    info!(name = %name, evt = "spawning-instance", "spawning {daemon} for new {noun}");
+    info!(name = %name, daemon, noun, evt = "spawning-instance", "spawning {daemon} for new {noun}");
     let task = tokio::spawn(supervise_one(spec, m.policy, shutdown_rx));
     instances
         .live

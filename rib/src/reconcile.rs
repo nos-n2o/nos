@@ -959,7 +959,7 @@ fn log_connected_changes(
         info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-withdrawn-link-down", "connected prefix withdrawn: link down");
     }
     for p in old.difference(new) {
-        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix restored: link up");
+        info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-restored-link-up", "connected prefix restored: link up");
     }
 }
 

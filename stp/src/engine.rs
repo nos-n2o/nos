@@ -483,9 +483,15 @@ impl Engine {
         let cause = if received { "received" } else { "local" };
         let msg = events::TOPOLOGY_CHANGE;
         match (&self.domain, tree) {
-            (Some(d), _) => info!(domain = %d, port = %name, cause = %cause, "{}", msg),
-            (None, 0) => info!(port = %name, cause = %cause, "{}", msg),
-            (None, t) => info!(msti = t, port = %name, cause = %cause, "{}", msg),
+            (Some(d), _) => {
+                info!(domain = %d, port = %name, cause = %cause, evt = events::tag(msg), "{}", msg);
+            }
+            (None, 0) => {
+                info!(port = %name, cause = %cause, evt = events::tag(msg), "{}", msg);
+            }
+            (None, t) => {
+                info!(msti = t, port = %name, cause = %cause, evt = events::tag(msg), "{}", msg);
+            }
         }
     }
 

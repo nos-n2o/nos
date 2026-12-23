@@ -1035,7 +1035,7 @@ impl LinuxRibDriver {
             }
             match self.route_channel.del(old.clone()).await {
                 Err(e) if already_gone(&e, has_nh_id(old)) => {
-                    info!(%prefix, table_id, backup, "replaced route was already gone");
+                    info!(%prefix, table_id, backup, evt = "replaced-route-already-gone", "replaced route was already gone");
                     let mut appended = route.clone();
                     appended.header.flags.remove(RouteFlags::Onlink);
                     self.route_channel.del(appended).await?;
@@ -1051,7 +1051,7 @@ impl LinuxRibDriver {
                     .kernel_route_at(table_id, prefix, route_metric(&route))
                     .await?
                 {
-                    warn!(%prefix, table_id, "kept kernel route");
+                    warn!(%prefix, table_id, evt = "kept-kernel-route", "kept kernel route");
                     return Ok(false);
                 }
                 warn!(%prefix, %gateway, table_id, backup, evt = "replaced-foreign-route", "replaced foreign route");
@@ -1437,6 +1437,7 @@ impl LinuxRibDriver {
                 slots,
                 table_id,
                 weights = ?weights,
+                evt = "replaced-nexthop-group",
                 "replaced nexthop group"
             );
             done.push((gid, slots));
