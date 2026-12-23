@@ -4,7 +4,6 @@
 //! IP-in-IP (`isis-remote-lfa`) or an SR tunnel (`isis-remote-lfa-sr`). State
 //! is read from router-a's REST views first; the data plane from `tcpdump`.
 
-
 use serde_json::Value;
 
 use super::bgp::{frozen, mpls_ready};

@@ -1374,7 +1374,7 @@ impl LinkManager {
         for (router, sr) in &seen {
             if old.get(router) != Some(sr) {
                 info!(area = %area_id, router = %router, algorithms = ?sr.algorithms,
-                    srgb = ?sr.srgb, "ospf sr capabilities received"
+                    srgb = ?sr.srgb, evt = "ospf-sr-capabilities-received", "ospf sr capabilities received"
                 );
             }
         }

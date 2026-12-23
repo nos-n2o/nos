@@ -88,13 +88,17 @@ async fn down2(w: &World) {
     w.dock.network_disconnect(NET_OSPF_FRR, "router-a").await;
 }
 
-fn full2(neighbor: &str) -> String {
-    format!("ospf neighbor reached full link=eth1.0 neighbor={neighbor}")
+fn full2(neighbor: &str) -> crate::events::Pat {
+    pat(
+        "ospf-neighbor-reached-full",
+        &[kv("link", "eth1.0"), kv("neighbor", neighbor)],
+    )
 }
 
 /// RFC 5709 HMAC-SHA-256 with a 48-octet key against FRR's key chain, then a
 /// wrong key. FRR 10.7 has no RFC 7474 extended sequence numbers (AuType 3),
 /// so that half is not run.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
     const KEY: &str = "frr-interop-secret-0123456789-0123456789-abcdefg";
     const WRONG: &str = "wrong-interop-secret-9876543210-9876543210-hijk";
@@ -122,7 +126,8 @@ pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
     up2(w, with_key(KEY), with_key(KEY), &conf).await?;
     let a = w.a()?;
     let waited = async {
-        a.wait(&full2(OSPF_ROUTER_ID_F)).await?;
+        a.wait_pat(crate::events::Cursor::START, full2(OSPF_ROUTER_ID_F), 90)
+            .await?;
         a.wait_ospf_route_present(FRR_EXTERNAL, 60).await
     }
     .await;
@@ -138,7 +143,7 @@ pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
     frr_until(w, "show ip ospf route", 60, |out| out.contains(lo)).await?;
 
     log("router-a gets a wrong key: it rejects FRR's packets and drops Full");
-    let (fail0, full0) = (a.events.cursor(), a.count(&full2(OSPF_ROUTER_ID_F)));
+    let fail0 = a.events.cursor();
     a.provision_flags(&eth1(&format!("{OSPF_FRR_IP_A}/24"), None, with_key(WRONG)))
         .await?;
     a.wait_ms(
@@ -148,12 +153,12 @@ pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.assert_absent(&full2(OSPF_ROUTER_ID_F), full0).await?;
+    a.assert_no_pat(fail0, full2(OSPF_ROUTER_ID_F))?;
 
     log("the matching key again: Full and the route come back");
     a.provision_flags(&eth1(&format!("{OSPF_FRR_IP_A}/24"), None, with_key(KEY)))
         .await?;
-    a.wait_new(&full2(OSPF_ROUTER_ID_F), full0, 90).await?;
+    a.wait_pat(fail0, full2(OSPF_ROUTER_ID_F), 90).await?;
     down2(w).await;
     Ok(())
 }
@@ -162,6 +167,7 @@ pub async fn ospf_auth_frr(w: &mut World) -> anyhow::Result<()> {
 /// (an ASBR in the NSSA): FRR's static is a type 7, router-a translates it to
 /// a type 5 that router-b installs. FRR is not an ABR here, so the NSSA
 /// default route (`default-information-originate`) is not covered.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospf_nssa_frr(w: &mut World) -> anyhow::Result<()> {
     let nssa = || {
         strings(&[
@@ -187,7 +193,8 @@ pub async fn ospf_nssa_frr(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let lsid = FRR_EXTERNAL.split('/').next().unwrap();
     let waited = async {
-        a.wait(&full2(OSPF_ROUTER_ID_F)).await?;
+        a.wait_pat(crate::events::Cursor::START, full2(OSPF_ROUTER_ID_F), 90)
+            .await?;
         a.wait_pat(
             crate::events::Cursor::START,
             pat(
@@ -245,6 +252,7 @@ pub async fn ospf_nssa_frr(w: &mut World) -> anyhow::Result<()> {
 /// restarter) takes a SIGTERM, then router-a as helper for FRR's Grace-LSA
 /// with FRR's ospfd stopped (SIGSTOP, not restarted) for longer than the
 /// dead interval.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
     let lo = OSPF_SPF_LOOPBACK_ADDRESS;
     let gr = |mut f: Vec<String>| {
@@ -267,22 +275,20 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
     );
     up2(w, gr(ospf(OSPF_ROUTER_ID)), gr(ospf(OSPF_ROUTER_ID)), &conf).await?;
     let a = w.a()?;
-    a.wait(&full2(OSPF_ROUTER_ID_F)).await?;
+    a.wait_pat(crate::events::Cursor::START, full2(OSPF_ROUTER_ID_F), 90)
+        .await?;
     a.wait_ospf_route_present(FRR_EXTERNAL, 60).await?;
     frr_until(w, "show ip ospf route", 60, |out| out.contains(lo)).await?;
 
     log("(a) router-a restarts with a grace period: FRR helps and keeps the route");
-    let (restart_out, full0) = (
-        "ospf restart mode: exited reason=complete",
-        a.count(&full2(OSPF_ROUTER_ID_F)),
-    );
-    let out0 = a.count(restart_out);
+    let restart_out = pat("ospf-restart-mode-exited", &[kv("reason", "complete")]);
+    let c_gr = a.events.cursor();
     w.dock
         .signal_process("router-a", "nos-ospfd", "-TERM")
         .await?;
     let restart = async {
         a.wait_ms(
-            crate::events::Cursor::START,
+            c_gr,
             "ospf-graceful-restart-grace-lsa-sent",
             &[
                 ("link".to_string(), "eth1.0".to_string()),
@@ -300,8 +306,8 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
             |out| out.contains("Number of Active neighbours in graceful restart: 1"),
         )
         .await?;
-        a.wait_new(&full2(OSPF_ROUTER_ID_F), full0, 90).await?;
-        a.wait_new(restart_out, out0, 90).await
+        a.wait_pat(c_gr, full2(OSPF_ROUTER_ID_F), 90).await?;
+        a.wait_pat(c_gr, &restart_out, 90).await
     };
     // FRR keeps router-a's loopback route in every sample (the helper holds
     // the topology; its neighbor state may read Init, as router-a's Hellos
@@ -317,7 +323,7 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
                 out.contains(lo),
                 "FRR dropped router-a's route during its restart: {out}"
             );
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await; // pace: sample rate of the route watcher
         }
         #[allow(unreachable_code)]
         anyhow::Ok(())
@@ -347,15 +353,11 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
     a.wait_ospf_route_present(FRR_EXTERNAL, 60).await?;
 
     log("(b) FRR announces a grace period and goes silent: router-a keeps the adjacency and the route");
-    let torn =
-        format!("ospf neighbor state changed to down link=eth1.0 neighbor={OSPF_ROUTER_ID_F}");
-    let (torn0, helper0) = (
-        a.count(&torn),
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("ospf-helper-grace-period-entered", &[kv("link", "eth1.0")]),
-        ),
+    let torn = pat(
+        "ospf-neighbor-state-changed-to-down",
+        &[kv("link", "eth1.0")],
     );
+    let c_helper = a.events.cursor();
     let (code, out) = w
         .dock
         .exec(
@@ -364,8 +366,8 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     anyhow::ensure!(code == 0, "graceful-restart prepare failed: {out}");
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        c_helper,
         pat(
             "ospf-helper-grace-period-entered",
             &[
@@ -374,13 +376,15 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
                 kv("grace_period", "120"),
             ],
         ),
-        (helper0) + 1,
         60,
     )
     .await?;
+    let c_torn = a.events.cursor();
     w.dock.signal_process("router-f", "ospfd", "-STOP").await?;
-    // timer: ospf dead-interval 10s (FRR sends nothing; the helper must hold)
-    a.assert_quiet(&torn, torn0, 15).await?;
+    // Packet clock: thirteen of router-a's own hellos (1 s) pass the 10 s dead interval of
+    // FRR's silence; the helper must hold.
+    super::capture::clock(a, "eth1", "proto ospf", 13, 60).await?;
+    a.assert_no_pat(c_torn, &torn)?;
     anyhow::ensure!(
         a.rt1_has(FRR_EXTERNAL, "Ospf").await?,
         "router-a dropped FRR's route while helping"
@@ -394,6 +398,7 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
 /// logs FRR's, FRR's database holds router-a's Extended Prefix LSA with its
 /// index. No MPLS forwarding is checked (no `mpls_router` assumed), and no
 /// Adj-SID: router-a logs none on receipt.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospf_sr_frr(w: &mut World) -> anyhow::Result<()> {
     const FRR_LO: &str = "203.0.113.133";
     const FRR_INDEX: u32 = 14;
@@ -422,15 +427,35 @@ pub async fn ospf_sr_frr(w: &mut World) -> anyhow::Result<()> {
     up2(w, sr(ospf(OSPF_ROUTER_ID)), sr(ospf(OSPF_ROUTER_ID)), &conf).await?;
     let a = w.a()?;
     let waited = async {
-        a.wait(&full2(OSPF_ROUTER_ID_F)).await?;
-        a.wait(&format!(
-            "ospf sr capabilities received area={OSPF_AREA} router={OSPF_ROUTER_ID_F} algorithms=\\[0\\] srgb=\\[(16000, 8000)\\]"
-        ))
+        a.wait_pat(crate::events::Cursor::START, full2(OSPF_ROUTER_ID_F), 90)
+            .await?;
+        a.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "ospf-sr-capabilities-received",
+                &[
+                    kv("area", OSPF_AREA),
+                    kv("router", OSPF_ROUTER_ID_F),
+                    kv("algorithms", "[0]"),
+                    kv("srgb", "[(16000, 8000)]"),
+                ],
+            ),
+            60,
+        )
         .await?;
-        a.wait(&format!(
-            "ospf prefix-sid received area={OSPF_AREA} router={OSPF_ROUTER_ID_F} prefix={} index={FRR_INDEX} ",
-            FRR_LO.replace('.', "\\.")
-        ))
+        a.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "ospf-prefix-sid-received",
+                &[
+                    kv("area", OSPF_AREA),
+                    kv("router", OSPF_ROUTER_ID_F),
+                    kv("prefix", FRR_LO),
+                    kv("index", &FRR_INDEX.to_string()),
+                ],
+            ),
+            60,
+        )
         .await
     }
     .await;
@@ -503,14 +528,18 @@ fn v3_flags() -> Vec<String> {
     f
 }
 
-fn full3(neighbor: &str) -> String {
-    format!("ospfv3 neighbor reached full link=eth1.0 neighbor={neighbor}")
+fn full3(neighbor: &str) -> crate::events::Pat {
+    pat(
+        "ospfv3-neighbor-reached-full",
+        &[kv("link", "eth1.0"), kv("neighbor", neighbor)],
+    )
 }
 
 /// FRR ospf6d over a point-to-point veth: Full both ways, router-a's
 /// loopback (intra-area prefix) in FRR, FRR's redistributed static
 /// (AS-external) on router-a. The DR election of a broadcast segment is not
 /// covered: this link is point-to-point.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospfv3_frr(w: &mut World) -> anyhow::Result<()> {
     const A_EXTERNAL6: &str = "2001:db8:200::/48";
     let mut flags = v3_flags();
@@ -530,7 +559,8 @@ pub async fn ospfv3_frr(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let lo = OSPFV3_LOOPBACK_ADDRESS;
     let waited = async {
-        a.wait(&full3(OSPF_ROUTER_ID_F)).await?;
+        a.wait_pat(crate::events::Cursor::START, full3(OSPF_ROUTER_ID_F), 90)
+            .await?;
         // FRR's AS-external on router-a (state, not a log line).
         a.wait_ospf_route_present(FRR_EXTERNAL6, 60).await?;
         frr_until(w, "show ipv6 ospf6 neighbor", 60, |o| o.contains("Full")).await?;
@@ -562,6 +592,7 @@ pub async fn ospfv3_frr(w: &mut World) -> anyhow::Result<()> {
 /// RFC 7166 authentication trailer (key-id 300, HMAC-SHA-256) against FRR,
 /// then a wrong key. FRR ospf6d has no LLS, so the LLS-before-trailer order
 /// is not run (the unit tests pin it).
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospfv3_auth_frr(w: &mut World) -> anyhow::Result<()> {
     const KEY: &str = "frr-interop-secret-0123456789abcdef";
     const WRONG: &str = "wrong-interop-secret-fedcba9876543210";
@@ -590,11 +621,12 @@ pub async fn ospfv3_auth_frr(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&full3(OSPF_ROUTER_ID_F)).await?;
+    a.wait_pat(crate::events::Cursor::START, full3(OSPF_ROUTER_ID_F), 90)
+        .await?;
     a.wait_ospf_route_present(FRR_EXTERNAL6, 60).await?;
 
     log("router-a gets a wrong key: its packets fail FRR's check, FRR's fail router-a's");
-    let (fail0, full0) = (a.events.cursor(), a.count(&full3(OSPF_ROUTER_ID_F)));
+    let fail0 = a.events.cursor();
     a.provision_flags(&eth1(
         "10.77.0.1/24",
         Some("2001:db8:6::1/64"),
@@ -608,7 +640,7 @@ pub async fn ospfv3_auth_frr(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.assert_absent(&full3(OSPF_ROUTER_ID_F), full0).await?;
+    a.assert_no_pat(fail0, full3(OSPF_ROUTER_ID_F))?;
 
     log("the matching key again");
     a.provision_flags(&eth1(
@@ -617,13 +649,14 @@ pub async fn ospfv3_auth_frr(w: &mut World) -> anyhow::Result<()> {
         with_key(KEY),
     ))
     .await?;
-    a.wait_new(&full3(OSPF_ROUTER_ID_F), full0, 90).await?;
+    a.wait_pat(fail0, full3(OSPF_ROUTER_ID_F), 90).await?;
     down3(w).await;
     Ok(())
 }
 
 /// Link-local only (no global address on either end): FRR forms Full with
 /// router-a and each learned route's next hop is the peer's fe80:: address.
+// start-ok: fresh lab: the first Full, SR capabilities and grace events of this phase
 pub async fn ospfv3_linklocal_frr(w: &mut World) -> anyhow::Result<()> {
     let mut flags = v3_flags();
     flags.extend(strings(&[
@@ -635,7 +668,10 @@ pub async fn ospfv3_linklocal_frr(w: &mut World) -> anyhow::Result<()> {
     let conf = frr_conf3("", "", None);
     up3(w, None, flags, &conf).await?;
     let a = w.a()?;
-    if let Err(e) = a.wait(&full3(OSPF_ROUTER_ID_F)).await {
+    if let Err(e) = a
+        .wait_pat(crate::events::Cursor::START, full3(OSPF_ROUTER_ID_F), 90)
+        .await
+    {
         return Err(frr_dump_on_err(
             w,
             e,

@@ -4,13 +4,9 @@ phases/bgp_peering.rs 4
 phases/bmp.rs 15
 phases/capture.rs 1
 phases/drivers.rs 204
-phases/evpn_frr.rs 3
-phases/evpn_oism.rs 14
 phases/l2_protect.rs 3
 phases/leak.rs 1
 phases/ospf.rs 417
-phases/ospf_frr.rs 6
-phases/ospf_sr_lfa.rs 7
 phases/ping.rs 1
 phases/pki.rs 7
 phases/redistribute.rs 4
