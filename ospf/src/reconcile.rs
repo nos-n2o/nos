@@ -833,7 +833,7 @@ fn gate_link(
         }
         Gate::Up(ifindex) => {
             if state.down.contains_key(link) {
-                info!(link = %link, ifindex, "ospf link kernel interface up");
+                info!(link = %link, ifindex, evt = "ospf-link-kernel-interface-up", "ospf link kernel interface up");
             }
             Some(ifindex)
         }

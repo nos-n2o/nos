@@ -225,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
                 &full,
             ) {
                 Ok(()) => {
-                    info!(instance = %args.instance, "ospfv3 graceful restart marker written");
+                    info!(instance = %args.instance, evt = "ospfv3-graceful-restart-marker-written", "ospfv3 graceful restart marker written");
                 }
                 Err(e) => {
                     tracing::warn!(instance = %args.instance, error = %e, "cannot write ospfv3 graceful restart marker");

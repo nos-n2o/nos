@@ -933,14 +933,14 @@ fn gate_link(
     match link_client::gate(table, kernel_interface) {
         Gate::Down(reason) => {
             if state.down.get(link) != Some(&reason) {
-                warn!(link = %link, reason = %reason, "ospfv3 link kernel interface down");
+                warn!(link = %link, reason = %reason, evt = "ospfv3-link-kernel-interface-down", "ospfv3 link kernel interface down");
             }
             next_down.insert(link.to_string(), reason);
             None
         }
         Gate::Up(ifindex) => {
             if state.down.contains_key(link) {
-                info!(link = %link, ifindex, "ospfv3 link kernel interface up");
+                info!(link = %link, ifindex, evt = "ospfv3-link-kernel-interface-up", "ospfv3 link kernel interface up");
             }
             Some(ifindex)
         }

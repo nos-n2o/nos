@@ -685,6 +685,7 @@ pub async fn run(
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
             Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
+                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup",
                 "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
@@ -4159,7 +4160,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;
