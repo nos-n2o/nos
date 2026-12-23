@@ -13696,6 +13696,23 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
     f
 }
 
+/// Waits until an event after `from` matches `pred`, reading the list twice a second: these
+/// phases hold hundreds of thousands of route events, and a 20 ms scan under the store's lock
+/// would starve the stream follower (`Lagged`).
+async fn wait_assembled(
+    r: &Router,
+    from: crate::events::Cursor,
+    what: &str,
+    secs: u64,
+    pred: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+) -> anyhow::Result<()> {
+    crate::poll::until(secs, &format!("{}: {what}", r.name()), || async {
+        r.events.check()?;
+        Ok((r.events.count_since(from, &pred) > 0).then_some(()))
+    })
+    .await
+}
+
 /// A milestone `name` with the field `key` = `value`, `routes` at least `min_routes` and
 /// `parts` at least 2: a chunked snapshot assembled from parts.
 fn assembled_with(
@@ -13906,18 +13923,18 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // The typed milestone of each table's `nos-ribd` (not a log line: the 75 000 `added route`
     // lines overrun the log follower, #838).
     for (t, _) in CHUNKED_TABLES {
-        a.events
-            .next(
-                asm_cur,
-                &format!("router-a: assembled chunked snapshot for {t}"),
-                900,
-                assembled_with(
-                    "rib-chunked-evpn-snapshot-assembled",
-                    ("table", t.to_string()),
-                    7 * 10_000,
-                ),
-            )
-            .await?;
+        wait_assembled(
+            a,
+            asm_cur,
+            &format!("router-a: assembled chunked snapshot for {t}"),
+            900,
+            assembled_with(
+                "rib-chunked-evpn-snapshot-assembled",
+                ("table", t.to_string()),
+                7 * 10_000,
+            ),
+        )
+        .await?;
         log(format!("router-a: assembled chunked snapshot for {t}"));
     }
     // The routes are in each table (REST, not the log: 75 000 `added route`
@@ -14021,18 +14038,18 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .kill_process_matching("router-b", "nos-ribd", &format!("--table {L3_TABLE} "))
         .await?;
-    b.events
-        .next(
-            orig_cur,
-            "router-b's bgpd assembled the chunked Full",
-            300,
-            assembled_with(
-                "bgp-chunked-evpn-snapshot-assembled",
-                ("source", format!("table:{L3_TABLE}")),
-                12_500,
-            ),
-        )
-        .await?;
+    wait_assembled(
+        b,
+        orig_cur,
+        "router-b's bgpd assembled the chunked Full",
+        300,
+        assembled_with(
+            "bgp-chunked-evpn-snapshot-assembled",
+            ("source", format!("table:{L3_TABLE}")),
+            12_500,
+        ),
+    )
+    .await?;
     let _ = crate::logd_mem::sample(&*w, b, "origination").await;
     // Router-b's Full sends router-a nothing when unchanged. Its bgpd processed the Full, so
     // any withdrawal precedes its next KEEPALIVE on the session (one ordered TCP stream):
@@ -14233,18 +14250,18 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
         .await?;
-    a.events
-        .next(
-            asm_cur,
-            "router-a's bgpd assembled the chunked vpn export Full",
-            300,
-            assembled_with(
-                "bgp-chunked-vpn-export-snapshot-assembled",
-                ("table", VPN_TABLE.to_string()),
-                12_500,
-            ),
-        )
-        .await?;
+    wait_assembled(
+        a,
+        asm_cur,
+        "router-a's bgpd assembled the chunked vpn export Full",
+        300,
+        assembled_with(
+            "bgp-chunked-vpn-export-snapshot-assembled",
+            ("table", VPN_TABLE.to_string()),
+            12_500,
+        ),
+    )
+    .await?;
     let _ = crate::logd_mem::sample(&*w, a, "vpn-export-chunked").await;
     a.assert_count_route(&withdrawn, wd_base)?;
     let after = gobgp_vpnv4_count(w).await?;
