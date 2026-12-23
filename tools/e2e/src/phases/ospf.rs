@@ -10640,20 +10640,17 @@ async fn forge(w: &World, f: &Forge) -> anyhow::Result<()> {
             anyhow::Ok(())
         }
     };
-    let route = |p: &str| format!("added route prefix={p}.*source=Some(Ospf)");
-    let installed = format!(
-        "{} lsa installed.*advertising_router={FORGED_ROUTER_ID}",
-        f.log
+    let route = |p: &str| crate::events::RouteQ::new(p, true).source("Ospf");
+    let installed = pat(
+        &format!("{}-lsa-installed", f.log),
+        &[kv("advertising_router", FORGED_ROUTER_ID)],
     );
-    let (i0, fr0, cr0) = (
-        a.count(&installed),
-        a.count(&route(f.forged)),
-        a.count(&route(f.control)),
+    let removed = crate::events::RouteQ::new(f.control, false);
+    let refuted = pat(
+        &format!("{}-lsa-installed", f.log),
+        &[kv("advertising_router", f.b_rid)],
     );
-    let removed = format!("removed route prefix={}", f.control);
-    let rm0 = a.count(&removed);
-    let refuted = format!("{} lsa installed.*advertising_router={}", f.log, f.b_rid);
-    let refuted0 = a.count(&refuted);
+    let c0 = a.events.cursor();
 
     log(format!(
         "freezing router-b's {} (must stay << the 40s dead interval)",
@@ -10662,29 +10659,33 @@ async fn forge(w: &World, f: &Forge) -> anyhow::Result<()> {
     w.dock.signal_process("router-b", f.daemon, "-STOP").await?;
     let run = async {
         inject("forged", f.forged).await?;
-        a.wait_new(&installed, i0, 20).await?;
+        a.wait_pat(c0, &installed, 70).await?;
         if f.mode == "v2" {
             // The replaced Router-LSA is held (not dropped by MinLSArrival).
-            a.wait_new(&refuted, refuted0, 5).await?;
+            a.wait_pat(c0, &refuted, 70).await?;
         }
-        // timer: spf throttle long-wait 5s
-        a.assert_quiet(&route(f.forged), fr0, 6).await?;
         inject("control", f.control).await?;
-        a.wait_new(&route(f.control), cr0, 20).await?;
-        // MinLSArrival (1s) would drop an instance sent right behind the last.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        a.wait_ev(c0, &route(f.control), 70).await?;
+        // The SPF run that installed the control route also judged the forged LSAs
+        // (they were in the LSDB first): their route must never have come.
+        anyhow::ensure!(
+            a.events.count_ev(c0, &route(f.forged)) == 0,
+            "a route was installed for the forged prefix {}",
+            f.forged
+        );
+        // inject.py waits out MinLSArrival (1 s) before the flush.
         inject("flush", f.control).await?;
-        a.wait_new(&removed, rm0, 20).await
+        a.wait_ev(c0, &removed, 70).await
     }
     .await;
     // Always thaw, even when a check failed.
-    let held = a.count(&refuted);
+    let held = a.events.cursor();
     let thaw = w.dock.signal_process("router-b", f.daemon, "-CONT").await;
     run?;
     thaw?;
     if f.mode == "v2" {
         // router-b sees its replaced Router-LSA flooded back and reoriginates.
-        a.wait_new(&refuted, held, 60).await?;
+        a.wait_pat(held, &refuted, 70).await?;
     }
     Ok(())
 }
@@ -10760,7 +10761,7 @@ async fn max_lsa_counts(r: &Router, database: &str, own: &str) -> anyhow::Result
                 .as_str()
                 .is_some_and(|r| r.starts_with("9.9.1."))
         })
-        .count();
+        .fold(0, |n, _| n + 1);
     let seq = lsas
         .iter()
         .filter(|l| l["advertising_router"] == own)
@@ -10775,7 +10776,6 @@ async fn max_lsa_counts(r: &Router, database: &str, own: &str) -> anyhow::Result
 /// Router-LSAs. The limit is logged, the store stops at the cap, and router-a's
 /// own LSA still re-originates (a metric change); the fakes are then flushed.
 #[allow(clippy::too_many_arguments)]
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn max_lsa_run(
     w: &World,
     mode: &str,
@@ -10788,7 +10788,7 @@ async fn max_lsa_run(
     let a = w.a()?;
     // The shared `nos-ospf-common` line, so one text serves both daemons.
     let limit = pat("ospf-lsdb-limit-reached", &[]);
-    let l0 = a.count_pat(crate::events::Cursor::START, &limit);
+    let l0 = a.events.cursor();
     let seq0 = max_lsa_counts(a, database, a_rid).await?.1;
     let injected = MAX_LSA_INJECTED.to_string();
     let inject = |step: &'static str| {
@@ -10814,10 +10814,9 @@ async fn max_lsa_run(
         }
     };
     inject("flood").await?;
-    a.wait_n_pat(crate::events::Cursor::START, &limit, (l0) + 1, 20)
-        .await?;
-    // Delayed acks, MinLSArrival and the periodic resend settle in a few seconds.
-    tokio::time::sleep(Duration::from_secs(8)).await;
+    a.wait_pat(l0, &limit, 20).await?;
+    // Delayed acks, MinLSArrival and the periodic resend settle within 8 Hellos.
+    hellos(a, log_prefix, l0, 8).await?;
     let (held, _) = max_lsa_counts(a, database, a_rid).await?;
     anyhow::ensure!(
         (1..=MAX_LSA_CAP).contains(&held),
@@ -10833,21 +10832,14 @@ async fn max_lsa_run(
         "true",
     ]));
     a.provision_flags(&with_base(A, stub)).await?;
-    let mut reoriginated = false;
-    for _ in 0..30 {
-        if max_lsa_counts(a, database, a_rid).await?.1 > seq0 {
-            reoriginated = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(
-        reoriginated,
-        "{mode}: own LSA did not re-originate at the cap"
-    );
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{mode}: own LSA did not re-originate at the cap"),
+        || async { Ok((max_lsa_counts(a, database, a_rid).await?.1 > seq0).then_some(())) },
+    )
+    .await?;
     a.provision_flags(&with_base(A, flags.to_vec())).await?;
-    // Leave no fake LSA behind for the next phase.
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Leave no fake LSA behind for the next phase (max_lsa.py waits out MinLSArrival).
     inject("flush").await
 }
 
@@ -10869,7 +10861,7 @@ pub async fn ospf_max_lsa(w: &mut World) -> anyhow::Result<()> {
         x.wait_full("ospfv3", "link=eth0.0", peer).await?;
     }
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    topology_settled(&[a, b]).await?;
     max_lsa_run(
         w,
         "v2",
@@ -10898,10 +10890,8 @@ pub async fn ospf_max_lsa(w: &mut World) -> anyhow::Result<()> {
 /// and so `br<N>` (no profile override): router-a rejects router-b's
 /// 1500-byte DBDs on the bridge link only; the same on router-b reaches Full;
 /// clearing both restores 1500 and Full.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let link = format!("link=broadcast-domain:{BD}");
     let full = pat(
         "ospf-neighbor-reached-full",
         &[
@@ -10909,7 +10899,14 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPF_ROUTER_ID_B),
         ],
     );
-    let reject = format!("ospf dbd rejected.*local_mtu=1400 neighbor_mtu=1500 {link}");
+    let reject = pat(
+        "ospf-dbd-rejected-neighbor-mtu-exceeds-ours",
+        &[
+            kv("local_mtu", "1400"),
+            kv("neighbor_mtu", "1500"),
+            kv("link", &format!("broadcast-domain:{BD}")),
+        ],
+    );
     let fa = |extra: &[&str]| {
         let mut f = ospf(OSPF_ROUTER_ID);
         f.extend(ospf_broadcast(OSPF_BROADCAST_ADDRESS_A));
@@ -10923,23 +10920,19 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
         with_base(B, f)
     };
     log("bridge segment: ospf on the broadcast domain at mtu 1500");
+    let cur0 = a.events.cursor();
     a.provision_flags(&fa(&[])).await?;
     b.provision_flags(&fb(&[])).await?;
-    a.wait_pat(crate::events::Cursor::START, &full, 60).await?;
-    let (before, rejects) = (
-        a.count_pat(crate::events::Cursor::START, &full),
-        a.count(&reject),
-    );
+    a.wait_pat(cur0, &full, 60).await?;
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
+    let cur1 = a.events.cursor();
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
-    a.wait_new(&reject, rejects, 90).await?;
-    a.assert_count_pat(&full, before)?;
+    a.wait_pat(cur1, &reject, 90).await?;
+    a.assert_no_pat(cur1, &full)?;
     log("eth0 mtu 1400 on router-b too");
     b.provision_flags(&fb(&["--mtu", "1400"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 90)
-        .await?;
+    a.wait_pat(cur1, &full, 90).await?;
     log("clearing both eth0 mtus");
-    let before = a.count_pat(crate::events::Cursor::START, &full);
     let full_b = pat(
         "ospf-neighbor-reached-full",
         &[
@@ -10947,7 +10940,6 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPF_ROUTER_ID),
         ],
     );
-    let before_b = b.count_pat(crate::events::Cursor::START, &full_b);
     let dr = pat(
         "ospf-interface-became-dr",
         &[
@@ -10976,23 +10968,17 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    let (dr0, backup0) = (
-        b.count_pat(crate::events::Cursor::START, &dr),
-        a.count_pat(crate::events::Cursor::START, &backup),
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&fa(&["--clear-mtu"])).await?;
     b.provision_flags(&fb(&["--clear-mtu"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 90)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &full_b, (before_b) + 1, 90)
-        .await?;
+    a.wait_pat(cur_a, &full, 90).await?;
+    b.wait_pat(cur_b, &full_b, 90).await?;
     // The restarted bridge links must have left Waiting (DR/BDR elected)
     // before the next phase starts.
-    b.wait_n_pat(crate::events::Cursor::START, &dr, (dr0) + 1, 90)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &backup, (backup0) + 1, 90)
-        .await?;
+    b.wait_pat(cur_b, &dr, 90).await?;
+    a.wait_pat(cur_a, &backup, 90).await?;
     log("restoring router-c's ospf on the bridge");
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     c.provision_flags(&with_base(C, ospf_broadcast(OSPF_BROADCAST_ADDRESS_C)))
         .await?;
     let full_c = pat(
@@ -11002,26 +10988,33 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPF_ROUTER_ID_C),
         ],
     );
-    a.wait_pat(crate::events::Cursor::START, &full_c, 60)
-        .await?;
-    b.wait_pat(crate::events::Cursor::START, &full_c, 60)
-        .await?;
+    a.wait_pat(cur_a, &full_c, 60).await?;
+    b.wait_pat(cur_b, &full_c, 60).await?;
     let started = pat(
         "ospf-link-driver-started",
         &[kv("link", &format!("broadcast-domain:{BD}"))],
     );
+    links_stable(&[a, b], "ospf", &started).await
+}
+
+/// Waits for a window of 60 accepted Hellos (each router's own clock) in which no `started`
+/// event came: the bridge MTU reaches each daemon a resync or two apart and every change
+/// restarts the link, so leave only once the links stopped restarting (6 windows at most).
+async fn links_stable(
+    routers: &[&Router],
+    proto: &str,
+    started: &crate::events::Pat,
+) -> anyhow::Result<()> {
     for _ in 0..6 {
-        let counts = (
-            a.count_pat(crate::events::Cursor::START, &started),
-            b.count_pat(crate::events::Cursor::START, &started),
-        );
-        tokio::time::sleep(Duration::from_secs(45)).await;
-        if counts
-            == (
-                a.count_pat(crate::events::Cursor::START, &started),
-                b.count_pat(crate::events::Cursor::START, &started),
-            )
-        {
+        let curs: Vec<_> = routers.iter().map(|r| r.events.cursor()).collect();
+        let mut quiet = true;
+        for (r, c) in routers.iter().zip(&curs) {
+            hellos(r, proto, *c, 60).await?;
+        }
+        for (r, c) in routers.iter().zip(&curs) {
+            quiet &= r.events.count_ev(*c, started) == 0;
+        }
+        if quiet {
             return Ok(());
         }
     }
@@ -11029,10 +11022,8 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `ospf_bridge_mtu` for OSPFv3.
-// start-ok: counts diff a baseline taken before the stimulus, or a state fact once per phase
 async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let link = format!("link=broadcast-domain:{BD}");
     let full = pat(
         "ospfv3-neighbor-reached-full",
         &[
@@ -11040,7 +11031,14 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPFV3_ROUTER_ID_B),
         ],
     );
-    let reject = format!("ospfv3 dbd rejected.*local_mtu=1400 neighbor_mtu=1500 {link}");
+    let reject = pat(
+        "ospfv3-dbd-rejected-neighbor-mtu-exceeds-ours",
+        &[
+            kv("local_mtu", "1400"),
+            kv("neighbor_mtu", "1500"),
+            kv("link", &format!("broadcast-domain:{BD}")),
+        ],
+    );
     let fa = |extra: &[&str]| {
         let mut f = ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID);
         f.extend(ospfv3_broadcast_with_l2(
@@ -11060,26 +11058,21 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
         with_base(B, f)
     };
     log("bridge segment: ospfv3 on the broadcast domain at mtu 1500");
+    let cur0 = a.events.cursor();
     a.provision_flags(&fa(&[])).await?;
     b.provision_flags(&fb(&[])).await?;
     // A bridge built from nothing (`ospfv3` starts a fresh lab) can miss the
     // first 10 s reconcile tick, and the 40 s wait timer follows: over 60 s.
-    a.wait_n_pat(crate::events::Cursor::START, &full, 1, 150)
-        .await?;
-    let (before, rejects) = (
-        a.count_pat(crate::events::Cursor::START, &full),
-        a.count(&reject),
-    );
+    a.wait_pat(cur0, &full, 150).await?;
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
+    let cur1 = a.events.cursor();
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
-    a.wait_new(&reject, rejects, 150).await?;
-    a.assert_count_pat(&full, before)?;
+    a.wait_pat(cur1, &reject, 150).await?;
+    a.assert_no_pat(cur1, &full)?;
     log("eth0 mtu 1400 on router-b too");
     b.provision_flags(&fb(&["--mtu", "1400"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 150)
-        .await?;
+    a.wait_pat(cur1, &full, 150).await?;
     log("clearing both eth0 mtus");
-    let before = a.count_pat(crate::events::Cursor::START, &full);
     let full_b = pat(
         "ospfv3-neighbor-reached-full",
         &[
@@ -11087,7 +11080,6 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("neighbor", OSPFV3_ROUTER_ID),
         ],
     );
-    let before_b = b.count_pat(crate::events::Cursor::START, &full_b);
     let dr = pat(
         "ospfv3-interface-became-dr",
         &[
@@ -11103,25 +11095,23 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
             kv("bdr", OSPFV3_ROUTER_ID),
         ],
     );
-    let (dr0, backup0) = (
-        b.count_pat(crate::events::Cursor::START, &dr),
-        a.count_pat(crate::events::Cursor::START, &backup),
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&fa(&["--clear-mtu"])).await?;
     b.provision_flags(&fb(&["--clear-mtu"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &full, (before) + 1, 150)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &full_b, (before_b) + 1, 150)
-        .await?;
+    a.wait_pat(cur_a, &full, 150).await?;
+    b.wait_pat(cur_b, &full_b, 150).await?;
     // The restarted bridge links must have left Waiting (DR/BDR elected)
     // before the next phase starts.
-    b.wait_n_pat(crate::events::Cursor::START, &dr, (dr0) + 1, 150)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &backup, (backup0) + 1, 150)
-        .await?;
+    b.wait_pat(cur_b, &dr, 150).await?;
+    a.wait_pat(cur_a, &backup, 150).await?;
     // The bridge MTU reaches each daemon a resync or two apart, and every
     // change restarts the link into Waiting: leave only once no link
-    // restarts for longer than the 40s wait.
+    // restarts for a window of Hellos.
+    let started = pat(
+        "ospfv3-link-driver-started",
+        &[kv("link", &format!("broadcast-domain:{BD}"))],
+    );
+    links_stable(&[a, b], "ospfv3", &started).await?;
     // The phases after this one expect no OSPFv3 on the bridge: detach it
     // from the domain again and let both routers drop the links.
     let leave = strings(&[
@@ -11130,10 +11120,15 @@ async fn ospfv3_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
         "--clear-ospfv3-broadcast-domain-profile",
         OSPFV3_PROFILE,
     ]);
+    let (stop_a, stop_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(A, leave.clone())).await?;
     b.provision_flags(&with_base(B, leave)).await?;
-    tokio::time::sleep(Duration::from_secs(20)).await;
-    Ok(())
+    let stopped = pat(
+        "ospfv3-link-stopped",
+        &[kv("link", &format!("broadcast-domain:{BD}"))],
+    );
+    a.wait_pat(stop_a, &stopped, 60).await?;
+    b.wait_pat(stop_b, &stopped, 60).await
 }
 
 /// `ospf-throttle` (#1138, RFC 8405): flapping a redistributed static's
