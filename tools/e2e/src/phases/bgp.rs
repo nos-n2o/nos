@@ -2837,20 +2837,26 @@ async fn as_set_export_policy(w: &mut World) -> anyhow::Result<()> {
     log("export policy matching the flat form `ASN_B` must not match the set member");
     let applied = a.events.cursor();
     let loop_before = b.count_ev(&looped);
-    a.provision(&flags("set-flat-match", &negative)).await?;
+    // The marker static goes in the same commit: a provision of its own later would reset
+    // the peer-group's export policy.
+    let marker = marker_prefix(10);
+    let marker_q = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!("learned route for {marker} into adj-rib-in")],
+    );
+    let marker_base = b.count_route(&marker_q);
+    let mut with_marker = flags("set-flat-match", &negative);
+    with_marker.extend([
+        "--static-route",
+        &marker,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+    ]);
+    a.provision(&with_marker).await?;
     // #629: the export policy is swapped in place and the aggregate withdrawn.
     a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
     log("a marker route behind the swap reaches router-b, the aggregate does not");
-    let marker_q = crate::events::RouteQ::keys(
-        "adj-rib-in-learned",
-        [format!(
-            "learned route for {} into adj-rib-in",
-            marker_prefix(10)
-        )],
-    );
-    let marker_base = b.count_ev(&marker_q);
-    let marker = a.add_marker_static(10).await?;
     b.assert_absent_after_q(&marker_q, marker_base, &looped, loop_before)
         .await?;
     a.provision(&["--remove-static-route", &marker]).await?;
