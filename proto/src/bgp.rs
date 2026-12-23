@@ -364,6 +364,11 @@ pub struct PeerSummary {
     #[serde(default)]
     #[view(text)]
     pub default_originate: Option<String>,
+    /// ROUTE-REFRESH requests the peer may still send before the limiter drops
+    /// one (burst 2, one token back per 10 s; the fewest over the families asked, #2051).
+    #[serde(default)]
+    #[view(unit = count)]
+    pub refresh_tokens: Option<u32>,
 }
 
 /// A peer's RFC 4724 / RFC 8538 graceful restart capability.

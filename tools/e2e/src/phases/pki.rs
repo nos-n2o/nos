@@ -948,7 +948,7 @@ async fn check_uids(w: &World) -> anyhow::Result<()> {
     // cannot be a typed event.
     a.wait_n_route(
         &crate::events::RouteQ::keys(
-            "starting",
+            "process-starting",
             [
                 "starting process=nos-configd program=/usr/local/bin/nos-configd".to_string(),
                 "uid=10001 gid=991".to_string(),

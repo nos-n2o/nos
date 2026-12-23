@@ -5623,7 +5623,7 @@ impl Host for LinkManager {
 
     async fn down(&self, peer: IpAddr, interface: Option<String>, diag: BfdDiag) {
         let IpAddr::V6(peer) = peer else { return };
-        info!(peer = %peer, interface = ?interface, diag = %diag, evt_key = "*", evt = "bfd-session-down", "ospfv3: bfd session down");
+        info!(peer = %peer, interface = ?interface, diag = %diag, evt_key = "*", evt = "ospfv3-bfd-session-down", "ospfv3: bfd session down");
         // The session is scoped by interface: the same fe80:: on another link is another neighbor.
         for entry in self.links.lock().await.values() {
             if interface

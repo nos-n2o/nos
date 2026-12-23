@@ -2661,7 +2661,7 @@ impl Host for LinkManager {
 
     async fn down(&self, peer: IpAddr, _interface: Option<String>, diag: BfdDiag) {
         let IpAddr::V4(peer) = peer else { return };
-        info!(peer = %peer, diag = %diag, evt = "bfd-session-down", "ospf: bfd session down");
+        info!(peer = %peer, diag = %diag, evt = "ospf-bfd-session-down", "ospf: bfd session down");
         for entry in self.links.lock().await.values() {
             let _ = entry.commands.send(LinkCommand::BfdDown(peer));
         }

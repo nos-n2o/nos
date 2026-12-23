@@ -545,6 +545,7 @@ async fn resync(
     sessions.set_aggregates(own.aggregates.clone()).await;
     sessions.set_vpn_vrfs(vpn_vrfs).await;
     sessions.set_rtc_membership(rtc_membership).await;
+    config::applied(version);
     pending
 }
 

@@ -936,6 +936,7 @@ impl Router {
         .map(|(_, body)| body)
     }
 
+    // start-ok: a state fact (Full) true since attach; callers wait once per router
     /// Waits for the typed event "`protocol` neighbor `neighbor` on `link` reached Full"
     /// (any time since attach: like the log wait it replaces, #2035).
     pub async fn wait_ospf_full(
@@ -975,6 +976,7 @@ impl Router {
         .await
     }
 
+    // start-ok: any time since attach: the route is a state fact
     /// Waits for the typed `RouteChanged` event of `prefix` (any time since attach, like
     /// the log wait it replaces). `source` is matched inside the source name, `None`
     /// fields are not checked.
@@ -1007,6 +1009,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: an LSA stays once flooded
     /// Waits for a typed `OspfLsa` event (any time since attach, like the log wait it
     /// replaces); `None` fields are not checked.
     pub async fn wait_lsa(
@@ -1064,6 +1067,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: a neighbor state reached, once per phase
     /// Waits for a typed `OspfNeighborState` event (`state`: `init`, `two-way`, `down`);
     /// the link is taken as the old log pattern spelled it.
     pub async fn wait_neighbor_state(
@@ -1091,6 +1095,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: a role reached, once per phase
     /// Waits for a typed `OspfInterfaceRole` event; `dr` and `bdr` are checked when given.
     pub async fn wait_role(
         &self,
@@ -1312,6 +1317,7 @@ impl Router {
         self.events.last_field(name, want, field)
     }
 
+    // start-ok: count helper: callers diff two counts
     /// Route events matching `q` since attach.
     pub fn count_route(&self, q: &crate::events::RouteQ) -> usize {
         self.events.count_q(crate::events::Cursor::START, q)
@@ -1364,6 +1370,7 @@ impl Router {
         .await
     }
 
+    // start-ok: count helper: callers diff two counts
     /// The events matching `q` since attach (a `Pat` or a `RouteQ`).
     pub fn count_ev(&self, q: &dyn crate::events::EvQ) -> usize {
         self.events.count_ev(crate::events::Cursor::START, q)
@@ -1403,6 +1410,7 @@ impl Router {
         clippy::needless_pass_by_value,
         reason = "a call site passes a temporary `pat(..)`"
     )]
+    // start-ok: count helper: callers diff two counts
     pub fn assert_count_pat(&self, p: impl crate::events::AsPat, was: usize) -> anyhow::Result<()> {
         let (name, want) = p.parts();
         let n = self.count_pat(crate::events::Cursor::START, (name, want));
@@ -1574,6 +1582,7 @@ impl Router {
         Ok(())
     }
 
+    // start-ok: count helper: callers diff two counts
     /// How many times a BGP session of this router reached Established (typed
     /// `BgpSession` events since attach): the typed twin of counting the log line.
     pub fn count_established(&self) -> usize {
@@ -1641,6 +1650,67 @@ impl Router {
             self.name()
         );
         Ok(())
+    }
+
+    /// "The daemon applied the config, then nothing happened" (#2051): waits for the first
+    /// `ConfigCommitted` after `from` (commit N), then for `daemon`'s (`nos-bgpd`, a prefix of
+    /// the event source) `config-applied` with commit >= N, and fails when an event `bad`
+    /// accepts sits between `from` and that marker. One daemon's events are in one queue,
+    /// so the marker proves its `bad` would already be there. `secs` is the failure bound.
+    #[allow(
+        dead_code,
+        reason = "first callers land with the bgp.rs conversion (#2051)"
+    )]
+    pub async fn quiet_after_commit(
+        &self,
+        from: crate::events::Cursor,
+        daemon: &str,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        let c = self
+            .events
+            .next(from, "ConfigCommitted", secs, |e| {
+                matches!(e.kind, nos_proto::EventKind::ConfigCommitted { .. })
+            })
+            .await?;
+        let nos_proto::EventKind::ConfigCommitted { commit: n } = c.ev.kind else {
+            unreachable!("matched above")
+        };
+        self.events
+            .none_before(
+                from,
+                &format!("{daemon} config-applied commit>={n}"),
+                secs,
+                bad,
+                |e| {
+                    e.source.starts_with(daemon)
+                        && matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                        if name == "config-applied"
+                            && fields.iter().any(|(k, v)| {
+                                k == "commit" && v.parse::<u64>().is_ok_and(|v| v >= n)
+                            }))
+                },
+            )
+            .await
+    }
+
+    /// Waits until the peer's ROUTE-REFRESH limiter is back at its burst (`refresh_tokens`
+    /// of `/v1/bgp/summary`, #2051): the next request will not be dropped. State, not time.
+    #[allow(
+        dead_code,
+        reason = "first callers land with the bgp.rs conversion (#2051)"
+    )]
+    pub async fn wait_refresh_burst(&self, peer: &str) -> anyhow::Result<()> {
+        self.wait_state("/v1/bgp/summary", 60, |v| {
+            let rows = v.as_array().cloned().unwrap_or_default();
+            rows.iter().any(|p| {
+                p["remote_address"].as_str() == Some(peer)
+                    && p["refresh_tokens"].as_u64() == Some(2)
+            })
+        })
+        .await
+        .map(drop)
     }
 
     /// No BGP session reaches Established over `dials` connect attempts of this router

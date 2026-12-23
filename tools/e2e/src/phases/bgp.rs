@@ -2321,9 +2321,7 @@ pub async fn policy(w: &mut World) -> anyhow::Result<()> {
     b.assert_quiet(&learned(), before, 6).await?;
 
     log("reverting router-b's import policy to the accept-all default");
-    // timer: the peer's RefreshLimiter (burst 2, one per 10 s) drops a third ROUTE-REFRESH
-    // request sent too soon; that was the `policy` flake (#2035): space the revert out.
-    refresh_gap().await;
+    a.wait_refresh_burst(IP_B.s()).await?;
     let after = b.count(&learned());
     b.provision::<&str>(&[]).await?;
     b.wait_new(&learned(), after, 60).await?;

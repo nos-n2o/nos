@@ -624,6 +624,7 @@ async fn resync(
                 }
                 changed
             });
+            config::applied(version);
         }
         Err(e) => {
             warn!(table = %table, error = %e, "failed to fetch running config, keeping previous RIB");

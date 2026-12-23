@@ -7979,7 +7979,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
-            "starting",
+            "process-starting",
             [
                 "starting process=nos-ribd".to_string(),
                 "sandbox=/usr/local/bin/nos-sandbox-exec".to_string(),
@@ -7999,7 +7999,10 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-relayd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
     a.assert_count_route(
-        &crate::events::RouteQ::keys("exited", ["exited".to_string(), "signal: 31".to_string()]),
+        &crate::events::RouteQ::keys(
+            "process-exited",
+            ["exited".to_string(), "signal: 31".to_string()],
+        ),
         0,
     )?;
     Ok(())

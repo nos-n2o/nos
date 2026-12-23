@@ -2437,6 +2437,7 @@ fn to_peer_summary(
         last_notification_received: c.last_received,
         last_reset_reason: c.last_reset,
         flap_count: c.flaps,
+        refresh_tokens: Some(c.refresh_tokens),
         received_prefixes: established
             .then(|| rib.received_prefixes(slot.peer.remote_address))
             .flatten()
