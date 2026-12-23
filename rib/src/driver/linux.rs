@@ -1437,7 +1437,7 @@ impl LinuxRibDriver {
                 slots,
                 table_id,
                 weights = ?weights,
-                "replaced nexthop group"
+                evt_key = "*", evt = "replaced-nexthop-group", "replaced nexthop group"
             );
             done.push((gid, slots));
         }
@@ -1580,6 +1580,7 @@ impl LinuxRibDriver {
             to_add = to_add.len(),
             to_remove = to_remove.len(),
             held,
+            evt = "reconciling-kernel-routes",
             "reconciling kernel routes"
         );
 

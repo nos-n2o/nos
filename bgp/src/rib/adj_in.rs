@@ -531,7 +531,7 @@ impl BgpRib {
         // ponytail: shares the first-AS limiter, so one noisy kind can mute
         // the other for `FIRST_AS_WARN_EVERY`; a separate map if that bites.
         if let Some(suppressed) = self.first_as_warn_due(from) {
-            warn!(peer = %from, suppressed, "bgp update carries a family not negotiated on this session, ignored");
+            warn!(peer = %from, suppressed, evt = "update-family-not-negotiated-ignored", "bgp update carries a family not negotiated on this session, ignored");
         }
         Some(u)
     }
@@ -706,14 +706,14 @@ impl BgpRib {
             } else if stray_confed {
                 warn!(
                     peer = %from, as_path = ?attrs.as_path,
-                    "treating bgp update as withdraw: as_path has confederation segments from outside the confederation"
+                    evt = "update-withdrawn-confederation-segments-outside", "treating bgp update as withdraw: as_path has confederation segments from outside the confederation"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
             } else if first_as_forged {
                 if let Some(suppressed) = self.first_as_warn_due(from) {
                     warn!(
                         peer = %from, expected = peer_as, as_path = ?attrs.as_path, suppressed,
-                        "treating bgp update as withdraw: first AS of as_path is not the peer's AS"
+                        evt = "update-withdrawn-first-as-forged", "treating bgp update as withdraw: first AS of as_path is not the peer's AS"
                     );
                 }
                 self.withdraw_announced(from, update, &announced, &mut touched);
@@ -729,7 +729,7 @@ impl BgpRib {
                 // replaces (implicitly withdraws) an earlier one.
                 warn!(
                     peer = %from, as_path = ?attrs.as_path,
-                    "dropping bgp update: as_path already contains our own asn (loop prevention)"
+                    evt = "dropping-update-as-path-contains-own-asn", "dropping bgp update: as_path already contains our own asn (loop prevention)"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
             } else if let Some(role) = unicast
@@ -754,7 +754,7 @@ impl BgpRib {
                 bump(&mut self.stats_mut(from).originator, 1);
                 warn!(
                     peer = %from, originator_id = ?attrs.originator_id,
-                    "dropping bgp update: originator_id is our own router-id (rfc 4456 reflection loop prevention)"
+                    evt = "dropping-update-originator-id-is-own-router-id", "dropping bgp update: originator_id is our own router-id (rfc 4456 reflection loop prevention)"
                 );
                 self.withdraw_announced(from, update, &announced, &mut touched);
             } else {

@@ -2773,6 +2773,7 @@ fn parse_update(
     // batch -> an MP_UNREACH batch), and the attributes are dropped.
     if announcing && update.attributes.is_none() {
         warn!(
+            evt = "malformed-update-attributes-treated-as-withdraw",
             "malformed UPDATE path attributes: treating announced routes as withdrawn (RFC 7606)"
         );
         let count = update.nlri.len()

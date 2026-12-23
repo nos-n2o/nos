@@ -275,7 +275,7 @@ pub async fn supervise_one(
         let mut child = match command.spawn() {
             Ok(child) => {
                 // The child inherits our MDWE (set once at start, irrevocable).
-                info!(process = %spec.name, pid = child.id(), mdwe = mdwe_active(), "spawned");
+                info!(process = %spec.name, pid = child.id(), mdwe = mdwe_active(), evt = "process-spawned", "spawned");
                 child
             }
             Err(e) => {

@@ -457,7 +457,7 @@ impl FullStaging {
                         table = %table,
                         routes = all.len(),
                         parts,
-                        "assembled chunked bgp route snapshot"
+                        evt = "assembled-chunked-bgp-route-snapshot", "assembled chunked bgp route snapshot"
                     );
                     out.push(BgpRouteUpdate::Full(all));
                 }

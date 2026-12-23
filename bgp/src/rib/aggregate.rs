@@ -164,12 +164,14 @@ impl BgpRib {
         }
         let flipped = new.is_some() != old.is_some();
         if let Some(route) = new {
+            let change = if flipped { "activated" } else { "updated" };
             info!(
                 aggregate = %prefix,
                 contributors = a.contributors.len(),
                 as_set = a.cfg.as_set,
-                "bgp: aggregate {}",
-                if flipped { "activated" } else { "updated" }
+                change = %change,
+                evt = "aggregate-changed",
+                "bgp: aggregate {change}"
             );
             self.aggregated.insert(prefix, route);
         } else {
