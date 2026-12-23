@@ -326,7 +326,7 @@ where
                     .filter_map(|r| entry(import, &vrf, r))
                     .map(|e| (e, 0))
                     .collect();
-                info!(table = %ctx.table(), from = %from, vrf = %vrf, offered = routes.len(), leaked = entries.len(), "leaked routes snapshot");
+                info!(table = %ctx.table(), from = %from, vrf = %vrf, offered = routes.len(), leaked = entries.len(), evt = "leaked-routes-snapshot", "leaked routes snapshot");
                 applied = true;
                 vec![IgpUpdate::Full(entries)]
             }

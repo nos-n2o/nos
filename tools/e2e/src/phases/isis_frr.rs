@@ -10,6 +10,7 @@ use super::frr::{frr_dump_on_err, frr_start, frr_until};
 use super::ospf::with_base;
 use super::ospf_frr::eth1;
 use crate::consts::*;
+use crate::events::pat;
 use crate::router::{log, strings, A};
 use crate::world::World;
 
@@ -642,7 +643,10 @@ pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
     let steps = async {
         a.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
         log("our LSP refreshes every 9 s: the sequence climbs and no adjacency flaps");
-        let flaps = a.count("isis adjacency down");
+        let flaps = a.count_pat(
+            crate::events::Cursor::START,
+            pat("isis-adjacency-down", &[]),
+        );
         a.wait_state(SHOW_DATABASE, 60, |v| {
             rows(v).iter().any(|r| {
                 r["lsp_id"].as_str().is_some_and(|i| i.starts_with(NOS_SID))
@@ -655,7 +659,10 @@ pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
         anyhow::ensure!(
-            a.count("isis adjacency down") == flaps,
+            a.count_pat(
+                crate::events::Cursor::START,
+                pat("isis-adjacency-down", &[])
+            ) == flaps,
             "an adjacency flapped while our LSP refreshed"
         );
 

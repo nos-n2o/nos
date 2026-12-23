@@ -154,7 +154,7 @@ async fn session(
             .as_ref()
             .is_none_or(|s| s.gateway_dr != now.gateway_dr || s.ipmg_df != now.ipmg_df)
         {
-            info!(domain = %domain, peg_dr = ?now.gateway_dr, ipmg_df = ?now.ipmg_df, "oism roles");
+            info!(domain = %domain, peg_dr = ?now.gateway_dr, ipmg_df = ?now.ipmg_df, evt = "oism-roles", "oism roles");
         }
         sent = Some(now.clone());
         let mut tenant_changed = false;

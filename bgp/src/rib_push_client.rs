@@ -165,7 +165,7 @@ async fn connect(
         warn!(table = %table, "failed to send initial bgp route snapshot to nos-ribd, retrying");
         return None;
     }
-    debug!(table = %table, routes = mirror.len(), "sent initial bgp route snapshot to nos-ribd");
+    debug!(table = %table, routes = mirror.len(), evt = "sent-initial-bgp-route-snapshot", "sent initial bgp route snapshot to nos-ribd");
     Some(Conn {
         table: table.to_string(),
         writer,

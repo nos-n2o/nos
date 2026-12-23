@@ -611,6 +611,7 @@ fn desired(
             None => {
                 debug!(
                     vni = r.vni,
+                    evt = "imet-ignored-no-ingress-replication-pmsi-endpoint",
                     "imet ignored: no ingress-replication PMSI endpoint"
                 );
                 Vec::new()
@@ -669,7 +670,7 @@ fn warn_foreign_gateways(g: &mut Inner, keys: &[EvpnKey], domain: &str) {
         .collect();
     for (pe, mac) in found {
         if g.gateway_warned.insert((pe, mac)) {
-            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), evt = "default-gateway-mac-differs-from-the-local-anycast-gateway-mac", "default gateway mac differs from the local anycast gateway mac");
+            warn!(domain = %domain, pe = %pe, mac = %fmt_mac(mac), "default gateway mac differs from the local anycast gateway mac");
         }
     }
 }
@@ -1539,7 +1540,7 @@ impl Fdb {
             )
         });
         if o.suppress != g.ipmg_suppress {
-            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), "oism ipmg non-df suppression changed");
+            info!(domain = %self.domain, pes = %join_ips(&o.suppress.iter().copied().collect::<Vec<_>>()), evt = "oism-ipmg-non-df-suppression-changed", "oism ipmg non-df suppression changed");
             let changed: BTreeSet<IpAddr> = o
                 .suppress
                 .symmetric_difference(&g.ipmg_suppress)
@@ -1566,7 +1567,7 @@ impl Fdb {
             if let Err(e) = self.driver.set_ipmg_relay(vni, &peers, target).await {
                 debug!(domain = %self.domain, error = %e, "could not set the oism ipmg relay yet, retrying");
             } else if g.relay_peers != peers {
-                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), "oism ipmg relay set");
+                info!(domain = %self.domain, peers = %join_ips(&o.relay_peers), target = %vxlan_name(target), evt = "oism-ipmg-relay-set", "oism ipmg relay set");
                 g.relay_peers = peers;
             }
         }
@@ -2180,7 +2181,7 @@ impl Fdb {
             for esi in &stale {
                 info!(domain = %self.domain, esi = %format_esi(esi),
                     pes = %g.ads.get(esi).map_or_default(|a| a.pes.iter().map(ToString::to_string).collect::<Vec<_>>().join(",")),
-                    evt = "segment-per-es-a-d-changed", "segment per-es a-d changed"
+                    "segment per-es a-d changed"
                 );
             }
             keys.extend(
@@ -2511,7 +2512,7 @@ impl Fdb {
         }
         let over = g.cand.len() > n;
         if over && !g.ceiling_warned {
-            warn!(domain = %self.domain, max = n, "remote mac ceiling reached");
+            warn!(domain = %self.domain, max = n, evt = "remote-mac-ceiling-reached", "remote mac ceiling reached");
         }
         g.ceiling_warned = over;
     }
@@ -2689,43 +2690,43 @@ impl Fdb {
                     vlan: Some(vlan),
                 },
             ) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, vlan = *vlan, "remote mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, vlan = *vlan, evt_key = format!("domain={} mac={} vtep={vtep} vlan={vlan}", self.domain, format_mac(*mac)), evt = "remote-mac-installed", "remote mac installed");
                 true
             }
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = format!("domain={} mac={} vtep={vtep}", self.domain, format_mac(*mac)), evt = "remote-mac-installed", "remote mac installed");
                 true
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = "*", evt = "vxlan-mac-installed", "vxlan mac installed");
                 true
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), "remote mac group installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), evt_key = "*", evt = "remote-mac-group-installed", "remote mac group installed");
                 true
             }
             (Ok(()), Installed::Neigh { mac, ip, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, "remote neighbour installed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, evt_key = "*", evt = "remote-neighbour-installed", "remote neighbour installed");
                 true
             }
             (Ok(()), Installed::Flood { vtep }) => {
-                info!(domain = %self.domain, vtep = %vtep, "flood entry installed");
+                info!(domain = %self.domain, vtep = %vtep, evt_key = "*", evt = "flood-entry-installed", "flood entry installed");
                 true
             }
             (Ok(()), Installed::PmsiFlood { vni, vtep }) => {
-                info!(domain = %self.domain, vni = *vni, vtep = %vtep, "oism pmsi flood entry installed");
+                info!(domain = %self.domain, vni = *vni, vtep = %vtep, evt = "oism-pmsi-flood-entry-installed", "oism pmsi flood entry installed");
                 true
             }
             (Ok(()), Installed::SegmentMac { mac, port }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac pinned");
+                info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, evt = "remote-mac-pinned", "remote mac pinned");
                 true
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
-                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb installed");
+                info!(domain = %self.domain, group = %group, vtep = %vtep, evt_key = "*", evt = "remote-mdb-installed", "remote mdb installed");
                 true
             }
             (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
-                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port installed");
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), evt_key = "*", evt = "remote-mdb-port-installed", "remote mdb port installed");
                 true
             }
             (
@@ -2797,16 +2798,16 @@ impl Fdb {
         };
         match (res, i) {
             (Ok(()), Installed::Mac { mac, vtep, .. }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "remote mac removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = format!("domain={} mac={} vtep={vtep}", self.domain, format_mac(*mac)), evt = "remote-mac-removed", "remote mac removed");
             }
             (Ok(()), Installed::VxlanMac { mac, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, "vxlan mac removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vtep = %vtep, evt_key = "*", evt = "vxlan-mac-removed", "vxlan mac removed");
             }
             (Ok(()), Installed::MacGroup { mac, vteps }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), "remote mac group removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), vteps = %join_ips(vteps), evt_key = "*", evt = "remote-mac-group-removed", "remote mac group removed");
             }
             (Ok(()), Installed::Neigh { mac, ip, vtep }) => {
-                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, "remote neighbour removed");
+                info!(domain = %self.domain, mac = %format_mac(*mac), ip = %ip, vtep = %vtep, evt_key = "*", evt = "remote-neighbour-removed", "remote neighbour removed");
             }
             (Ok(()), Installed::Flood { vtep }) => {
                 info!(domain = %self.domain, vtep = %vtep, "flood entry removed");
@@ -2818,10 +2819,10 @@ impl Fdb {
                 info!(domain = %self.domain, mac = %format_mac(*mac), port = %port, "remote mac unpinned");
             }
             (Ok(()), Installed::Group { group, vtep, .. }) => {
-                info!(domain = %self.domain, group = %group, vtep = %vtep, "remote mdb removed");
+                info!(domain = %self.domain, group = %group, vtep = %vtep, evt_key = "*", evt = "remote-mdb-removed", "remote mdb removed");
             }
             (Ok(()), Installed::VxlanPortGroup { group, .. }) => {
-                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), "remote mdb port removed");
+                info!(domain = %self.domain, group = %group, vxlan = %vxlan_name(r.vni), evt_key = "*", evt = "remote-mdb-port-removed", "remote mdb port removed");
             }
             (
                 Ok(()),
@@ -2906,23 +2907,23 @@ impl Fdb {
             return;
         }
         for (m, ip) in neighbours.difference(&g.local_neigh) {
-            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, "local neighbour learned");
+            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, evt_key = "*", evt = "local-neighbour-learned", "local neighbour learned");
         }
         for (m, ip) in g.local_neigh.difference(&neighbours) {
-            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, "local neighbour removed");
+            info!(domain = %self.domain, mac = %format_mac(*m), ip = %ip, evt_key = "*", evt = "local-neighbour-removed", "local neighbour removed");
         }
         g.local_neigh = neighbours;
         for ((v, m), port) in &macs {
             if g.local.get(&(*v, *m)) != Some(port) {
                 if *v == 0 {
-                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, "local mac learned");
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, evt = "local-mac-learned", "local mac learned");
                 } else {
-                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, vlan = *v, "local mac learned");
+                    info!(domain = %self.domain, mac = %format_mac(*m), port = %port, vlan = *v, evt = "local-mac-learned", "local mac learned");
                 }
             }
         }
         for (_, m) in g.local.keys().filter(|k| !macs.contains_key(*k)) {
-            info!(domain = %self.domain, mac = %format_mac(*m), "local mac removed");
+            info!(domain = %self.domain, mac = %format_mac(*m), evt_key = "*", evt = "local-mac-removed", "local mac removed");
         }
         let moved: BTreeSet<Mac> = macs
             .iter()
@@ -2978,10 +2979,10 @@ impl Fdb {
             return false;
         }
         for m in groups.difference(&g.local_groups) {
-            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group originated");
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, evt_key = "*", evt = "local-mdb-group-originated", "local mdb group originated");
         }
         for m in g.local_groups.difference(&groups) {
-            info!(domain = %self.domain, group = %m.group, source = ?m.source, "local mdb group withdrawn");
+            info!(domain = %self.domain, group = %m.group, source = ?m.source, evt_key = "*", evt = "local-mdb-group-withdrawn", "local mdb group withdrawn");
         }
         g.local_groups = groups;
         true

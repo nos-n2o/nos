@@ -304,7 +304,7 @@ fn send(socket: &LldpSocket, interface: &str, ports: &SharedPorts, pdu: &Lldpdu)
             false
         }
         Err(e) => {
-            warn!(interface = %interface, error = %e, "failed to send lldpdu");
+            warn!(interface = %interface, error = %e, evt = "failed-to-send-lldpdu", "failed to send lldpdu");
             true
         }
     }
@@ -399,12 +399,12 @@ fn handle_rx(
             if bucket.take(now) {
                 info!(
                     interface = %cfg.interface, chassis_id = %chassis, port_id = %port,
-                    reason = "shutdown", "lldp neighbor removed"
+                    reason = "shutdown", evt = "lldp-neighbor-removed", "lldp neighbor removed"
                 );
             } else {
                 debug!(
                     interface = %cfg.interface, chassis_id = %chassis, port_id = %port,
-                    reason = "shutdown", "lldp neighbor removed"
+                    reason = "shutdown", evt = "lldp-neighbor-removed", "lldp neighbor removed"
                 );
             }
             false
@@ -451,7 +451,7 @@ fn expire(cfg: &LinkConfig, ports: &SharedPorts, now: Instant) {
     for pdu in gone {
         info!(
             interface = %cfg.interface, chassis_id = %pdu.chassis_display(),
-            port_id = %pdu.port_display(), reason = "expired", "lldp neighbor removed"
+            port_id = %pdu.port_display(), reason = "expired", evt = "lldp-neighbor-removed", "lldp neighbor removed"
         );
     }
 }
@@ -571,7 +571,7 @@ fn follow_link(
                 Ok(s) => {
                     *socket = Some(s);
                     *opened_epoch = epoch;
-                    info!(interface = %cfg.interface, "lldp socket reopened");
+                    info!(interface = %cfg.interface, evt = "lldp-socket-reopened", "lldp socket reopened");
                     true
                 }
                 Err(e) => {
@@ -664,7 +664,7 @@ pub async fn run(
                     && send(socket, &cfg.interface, &ports, &local_pdu(&cfg, nos_l2_socket::ifindex_of_address, aggregation, med_open))
                 {
                     if tx_fast > 0 {
-                        debug!(interface = %cfg.interface, remaining = tx_fast - 1, "lldp fast-start tx");
+                        debug!(interface = %cfg.interface, remaining = tx_fast - 1, evt_key = "*", evt = "lldp-fast-start-tx", "lldp fast-start tx");
                     }
                     next_tx = spend_tx(&mut tx_credit, &mut tx_fast, cfg.tx_interval, now);
                 }

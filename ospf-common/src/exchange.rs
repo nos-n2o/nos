@@ -465,7 +465,7 @@ fn trim_summary<L: Lsa>(adj: &mut AdjacencyData<L>, dbd: &Dbd<L::Header, L::Lls>
     });
     let removed = before - adj.summary_remaining.len();
     if removed > 0 {
-        tracing::debug!(removed, neighbor = %dbd.router_id, "ospf dbd summary trimmed");
+        tracing::debug!(removed, neighbor = %dbd.router_id, evt = "ospf-dbd-summary-trimmed", "ospf dbd summary trimmed");
     }
 }
 

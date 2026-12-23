@@ -243,7 +243,7 @@ impl KernelGate {
             driver.keep_stale(false);
             return false;
         }
-        info!(table = %table, sources = ?configured, timeout = ?self.hold_timeout, "startup hold: keeping existing kernel routes");
+        info!(table = %table, sources = ?configured, timeout = ?self.hold_timeout, evt = "startup-hold-keeping-existing-kernel-routes", "startup hold: keeping existing kernel routes");
         let pending: HashSet<Pending> = configured.difference(done).cloned().collect();
         let all_done = pending.is_empty();
         *h = HoldState::Holding(StartupHold {
@@ -601,7 +601,7 @@ async fn resync(
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
                 for r in target.routes.iter().filter(|r| !old.routes.contains(r)) {
-                    info!(table = %table, prefix = %r.prefix, tag = ?r.tag, "redistributing ospf route into bgp");
+                    info!(table = %table, prefix = %r.prefix, tag = ?r.tag, evt = "redistributing-ospf-route-into-bgp", "redistributing ospf route into bgp");
                 }
             }
             let _ = redistribute_tx.send(target);
@@ -671,14 +671,12 @@ pub(crate) async fn apply_to_kernel(
     }
     // A typed marker for the e2e steady-state checks (#2035): every apply, even one
     // that changed nothing, so "no route event across two applies" has a clock.
-    nos_daemon::emit(nos_proto::EventKind::Milestone {
-        name: "rib-kernel-applied".into(),
-        fields: vec![
-            ("table".into(), table.to_string()),
-            // How many routes the kernel table holds after this apply: the e2e drain signal.
-            ("routes".into(), routes.len().to_string()),
-        ],
-    });
+    // How many routes the kernel table holds after this apply: the e2e drain signal. Batched: a
+    // 12,500-route table applies once per route delta, and no event may be shed.
+    nos_log_client::emit_keyed(
+        "rib-kernel-applied",
+        format!("table={table} routes={}", routes.len()),
+    );
     kernel.changed(Vec::new());
     sync_ilm(table, rib, kernel, gate, driver).await;
 }
@@ -957,7 +955,7 @@ fn log_connected_changes(
 ) {
     let name = |p: &IpNet| ifaces.get(p).map_or("-", String::as_str).to_string();
     for p in new.difference(old) {
-        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix withdrawn: link down");
+        info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-withdrawn-link-down", "connected prefix withdrawn: link down");
     }
     for p in old.difference(new) {
         info!(table = %table, prefix = %p, interface = %name(p), "connected prefix restored: link up");
@@ -1150,7 +1148,7 @@ fn log_skipped(table: &str, now: Skipped) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     for (prefix, tag, source) in now.difference(&logged) {
-        info!(table = %table, %prefix, tag, source = %source, evt = "skipped-already-redistributed-route", "skipped already-redistributed route");
+        info!(table = %table, %prefix, tag, source = %source, evt_key = format!("table={table} prefix={prefix} tag={tag} source={source}"), evt = "skipped-already-redistributed-route", "skipped already-redistributed route");
     }
     *logged = now;
 }

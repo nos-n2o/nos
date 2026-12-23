@@ -298,6 +298,7 @@ pub async fn run(
                             rules = d.rules.len(),
                             routes = d.routes.len(),
                             pending = last_pending.len(),
+                            evt = "pbr-installed",
                             "pbr installed"
                         );
                         last = Some(d);

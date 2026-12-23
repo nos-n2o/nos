@@ -220,7 +220,7 @@ impl BgpRib {
             return;
         };
         self.deferral = None;
-        info!(reason = %reason, "route selection deferral ended");
+        info!(reason = %reason, evt = "route-selection-deferral-ended", "route selection deferral ended");
         let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
         for peer in peers {
             self.initial_update(peer);
@@ -511,7 +511,7 @@ impl BgpRib {
         for (prefix, id) in purge {
             if self.remove_path(peer, prefix, id).is_some() {
                 count += 1;
-                info!(peer = %peer, %prefix, path_id = id, "bgp: purged stale route");
+                info!(peer = %peer, %prefix, path_id = id, evt_key = "*", evt = "purged-stale-route", "bgp: purged stale route");
                 self.recompute_and_propagate(prefix);
             }
         }
@@ -528,7 +528,7 @@ impl BgpRib {
         for key in set {
             if let Some(EvpnRoute { nlri, .. }) = self.evpn_adj_rib_in.remove(peer, &key) {
                 count += 1;
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
                 if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                     h.evpn_post(peer, &nlri, None);
                 }
@@ -726,7 +726,7 @@ impl BgpRib {
         info!(peer = %peer, family = %family, evt = "received-end-of-rib", "received end-of-rib");
         if self.gr_deadline.contains_key(&peer) {
             let count = self.purge_stale(peer, family);
-            info!(peer = %peer, family = %family, count, "bgp: purged stale routes after end-of-rib");
+            info!(peer = %peer, family = %family, count, evt_key = "*", evt = "purged-stale-routes-after-end-of-rib", "bgp: purged stale routes after end-of-rib");
             self.gr_timer_done(peer, family);
         }
         // After the purge, so the deferral's initial updates don't carry
@@ -974,7 +974,7 @@ impl BgpRib {
             }
         } else if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             for EvpnRoute { nlri, .. } in routes.values() {
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
             self.settle_mobility();
         }

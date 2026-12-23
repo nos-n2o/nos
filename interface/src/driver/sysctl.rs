@@ -213,7 +213,7 @@ impl L3Sysctl {
         match failed {
             None => {
                 if st.linkdown_logged.insert(dev.to_string()) {
-                    info!(interface = %dev, "ignoring routes with linkdown");
+                    info!(interface = %dev, evt = "ignoring-routes-with-linkdown", "ignoring routes with linkdown");
                 }
             }
             Some(e) => {
@@ -276,7 +276,7 @@ impl L3Sysctl {
             },
             None => info!(
                 interface = %dev, sysctl = %path, value = %cur,
-                reason = "no recorded original", "left sysctl"
+                reason = "no recorded original", evt = "left-sysctl", "left sysctl"
             ),
         }
     }

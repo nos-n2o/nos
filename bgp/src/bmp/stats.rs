@@ -80,7 +80,7 @@ pub(super) async fn send_reports(
         if !send(wr, shared, &stats_report(scope, p, s, now())).await {
             return false;
         }
-        info!(peer = %p.peer, stats = s.len(), station = %cfg.name, "bmp statistics sent");
+        info!(peer = %p.peer, stats = s.len(), station = %cfg.name, evt = "bmp-statistics-sent", "bmp statistics sent");
     }
     true
 }

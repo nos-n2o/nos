@@ -8,6 +8,7 @@ use nos_proto::SSH_HOST_KEY_LABEL;
 use reqwest::Method;
 
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings};
 use crate::sshc::Ssh;
 use crate::world::World;
@@ -275,10 +276,14 @@ pub async fn ssh_login_shell(w: &mut World) -> anyhow::Result<()> {
     a.wait_ms(refused, "login-ticket-refused", &[], 15).await?;
 
     log("ssh-login-shell: deleting the user cuts it off");
-    let gone = format!("certificates revoked role=user name={LOGIN_USER}");
-    let revoked = a.count(&gone);
+    let gone = pat(
+        "certificates-revoked",
+        &[kv("role", "user"), kv("name", LOGIN_USER)],
+    );
+    let revoked = a.count_pat(crate::events::Cursor::START, &gone);
     login_user(a, false).await?;
-    a.wait_new(&gone, revoked, 30).await?;
+    a.wait_n_pat(crate::events::Cursor::START, &gone, (revoked) + 1, 30)
+        .await?;
     if Ssh::password(ip, SSH_PORT, LOGIN_USER, LOGIN_PASSWORD)
         .await?
         .is_some()
@@ -365,9 +370,18 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
 
     log("ssh-login-shell: an unallocated RADIUS user fails over ssh, no ticket, no RADIUS, no allocation");
     let (tickets, accepted, allocs) = (
-        a.count("login ticket issued"),
-        a.count("login accepted by radius"),
-        a.count("external user allocated"),
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("login-ticket-issued", &[]),
+        ),
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("login-accepted-by-radius", &[]),
+        ),
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("external-user-allocated", &[]),
+        ),
     );
     if ssh_as("ssh-rad").await?.is_some() {
         bail!("an unallocated RADIUS user must not log in over ssh");
@@ -381,12 +395,16 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
         log(format!(
             "ssh-login-shell: REST login allocates {user}, then ssh lands in nos"
         ));
-        let alloc = format!("external user allocated user=\"{user}\"");
-        let n = a.count(&alloc);
+        let alloc = pat(
+            "external-user-allocated",
+            &[kv("user", &format!("\"{user}\""))],
+        );
+        let n = a.count_pat(crate::events::Cursor::START, &alloc);
         if a.rest.login(user, "pw").await?.is_err() {
             bail!("{user} could not log in over REST");
         }
-        a.wait_new(&alloc, n, 15).await?;
+        a.wait_n_pat(crate::events::Cursor::START, &alloc, (n) + 1, 15)
+            .await?;
         let line = |v: &str| format!("login ticket {v} user=\"{user}\"");
         let (issued, redeemed) = (a.count(&line("issued")), a.count(&line("redeemed")));
         let starts = |l: &str| {
@@ -452,7 +470,10 @@ async fn radius_accounts(w: &World, ip: &str) -> anyhow::Result<()> {
     }
 
     log("ssh-login-shell: a system account never reaches the broker, even if RADIUS would accept it");
-    let tickets = a.count("login ticket issued");
+    let tickets = a.count_pat(
+        crate::events::Cursor::START,
+        pat("login-ticket-issued", &[]),
+    );
     for user in ["daemon", "root"] {
         if ssh_as(user).await?.is_some() {
             bail!("{user} must not log in over ssh");

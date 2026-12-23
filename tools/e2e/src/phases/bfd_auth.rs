@@ -6,6 +6,7 @@ use super::bfd::{bfd_route, session_is};
 use super::bgp::no_leak;
 use super::frr::frr_start;
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
@@ -78,11 +79,11 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let (a, b) = (w.a()?, w.b()?);
 
-    let up_a = format!("bfd session up peer={IP_B}");
-    let failed_b = format!("bfd auth failed peer={IP_A}");
+    let up_a = pat("bfd-session-up", &[kv("peer", &IP_B.to_string())]);
+    let failed_b = pat("bfd-auth-failed", &[kv("peer", &IP_A.to_string())]);
 
     log("matching meticulous-sha1 keys: Up, REST shows the method and key id, not the key");
-    a.wait(&up_a).await?;
+    a.wait_pat(crate::events::Cursor::START, &up_a, 60).await?;
     b.wait_ms(
         crate::events::Cursor::START,
         "bfd-session-up",
@@ -93,12 +94,13 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     shows_auth(w, "MeticulousSha1", 1).await?;
 
     log("a wrong secret on router-a: Down, rejected packets logged, no Up for 10 s");
-    let (n_failed, n_up) = (b.count(&failed_b), a.count(&up_a));
+    let (n_failed, n_up) = (b.events.cursor(), a.events.cursor());
     a.provision(&auth("meticulous-sha1", 1, "wrong")).await?;
-    b.wait_new(&failed_b, n_failed, 20).await?;
+    b.wait_pat(n_failed, &failed_b, 20).await?;
     session_is(a, IP_B.s(), "Down", None, 40).await?;
-    // quiet: Up needs a peer packet that passes auth; no log proves none will come
-    a.assert_quiet(&up_a, n_up, 10).await?;
+    // Up needs a peer packet that passes auth: 3 more rejected packets is the window.
+    b.wait_n_pat(n_failed, &failed_b, 4, 30).await?;
+    a.assert_no_pat(n_up, &up_a)?;
     let (s, body) = session(b, IP_A.s()).await?;
     anyhow::ensure!(
         s["auth_failures"].as_u64().is_some_and(|n| n > 0),
@@ -107,7 +109,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
 
     log("the secret restored: Up again");
     a.provision(&auth("meticulous-sha1", 1, MARKER)).await?;
-    a.wait_new(&up_a, n_up, 30).await?;
+    a.wait_pat(n_up, &up_a, 30).await?;
     session_is(a, IP_B.s(), "Up", None, 10).await?;
 
     log("the secret lives in the admin keystore only: not in the config view, not in any log (#510)");
@@ -147,7 +149,7 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let mut route = bfd_route(BFD_PREFIX_F, IP_G.s());
     route.extend(strings(&["--bfd-interval-ms", "5000"]));
     a.provision(&route).await?;
-    let up_g = format!("bfd session up peer={IP_G}");
+    let up_g = pat("bfd-session-up", &[kv("peer", &IP_G.to_string())]);
     a.wait_ms(
         crate::events::Cursor::START,
         "bfd-auth-failed",
@@ -155,13 +157,20 @@ pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    // timer: frr bfd tx interval 5s
-    a.assert_quiet(&up_g, 0, 8).await?;
+    // FRR sends every 5 s: two more rejected packets is the window.
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat("bfd-auth-failed", &[kv("peer", &IP_G.to_string())]),
+        3,
+        90,
+    )
+    .await?;
+    a.assert_no_pat(crate::events::Cursor::START, &up_g)?;
 
     log("authentication removed on both: FRR and router-b reach Up");
     let off = strings(&["--no-bfd-auth", "--bfd-interval-ms", "5000"]);
     both(a, b, &off).await?;
-    a.wait(&up_g).await?;
+    a.wait_pat(crate::events::Cursor::START, &up_g, 60).await?;
     session_is(a, IP_B.s(), "Up", None, 30).await?;
     session_is(b, IP_A.s(), "Up", None, 30).await?;
     w.dock.container_remove("router-f").await;

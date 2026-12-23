@@ -174,7 +174,7 @@ async fn one_stream(
             }
             tokio::task::yield_now().await;
         }
-        info!(peer = %peer, stream = %stream(post), routes, station = %cfg.name, "bmp rib dump sent");
+        info!(peer = %peer, stream = %stream(post), routes, station = %cfg.name, evt = "bmp-rib-dump-sent", "bmp rib dump sent");
     } else {
         warn!(
             peer = %peer, reason = "soft-reconfiguration inbound is off", station = %cfg.name,
@@ -189,6 +189,6 @@ async fn one_stream(
             return Some(Ended::Lost);
         }
     }
-    info!(peer = %peer, stream = %stream(post), station = %cfg.name, "bmp end-of-rib sent");
+    info!(peer = %peer, stream = %stream(post), station = %cfg.name, evt = "bmp-end-of-rib-sent", "bmp end-of-rib sent");
     None
 }

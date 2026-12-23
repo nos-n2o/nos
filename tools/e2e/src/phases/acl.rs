@@ -10,15 +10,19 @@ use reqwest::Method;
 
 use crate::consts::*;
 use crate::docker::Dock;
+use crate::events::{kv1 as kv, pat, Pat};
 use crate::lab::Addr;
 use crate::router::{log, Router};
 use crate::world::World;
 
-const ESTABLISHED: &str = "bgp session established";
-const STARTING: &str = "nos-acld starting";
-/// Real session loss only: a RFC 4271 §6.8 `CollisionLost` is the normal end of
-/// the losing redial after both routers reconnect (#2020), not a flap.
-const ENDED: &str = "bgp session ended .*outcome=[^C]";
+// Traffic helpers keep their sockets open for a while so the kernel can emit and sample the
+// packets: the stimulus lasts that long, nothing waits on it.
+const HOLD_1: &str = "sleep 1"; // pace: stimulus length
+const HOLD_2: &str = "sleep 2"; // pace: stimulus length
+const HOLD_3: &str = "sleep 3"; // pace: stimulus length
+fn starting() -> Pat {
+    pat("nos-acld-starting", &[])
+}
 /// `wait_new` counts its own pattern, so each compile has its full line.
 /// The optimiser (#542) decides the numbers, all deterministic:
 /// - step 1: `p-bgp` and `p-icmp` both permit, as the default does, so both
@@ -28,60 +32,268 @@ const ENDED: &str = "bgp session ended .*outcome=[^C]";
 ///   IPv4 filter, plus the defaults = 3 filters;
 /// - step 3: `p-bgp` first now hides `d-bgp`, and `p-bgp`/`p-icmp` are
 ///   trailing: back to the defaults alone.
-const COMPILED_1: &str = "compiled acl acl=EDGE rules=2 filters=2 levels=0 shadowed=0";
-const COMPILED_2: &str = "compiled acl acl=EDGE rules=3 filters=3 levels=1 shadowed=1";
-const COMPILED_3: &str = "compiled acl acl=EDGE rules=3 filters=2 levels=0 shadowed=1";
+fn compiled_1() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE"),
+            kv("rules", "2"),
+            kv("filters", "2"),
+            kv("levels", "0"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn compiled_2() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE"),
+            kv("rules", "3"),
+            kv("filters", "3"),
+            kv("levels", "1"),
+            kv("shadowed", "1"),
+        ],
+    )
+}
+fn compiled_3() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE"),
+            kv("rules", "3"),
+            kv("filters", "2"),
+            kv("levels", "0"),
+            kv("shadowed", "1"),
+        ],
+    )
+}
 /// Step 5, `EDGE2`: 8 `deny udp` rules on distinct /25s (one filter each:
 /// the prefix fixes IPv4), 2 `deny tcp` port ranges (no prefix: IPv4 and
 /// IPv6 = 4 filters), `p-bgp` permit tcp 179, a `deny udp` /26 inside the
 /// first /25 (shadowed) and a trailing `permit` any. Shadowing runs first,
 /// then the trailing `permit` and `p-bgp` (permit = the default) are popped;
 /// the 10 left: each of the 2 `deny tcp` ports also has an any-fragment twin per family (#1539, +4), and the twins overlap each other, so `t2` goes to a second level: levels=2, filters = 8 + 4 + 4 + 2 defaults.
-const COMPILED_5: &str = "compiled acl acl=EDGE2 rules=13 filters=18 levels=2 shadowed=1";
+fn compiled_5() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE2"),
+            kv("rules", "13"),
+            kv("filters", "18"),
+            kv("levels", "2"),
+            kv("shadowed", "1"),
+        ],
+    )
+}
 /// Step 5b (#1530), `EDGE6`: default deny, `p-bgp` (IPv4: 1 filter) and
 /// `p-rest` (tcp 8080, the harness's REST API: IPv4 and IPv6 = 2 filters),
 /// which overlap, so two levels; the 4 implicit ND filters (ICMPv6, disjoint
 /// from both) join level 0; plus the 2 defaults: 1 + 2 + 4 + 2 = 9.
-const COMPILED_6: &str = "compiled acl acl=EDGE6 rules=2 filters=9 levels=2 shadowed=0";
-const ATTACHED_6: &str = "acl attached interface=eth0 direction=in acl=EDGE6";
+fn compiled_6() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE6"),
+            kv("rules", "2"),
+            kv("filters", "9"),
+            kv("levels", "2"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn attached_6() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE6"),
+        ],
+    )
+}
 /// `d-nd` (deny icmpv6 type 135) shadows implicit 135: 1 + 1 + 2 + 3
 /// implicit + 2 defaults = 9 again, still two levels.
-const COMPILED_6B: &str = "compiled acl acl=EDGE6 rules=3 filters=10 levels=2 shadowed=0";
+fn compiled_6b() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE6"),
+            kv("rules", "3"),
+            kv("filters", "10"),
+            kv("levels", "2"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
 /// Step 5c (#1539), `EDGE7`: default permit, `d-frag` (deny fragments from
 /// router-b) before `d-port` (deny udp from router-b port 9), IPv4 denies,
 /// neither trailing. `d-port` is two filters (the port match and its
 /// any-fragment twin); they overlap `d-frag` in the optimiser's
 /// over-approximation: 2 levels, 3 filters + 2 defaults = 5.
-const COMPILED_7: &str = "compiled acl acl=EDGE7 rules=2 filters=5 levels=2 shadowed=0";
-const ATTACHED_7: &str = "acl attached interface=eth0 direction=in acl=EDGE7";
+fn compiled_7() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE7"),
+            kv("rules", "2"),
+            kv("filters", "5"),
+            kv("levels", "2"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn attached_7() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE7"),
+        ],
+    )
+}
 /// Step 5d (#1540), `EDGE8`: default permit, `d-dscp` and `d-ttl` (deny udp
 /// from router-b); both IPv4, neither trailing, they overlap (different
 /// keys): 2 levels, 2 filters + 2 defaults = 4. Numbers from the first run.
-const COMPILED_8: &str = "compiled acl acl=EDGE8 rules=2 filters=4 levels=2 shadowed=0";
-const ATTACHED_8: &str = "acl attached interface=eth0 direction=in acl=EDGE8";
+fn compiled_8() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE8"),
+            kv("rules", "2"),
+            kv("filters", "4"),
+            kv("levels", "2"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn attached_8() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE8"),
+        ],
+    )
+}
 /// Step 5e (#1595), `EDGE9`: default permit. `d-mac` (deny `source-mac` of
 /// router-b's `eth0`) is one `All` filter + 2 defaults = 3, one level. Then
 /// `p-ip` (permit ethertype ipv4: one `Ip` filter) before `d-mac` with a MAC
 /// that matches nobody: the two overlap (a MAC has no EtherType), 2 levels,
 /// 2 + 2 defaults = 4. Numbers from the first run.
-const COMPILED_9A: &str = "compiled acl acl=EDGE9 rules=1 filters=3 levels=1 shadowed=0";
-const COMPILED_9B: &str = "compiled acl acl=EDGE9 rules=2 filters=4 levels=2 shadowed=0";
-const ATTACHED_9: &str = "acl attached interface=eth0 direction=in acl=EDGE9";
-const ATTACHED_5: &str = "acl attached interface=eth0 direction=in acl=EDGE2";
-const ATTACHED: &str = "acl attached interface=eth0 direction=in acl=EDGE";
+fn compiled_9a() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE9"),
+            kv("rules", "1"),
+            kv("filters", "3"),
+            kv("levels", "1"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn compiled_9b() -> Pat {
+    pat(
+        "compiled-acl",
+        &[
+            kv("acl", "EDGE9"),
+            kv("rules", "2"),
+            kv("filters", "4"),
+            kv("levels", "2"),
+            kv("shadowed", "0"),
+        ],
+    )
+}
+fn attached_9() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE9"),
+        ],
+    )
+}
+fn attached_5() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE2"),
+        ],
+    )
+}
+fn acl_attached() -> Pat {
+    pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("acl", "EDGE"),
+        ],
+    )
+}
 /// Step 2b (#544): router-b's TCP from its address, denied and sampled on
 /// router-a's `eth0` ingress (`sport`/`dport` depend on who connects).
-fn logged_line() -> String {
-    format!("acl log acl=EDGE rule=d-bgp interface=eth0 direction=in src={IP_B} dst={IP_A} proto=6")
+fn logged_line() -> Pat {
+    pat(
+        "acl-log",
+        &[
+            kv("acl", "EDGE"),
+            kv("rule", "d-bgp"),
+            kv("interface", "eth0"),
+            kv("direction", "in"),
+            kv("src", IP_B.s()),
+            kv("dst", IP_A.s()),
+            kv("proto", "6"),
+        ],
+    )
 }
-const DETACHED: &str = "acl detached interface=eth0 direction=in";
+fn acl_detached() -> Pat {
+    pat(
+        "acl-detached",
+        &[kv("interface", "eth0"), kv("direction", "in")],
+    )
+}
 /// Step 6: the snapshot `nos-acld` reads, and what it logs. Rule 0 drops
 /// router-b's TCP (prio 10); rule 1 (packet length) has no flower key.
-const FS_RECEIVED: &str = "flowspec rules received instance=e2e rules=2 installable=1 devices=1";
-const FS_APPLIED: &str = "flowspec applied interface=eth0 rules=1";
-const FS_UNSUPPORTED: &str =
-    "flowspec rule unsupported instance=e2e flow=len =64 reason=packet length: no flower key";
-const FS_CLEARED: &str = "flowspec applied interface=eth0 rules=0";
+fn fs_received() -> Pat {
+    pat(
+        "flowspec-rules-received",
+        &[
+            kv("instance", "e2e"),
+            kv("rules", "2"),
+            kv("installable", "1"),
+            kv("devices", "1"),
+        ],
+    )
+}
+fn fs_applied() -> Pat {
+    pat(
+        "flowspec-applied",
+        &[kv("interface", "eth0"), kv("rules", "1")],
+    )
+}
+fn fs_unsupported() -> Pat {
+    pat(
+        "flowspec-rule-unsupported",
+        &[
+            kv("instance", "e2e"),
+            kv("flow", "len =64"),
+            kv("reason", "packet length: no flower key"),
+        ],
+    )
+}
+fn fs_cleared() -> Pat {
+    pat(
+        "flowspec-applied",
+        &[kv("interface", "eth0"), kv("rules", "0")],
+    )
+}
 /// Short enough that a blocked session drops within a wait; negotiated
 /// down on both sides (the lower hold time wins, RFC 4271 §4.2).
 const HOLD_TIME: &str = "9";
@@ -118,24 +330,28 @@ fn rule_of<'a>(acl: &'a serde_json::Value, name: &str) -> Option<&'a serde_json:
     acl["rules"].as_array()?.iter().find(|r| r["name"] == name)
 }
 
+/// The `d-bgp` drop keeps holding (#2035): no session came up since `est` was taken. The
+/// observation window is 3 more denied packets of router-b's retries, not a clock.
+async fn assert_still_blocked(a: &Router, est: usize) -> anyhow::Result<()> {
+    let packets =
+        |acl: &serde_json::Value| rule_of(acl, "d-bgp").and_then(|r| r["packets"].as_u64());
+    let p0 = packets(&a.wait_state("/v1/acl/EDGE", 30, |_| true).await?).unwrap_or(0);
+    a.wait_state("/v1/acl/EDGE", 60, |acl| packets(acl) >= Some(p0 + 3))
+        .await?;
+    anyhow::ensure!(
+        a.count_established() == est,
+        "a BGP session came up through the d-bgp drop"
+    );
+    Ok(())
+}
+
 /// Polls `GET /v1/acl/EDGE` until `d-bgp` has counted a packet. Router-b
 /// keeps retrying its session, and every segment of it is denied.
 async fn wait_d_bgp_counted(a: &Router) -> anyhow::Result<serde_json::Value> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/acl/EDGE", None, 200)
-            .await?;
-        let acl: serde_json::Value = serde_json::from_str(&body)?;
-        if rule_of(&acl, "d-bgp").is_some_and(|r| r["packets"].as_u64() > Some(0)) {
-            return Ok(acl);
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "d-bgp never counted a packet: {body}"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    a.wait_state("/v1/acl/EDGE", 30, |acl| {
+        rule_of(acl, "d-bgp").is_some_and(|r| r["packets"].as_u64() > Some(0))
+    })
+    .await
 }
 
 /// `show acl`: attachments, counters of the live rule, the dropped rules at
@@ -168,7 +384,7 @@ async fn check_clear(a: &Router) -> anyhow::Result<()> {
     let bytes = |acl: &serde_json::Value| rule_of(acl, "d-bgp").and_then(|r| r["bytes"].as_u64());
     let acl = wait_d_bgp_counted(a).await?;
     let before = bytes(&acl).ok_or_else(|| anyhow::anyhow!("no d-bgp bytes: {acl}"))?;
-    let (cleared, est) = (a.events.cursor(), a.count(ESTABLISHED));
+    let (cleared, est) = (a.events.cursor(), a.count_established());
     let body = a
         .rest_expect(Method::POST, "/v1/acl/EDGE/counters/clear", None, 200)
         .await?;
@@ -186,7 +402,7 @@ async fn check_clear(a: &Router) -> anyhow::Result<()> {
     let acl: serde_json::Value = serde_json::from_str(&acl)?;
     let after = bytes(&acl).ok_or_else(|| anyhow::anyhow!("no d-bgp bytes: {acl}"))?;
     anyhow::ensure!(after < before, "counters not reset: {before} -> {after}");
-    a.assert_quiet(ESTABLISHED, est, 10).await?;
+    assert_still_blocked(a, est).await?;
     let (status, _) = a
         .rest(Method::POST, "/v1/acl/NOPE/counters/clear", None)
         .await?;
@@ -210,21 +426,10 @@ async fn write_flowspec(dock: &Dock, a: &Router, rules: serde_json::Value) -> an
 
 /// Polls `GET /v1/flowspec` until rule 0 has counted a packet.
 async fn wait_flowspec_counted(a: &Router) -> anyhow::Result<serde_json::Value> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/flowspec", None, 200)
-            .await?;
-        let rows: serde_json::Value = serde_json::from_str(&body)?;
-        if rows[0]["packets"].as_u64() > Some(0) {
-            return Ok(rows);
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "flowspec rule 0 never counted a packet: {body}"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    a.wait_state("/v1/flowspec", 30, |rows| {
+        rows[0]["packets"].as_u64() > Some(0)
+    })
+    .await
 }
 
 /// Step 6 (#561): a flowspec drop of router-b's TCP ends the session and
@@ -250,16 +455,16 @@ async fn flowspec(dock: &Dock, a: &Router) -> anyhow::Result<()> {
         },
     ]);
     let (received, applied, unsupported, ended) = (
-        a.count(FS_RECEIVED),
-        a.count(FS_APPLIED),
-        a.count(FS_UNSUPPORTED),
-        a.count(ENDED),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
     write_flowspec(dock, a, rules).await?;
-    a.wait_new(FS_RECEIVED, received, 30).await?;
-    a.wait_new(FS_APPLIED, applied, 30).await?;
-    a.wait_new(FS_UNSUPPORTED, unsupported, 30).await?;
-    a.wait_new(ENDED, ended, 60).await?;
+    a.wait_pat(received, fs_received(), 30).await?;
+    a.wait_pat(applied, fs_applied(), 30).await?;
+    a.wait_pat(unsupported, fs_unsupported(), 30).await?;
+    a.wait_ms_ended(ended, 60).await?;
     let rows = wait_flowspec_counted(a).await?;
     anyhow::ensure!(
         rows.as_array().map(Vec::len) == Some(2)
@@ -271,15 +476,15 @@ async fn flowspec(dock: &Dock, a: &Router) -> anyhow::Result<()> {
         "GET /v1/flowspec: {rows}"
     );
     anyhow::ensure!(
-        a.count(FS_UNSUPPORTED) == unsupported + 1,
+        a.count_pat(unsupported, fs_unsupported()) == 1,
         "the unsupported rule logged more than once"
     );
 
     log("step 6b: an empty flowspec snapshot clears the rules: the session comes back");
-    let (est, cleared) = (a.count(ESTABLISHED), a.count(FS_CLEARED));
+    let (est, cleared) = (a.count_established(), a.events.cursor());
     write_flowspec(dock, a, serde_json::json!([])).await?;
-    a.wait_new(FS_CLEARED, cleared, 30).await?;
-    a.wait_new(ESTABLISHED, est, 60).await?;
+    a.wait_pat(cleared, fs_cleared(), 30).await?;
+    a.wait_established_after(est, 60).await?;
     let body = a
         .rest_expect(Method::GET, "/v1/flowspec", None, 200)
         .await?;
@@ -300,7 +505,7 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
     log("step 5b (#1530): EDGE6 default deny: ND passes via the implicit permit");
     b.provision(&["--address6", &format!("{ACL_ND_B}/64")])
         .await?;
-    let (compiled, attached, ended) = (a.count(COMPILED_6), a.count(ATTACHED_6), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&[
         "--address6",
         &format!("{ACL_ND_A}/64"),
@@ -314,13 +519,13 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
         "eth0=EDGE6",
     ])
     .await?;
-    a.wait_new(COMPILED_6, compiled, 30).await?;
-    a.wait_new(ATTACHED_6, attached, 30).await?;
-    a.assert_quiet(ENDED, ended, 12).await?;
+    a.wait_pat(compiled, compiled_6(), 30).await?;
+    a.wait_pat(attached, attached_6(), 30).await?;
+    a.assert_bgp_held(ended).await?;
     let script = format!(
         "use Socket qw(:DEFAULT inet_pton pack_sockaddr_in6); use Fcntl; socket(my $f, AF_INET6, SOCK_STREAM, 0) or die \"socket: $!\"; \
          setsockopt($f, SOL_SOCKET, 25, \"{RLFA_VRF}\") or die \"bind: $!\"; \
-         fcntl($f, F_SETFL, O_NONBLOCK); connect($f, pack_sockaddr_in6(9, inet_pton(AF_INET6, \"{ACL_ND_A}\"))); sleep 3"
+         fcntl($f, F_SETFL, O_NONBLOCK); connect($f, pack_sockaddr_in6(9, inet_pton(AF_INET6, \"{ACL_ND_A}\"))); {HOLD_3}"
     );
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -345,7 +550,7 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
     }
 
     log("step 5c: d-nd (deny icmpv6 type 135) before p-bgp shadows implicit 135");
-    let compiled = a.count(COMPILED_6B);
+    let compiled = a.events.cursor();
     let tx = format!("/v1/transactions/{REST_TX}");
     let _ = a.rest(Method::DELETE, &tx, None).await;
     a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
@@ -362,11 +567,11 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
     .await?;
     a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
         .await?;
-    a.wait_new(COMPILED_6B, compiled, 30).await?;
+    a.wait_pat(compiled, compiled_6b(), 30).await?;
 
-    let detached = a.count(DETACHED);
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await?;
+    a.wait_pat(detached, acl_detached(), 30).await?;
     a.provision(&["--remove-address6-extra", &format!("{ACL_ND_A}/64")])
         .await?;
     b.provision(&["--remove-address6-extra", &format!("{ACL_ND_B}/64")])
@@ -382,7 +587,7 @@ async fn nd_permit(w: &World) -> anyhow::Result<()> {
 async fn fragments(w: &World) -> anyhow::Result<()> {
     log("step 5c (#1539): EDGE7, d-port catches first fragments, d-frag the later ones");
     let a = w.a()?;
-    let (compiled, attached, ended) = (a.count(COMPILED_7), a.count(ATTACHED_7), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&[
         "--acl-default",
         "EDGE7=permit",
@@ -409,39 +614,32 @@ async fn fragments(w: &World) -> anyhow::Result<()> {
     .await?;
     a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
         .await?;
-    a.wait_new(COMPILED_7, compiled, 30).await?;
-    a.wait_new(ATTACHED_7, attached, 30).await?;
+    a.wait_pat(compiled, compiled_7(), 30).await?;
+    a.wait_pat(attached, attached_7(), 30).await?;
     let script = format!(
         "use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0); \
          setsockopt($s, SOL_SOCKET, 25, \"{RLFA_VRF}\") or die \"bind: $!\"; \
          my $d = sockaddr_in(9, inet_aton(\"{IP_A}\")); \
-         send($s, \"x\" x 4000, 0, $d) or die \"send: $!\" for 1..20; sleep 1"
+         send($s, \"x\" x 4000, 0, $d) or die \"send: $!\" for 1..20; {HOLD_1}"
     );
     w.dock
         .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
         .await
         .context("router-b UDP burst failed")?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/acl/EDGE7", None, 200)
-            .await?;
-        let acl: serde_json::Value = serde_json::from_str(&body)?;
-        let n = |name| rule_of(&acl, name).and_then(|r| r["packets"].as_u64());
-        if n("d-frag") >= Some(40) {
-            anyhow::ensure!(
-                n("d-port") == Some(20) && n("d-frag") == Some(40),
-                "fragment counters: {body}"
-            );
-            break;
-        }
-        anyhow::ensure!(Instant::now() < deadline, "d-frag never reached 40: {body}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    a.assert_quiet(ENDED, ended, 12).await?;
-    let detached = a.count(DETACHED);
+    let acl = a
+        .wait_state("/v1/acl/EDGE7", 30, |acl| {
+            rule_of(acl, "d-frag").and_then(|r| r["packets"].as_u64()) >= Some(40)
+        })
+        .await?;
+    let n = |name| rule_of(&acl, name).and_then(|r| r["packets"].as_u64());
+    anyhow::ensure!(
+        n("d-port") == Some(20) && n("d-frag") == Some(40),
+        "fragment counters: {acl}"
+    );
+    a.assert_bgp_held(ended).await?;
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await
+    a.wait_pat(detached, acl_detached(), 30).await
 }
 
 /// Step 5d (#1540): router-b sends 20 UDP datagrams to port 9 per (TOS, TTL)
@@ -451,7 +649,7 @@ async fn fragments(w: &World) -> anyhow::Result<()> {
 async fn dscp_ttl(w: &World) -> anyhow::Result<()> {
     log("step 5d (#1540): EDGE8, d-dscp and d-ttl count only their own value");
     let a = w.a()?;
-    let (compiled, attached, ended) = (a.count(COMPILED_8), a.count(ATTACHED_8), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&[
         "--acl-default",
         "EDGE8=permit",
@@ -482,8 +680,8 @@ async fn dscp_ttl(w: &World) -> anyhow::Result<()> {
     }
     a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
         .await?;
-    a.wait_new(COMPILED_8, compiled, 30).await?;
-    a.wait_new(ATTACHED_8, attached, 30).await?;
+    a.wait_pat(compiled, compiled_8(), 30).await?;
+    a.wait_pat(attached, attached_8(), 30).await?;
     let send = |tos: u8, ttl: u8| {
         format!(
             "use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0); \
@@ -491,27 +689,22 @@ async fn dscp_ttl(w: &World) -> anyhow::Result<()> {
              setsockopt($s, 0, 1, pack(\"I\", {tos})) or die \"tos: $!\"; \
              setsockopt($s, 0, 2, pack(\"I\", {ttl})) or die \"ttl: $!\"; \
              my $d = sockaddr_in(9, inet_aton(\"{IP_A}\")); \
-             send($s, \"x\" x 64, 0, $d) or die \"send: $!\" for 1..20; sleep 1"
+             send($s, \"x\" x 64, 0, $d) or die \"send: $!\" for 1..20; {HOLD_1}"
         )
     };
     let wait = |d: u64, t: u64| async move {
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let body = a
-                .rest_expect(Method::GET, "/v1/acl/EDGE8", None, 200)
-                .await?;
-            let acl: serde_json::Value = serde_json::from_str(&body)?;
-            let n = |name| rule_of(&acl, name).and_then(|r| r["packets"].as_u64());
-            if n("d-dscp") >= Some(d) && n("d-ttl") >= Some(t) {
-                anyhow::ensure!(
-                    n("d-dscp") == Some(d) && n("d-ttl") == Some(t),
-                    "dscp/ttl counters: {body}"
-                );
-                return anyhow::Ok(());
-            }
-            anyhow::ensure!(Instant::now() < deadline, "counters never reached: {body}");
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        let acl = a
+            .wait_state("/v1/acl/EDGE8", 30, |acl| {
+                let n = |name| rule_of(acl, name).and_then(|r| r["packets"].as_u64());
+                n("d-dscp") >= Some(d) && n("d-ttl") >= Some(t)
+            })
+            .await?;
+        let n = |name| rule_of(&acl, name).and_then(|r| r["packets"].as_u64());
+        anyhow::ensure!(
+            n("d-dscp") == Some(d) && n("d-ttl") == Some(t),
+            "dscp/ttl counters: {acl}"
+        );
+        anyhow::Ok(())
     };
     // (DSCP 46, ttl 64), (DSCP 0, ttl 7), (DSCP 0, ttl 64), then DSCP 46 with ECN 1.
     for (tos, ttl, want) in [
@@ -530,10 +723,10 @@ async fn dscp_ttl(w: &World) -> anyhow::Result<()> {
             .context("router-b UDP burst failed")?;
         wait(want.0, want.1).await?;
     }
-    a.assert_quiet(ENDED, ended, 12).await?;
-    let detached = a.count(DETACHED);
+    a.assert_bgp_held(ended).await?;
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await
+    a.wait_pat(detached, acl_detached(), 30).await
 }
 
 /// `PUT`s `rule` (JSON) into `EDGE9` at `place` and commits.
@@ -571,10 +764,10 @@ async fn l2_keys(w: &World) -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(code == 0, "router-b eth0 MAC unreadable ({code}): {out}");
     let mac = out.trim().to_string();
-    let (compiled, attached, ended) = (a.count(COMPILED_9A), a.count(ATTACHED_9), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&["--acl-default", "EDGE9=permit", "--acl-in", "eth0=EDGE9"])
         .await?;
-    a.wait_new(ATTACHED_9, attached, 30).await?;
+    a.wait_pat(attached, attached_9(), 30).await?;
     put_edge9(
         a,
         "d-mac",
@@ -582,22 +775,14 @@ async fn l2_keys(w: &World) -> anyhow::Result<()> {
         &serde_json::json!({"name": "d-mac", "action": "Deny", "source_mac": mac}),
     )
     .await?;
-    a.wait_new(COMPILED_9A, compiled, 30).await?;
-    a.wait_new(ENDED, ended, 60).await?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/acl/EDGE9", None, 200)
-            .await?;
-        let acl: serde_json::Value = serde_json::from_str(&body)?;
-        if rule_of(&acl, "d-mac").is_some_and(|r| r["packets"].as_u64() > Some(0)) {
-            break;
-        }
-        anyhow::ensure!(Instant::now() < deadline, "d-mac never counted: {body}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    a.wait_pat(compiled, compiled_9a(), 30).await?;
+    a.wait_ms_ended(ended, 60).await?;
+    a.wait_state("/v1/acl/EDGE9", 30, |acl| {
+        rule_of(acl, "d-mac").is_some_and(|r| r["packets"].as_u64() > Some(0))
+    })
+    .await?;
 
-    let (est, compiled) = (a.count(ESTABLISHED), a.count(COMPILED_9B));
+    let (est, compiled) = (a.count_established(), a.events.cursor());
     put_edge9(
         a,
         "d-mac",
@@ -612,13 +797,13 @@ async fn l2_keys(w: &World) -> anyhow::Result<()> {
         &serde_json::json!({"name": "p-ip", "action": "Permit", "ethertype": "ipv4"}),
     )
     .await?;
-    a.wait_new(COMPILED_9B, compiled, 30).await?;
-    a.wait_new(ESTABLISHED, est, 60).await?;
-    let ended = a.count(ENDED);
-    a.assert_quiet(ENDED, ended, 12).await?;
-    let detached = a.count(DETACHED);
+    a.wait_pat(compiled, compiled_9b(), 30).await?;
+    a.wait_established_after(est, 60).await?;
+    let ended = a.events.cursor();
+    a.assert_bgp_held(ended).await?;
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await
+    a.wait_pat(detached, acl_detached(), 30).await
 }
 
 /// Step 5f (#1596): `EDGE9` (from 5e: `d-mac` for a MAC nobody has, `p-ip`)
@@ -631,9 +816,19 @@ async fn trunk(w: &World) -> anyhow::Result<()> {
     log("step 5f (#1596): EDGE9 acl in on a switching-profile trunk, deny ethertype lldp counts");
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
-    let on_trunk = "acl attached interface=eth1 direction=in acl=EDGE9";
-    let off_trunk = "acl detached interface=eth1 direction=in";
-    let attached = a.count(on_trunk);
+    let on_trunk = pat(
+        "acl-attached",
+        &[
+            kv("interface", "eth1"),
+            kv("direction", "in"),
+            kv("acl", "EDGE9"),
+        ],
+    );
+    let off_trunk = pat(
+        "acl-detached",
+        &[kv("interface", "eth1"), kv("direction", "in")],
+    );
+    let attached = a.events.cursor();
     a.provision(&[
         "--link-interface",
         "eth1",
@@ -645,9 +840,9 @@ async fn trunk(w: &World) -> anyhow::Result<()> {
         "eth1=EDGE9",
     ])
     .await?;
-    a.wait_new(on_trunk, attached, 30).await?;
-    let rules3 = "compiled acl acl=EDGE9 rules=3";
-    let compiled = a.count(rules3);
+    a.wait_pat(attached, &on_trunk, 30).await?;
+    let rules3 = pat("compiled-acl", &[kv("acl", "EDGE9"), kv("rules", "3")]);
+    let compiled = a.events.cursor();
     put_edge9(
         a,
         "d-lldp",
@@ -655,23 +850,15 @@ async fn trunk(w: &World) -> anyhow::Result<()> {
         &serde_json::json!({"name": "d-lldp", "action": "Deny", "ethertype": "lldp"}),
     )
     .await?;
-    a.wait_new(rules3, compiled, 30).await?;
+    a.wait_pat(compiled, &rules3, 30).await?;
     b.provision(&["--lldp-transmit-interface", "eth1"]).await?;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/acl/EDGE9", None, 200)
-            .await?;
-        let acl: serde_json::Value = serde_json::from_str(&body)?;
-        if rule_of(&acl, "d-lldp").is_some_and(|r| r["packets"].as_u64() > Some(0)) {
-            break;
-        }
-        anyhow::ensure!(Instant::now() < deadline, "d-lldp never counted: {body}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    let detached = a.count(off_trunk);
+    a.wait_state("/v1/acl/EDGE9", 60, |acl| {
+        rule_of(acl, "d-lldp").is_some_and(|r| r["packets"].as_u64() > Some(0))
+    })
+    .await?;
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth1="]).await?;
-    a.wait_new(off_trunk, detached, 30).await?;
+    a.wait_pat(detached, &off_trunk, 30).await?;
     b.provision(&["--no-lldp-transmit-interface", "eth1"])
         .await?;
     a.provision(&["--link-interface", "eth1", "--delete-switching-profile"])
@@ -683,16 +870,16 @@ async fn trunk(w: &World) -> anyhow::Result<()> {
 pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     // A hold-time change restarts the session (`diff_peers`).
-    let est = a.count(ESTABLISHED);
+    let est = a.count_established();
     a.provision(&["--hold-time", HOLD_TIME]).await?;
-    a.wait_new(ESTABLISHED, est, 60).await?;
+    a.wait_established_after(est, 60).await?;
 
     // The rules match router-b's address, not port 179: who opened the
     // session (so which side owns port 179) is collision resolution's
     // choice, and router-a's REST API (from the harness host) must stay
     // reachable through every step.
     log("step 1: EDGE (default permit, p-bgp, p-icmp) on eth0 in: the session stays");
-    let (compiled, attached, ended) = (a.count(COMPILED_1), a.count(ATTACHED), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&[
         "--acl-default",
         "EDGE=permit",
@@ -704,40 +891,40 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
         "eth0=EDGE",
     ])
     .await?;
-    a.wait_new(COMPILED_1, compiled, 30).await?;
-    a.wait_new(ATTACHED, attached, 30).await?;
-    a.assert_quiet(ENDED, ended, 12).await?;
+    a.wait_pat(compiled, compiled_1(), 30).await?;
+    a.wait_pat(attached, acl_attached(), 30).await?;
+    a.assert_bgp_held(ended).await?;
 
     log("step 2: d-bgp inserted before p-bgp: the session drops, show acl counts it");
-    let (compiled, ended) = (a.count(COMPILED_2), a.count(ENDED));
+    let (compiled, ended) = (a.events.cursor(), a.events.cursor());
     put_d_bgp(a, "before=p-bgp", false).await?;
-    a.wait_new(COMPILED_2, compiled, 30).await?;
-    a.wait_new(ENDED, ended, 60).await?;
+    a.wait_pat(compiled, compiled_2(), 30).await?;
+    a.wait_ms_ended(ended, 60).await?;
     check_counters(a).await?;
     check_clear(a).await?;
 
     log("step 2a (#663): nos-acld stops and restarts: the drop keeps holding");
     let (started, detached, est, compiled) = (
-        a.count(STARTING),
-        a.count(DETACHED),
-        a.count(ESTABLISHED),
-        a.count(COMPILED_2),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.count_established(),
+        a.events.cursor(),
     );
     w.dock
         .signal_process("router-a", "nos-acld", "-INT")
         .await?;
-    a.wait_new(STARTING, started, 60).await?;
-    a.wait_new(COMPILED_2, compiled, 30).await?;
-    a.assert_quiet(ESTABLISHED, est, 20).await?;
+    a.wait_pat(started, starting(), 60).await?;
+    a.wait_pat(compiled, compiled_2(), 30).await?;
+    assert_still_blocked(a, est).await?;
     anyhow::ensure!(
-        a.count(DETACHED) == detached,
+        a.count_pat(detached, acl_detached()) == 0,
         "stopping nos-acld detached a filter"
     );
 
     log("step 2b: d-bgp logs: router-b's retries show as acl log lines");
-    let (compiled, logged) = (a.count(COMPILED_2), a.count(&logged_line()));
+    let (compiled, logged) = (a.events.cursor(), a.events.cursor());
     put_d_bgp(a, "before=p-bgp", true).await?;
-    a.wait_new(COMPILED_2, compiled, 30).await?;
+    a.wait_pat(compiled, compiled_2(), 30).await?;
     // The kernel samples one packet in 100 (#699): the session's few retries
     // would rarely log, so router-b opens 800 TCP connections to router-a
     // (each a denied SYN; P(none sampled) = 0.99^800, under 0.04%). Router-b's
@@ -750,30 +937,30 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
          socket(my $f, AF_INET, SOCK_STREAM, 0) or next; \
          setsockopt($f, SOL_SOCKET, 25, \"{RLFA_VRF}\") or die \"bind: $!\"; \
          fcntl($f, F_SETFL, O_NONBLOCK); \
-         connect($f, sockaddr_in(179, inet_aton(\"{IP_A}\"))); push @s, $f }} sleep 2"
+         connect($f, sockaddr_in(179, inet_aton(\"{IP_A}\"))); push @s, $f }} {HOLD_2}"
     );
     for _ in 0..6 {
         w.dock
             .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
             .await
             .context("router-b SYN burst failed")?;
-        if a.count(&logged_line()) > logged {
+        if a.count_pat(logged, logged_line()) > 0 {
             break;
         }
     }
-    a.wait_new(&logged_line(), logged, 30).await?;
+    a.wait_pat(logged, logged_line(), 30).await?;
 
     log("step 3: d-bgp moved after p-bgp: the session comes back");
-    let (est, compiled) = (a.count(ESTABLISHED), a.count(COMPILED_3));
+    let (est, compiled) = (a.count_established(), a.events.cursor());
     put_d_bgp(a, "after=p-bgp", false).await?;
-    a.wait_new(COMPILED_3, compiled, 30).await?;
-    a.wait_new(ESTABLISHED, est, 60).await?;
+    a.wait_pat(compiled, compiled_3(), 30).await?;
+    a.wait_established_after(est, 60).await?;
 
     log("step 4: acl in removed: detached, the session stays");
-    let (detached, ended) = (a.count(DETACHED), a.count(ENDED));
+    let (detached, ended) = (a.events.cursor(), a.events.cursor());
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await?;
-    a.assert_quiet(ENDED, ended, 12).await?;
+    a.wait_pat(detached, acl_detached(), 30).await?;
+    a.assert_bgp_held(ended).await?;
 
     log("step 5: EDGE2, disjoint rules packed into one level, a shadowed and a trailing rule");
     let mut flags = vec!["--acl-default".to_string(), "EDGE2=permit".to_string()];
@@ -795,14 +982,14 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     rule("shadowed,deny,udp,any,198.51.100.0/26,any".into());
     rule("trailing,permit,any,any,any,any".into());
     flags.extend(["--acl-in".to_string(), "eth0=EDGE2".to_string()]);
-    let (compiled, attached, ended) = (a.count(COMPILED_5), a.count(ATTACHED_5), a.count(ENDED));
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     a.provision(&flags).await?;
-    a.wait_new(COMPILED_5, compiled, 30).await?;
-    a.wait_new(ATTACHED_5, attached, 30).await?;
-    a.assert_quiet(ENDED, ended, 12).await?;
-    let detached = a.count(DETACHED);
+    a.wait_pat(compiled, compiled_5(), 30).await?;
+    a.wait_pat(attached, attached_5(), 30).await?;
+    a.assert_bgp_held(ended).await?;
+    let detached = a.events.cursor();
     a.provision(&["--acl-in", "eth0="]).await?;
-    a.wait_new(DETACHED, detached, 30).await?;
+    a.wait_pat(detached, acl_detached(), 30).await?;
 
     fragments(w).await?;
 
@@ -829,8 +1016,11 @@ const FSD_UDP_PORT: &str = "9998";
 const FSD_INSTANCE: &str = "r1";
 
 /// `flowspec applied` with `n` rules on router-a's `eth0`.
-fn fsd_applied(n: usize) -> String {
-    format!("flowspec applied interface=eth0 rules={n}")
+fn fsd_applied(n: usize) -> Pat {
+    pat(
+        "flowspec-applied",
+        &[kv("interface", "eth0"), kv("rules", &n.to_string())],
+    )
 }
 
 /// `gobgp global rib <verb> -a ipv4-flowspec match <m> [then <then>]`.
@@ -890,18 +1080,13 @@ pub(crate) async fn fsd_rows_until(
     what: &str,
     ok: impl Fn(&[serde_json::Value]) -> bool,
 ) -> anyhow::Result<Vec<serde_json::Value>> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/flowspec", None, 200)
-            .await?;
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&body)?;
-        if ok(&rows) {
-            return Ok(rows);
-        }
-        anyhow::ensure!(Instant::now() < deadline, "{what}: never true: {body}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let v = a
+        .wait_state("/v1/flowspec", 30, |v| {
+            v.as_array().is_some_and(|rows| ok(rows))
+        })
+        .await
+        .with_context(|| what.to_string())?;
+    Ok(v.as_array().cloned().unwrap_or_default())
 }
 
 /// `nos-acld` holds the rule with action `first` ahead of the one with
@@ -935,8 +1120,7 @@ async fn fsd_show_contains(a: &Router, want: &str) -> anyhow::Result<()> {
 /// unsupported, and withdrawing them clears `eth0`.
 pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
-    let g_up = format!("bgp session established peer={IP_G}");
-    let base = a.count(&g_up);
+    let base = a.events.cursor();
     log("router-a: a flowspec peer-group toward GoBGP, flowspec on eth0");
     let flags = |on: &str| {
         crate::router::strings(&[
@@ -974,7 +1158,7 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     let a = w.a()?;
-    a.wait_new(&g_up, base, 60).await?;
+    a.wait_peer_established(base, IP_G.s(), 60).await?;
     // RFC 8955 section 6: the rules' destination needs a unicast route from
     // the same originator. The connected route stays the one installed.
     super::bgp::gobgp(w, &["global", "rib", "add", "-a", "ipv4", SUBNET.s()]).await?;
@@ -990,9 +1174,9 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
         "destination-port",
         &format!("=={FSD_TCP_PORT}"),
     ];
-    let applied = a.count(&fsd_applied(1));
+    let applied = a.events.cursor();
     super::bgp::gobgp_owned(w, fsd_rule("add", &tcp, &["discard"])).await?;
-    a.wait_new(&fsd_applied(1), applied, 60).await?;
+    a.wait_pat(applied, fsd_applied(1), 60).await?;
     let probe = format!("echo > /dev/tcp/{IP_A}/{FSD_TCP_PORT}");
     let row = fsd_counted(w, &probe, "rate 0 bytes/s").await?;
     anyhow::ensure!(
@@ -1010,20 +1194,25 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
         "destination-port",
         &format!("=={FSD_UDP_PORT}"),
     ];
-    let applied = a.count(&fsd_applied(2));
+    let applied = a.events.cursor();
     super::bgp::gobgp_owned(w, fsd_rule("add", &udp, &["rate-limit", "1000"])).await?;
-    a.wait_new(&fsd_applied(2), applied, 60).await?;
+    a.wait_pat(applied, fsd_applied(2), 60).await?;
     let probe = format!("echo x > /dev/udp/{IP_A}/{FSD_UDP_PORT}");
     fsd_counted(w, &probe, "rate 1000 bytes/s").await?;
 
     log("step 3: a packet-length rule is unsupported, logged and shown");
     let len = ["destination", FSD_DEST.s(), "packet-length", "==64"];
-    let unsupported = format!(
-        "flowspec rule unsupported instance={FSD_INSTANCE} flow=.*reason=packet length: no flower key"
+    let unsupported = pat(
+        "flowspec-rule-unsupported",
+        &[
+            kv("instance", FSD_INSTANCE),
+            kv("flow", ""),
+            kv("reason", "packet length: no flower key"),
+        ],
     );
-    let base = a.count(&unsupported);
+    let base = a.events.cursor();
     super::bgp::gobgp_owned(w, fsd_rule("add", &len, &["discard"])).await?;
-    a.wait_new(&unsupported, base, 60).await?;
+    a.wait_pat(base, &unsupported, 60).await?;
     fsd_show_contains(a, "unsupported (packet length: no flower key)").await?;
 
     log("step 3b: a rule ahead of the UDP one: inserted in order, changed, withdrawn (#1902)");
@@ -1053,37 +1242,28 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("step 4: nos-acld is killed: nos-bgpd reconnects and re-pushes, rules count again");
-    let reconnect = "connected to nos-acld, pushing flowspec rules";
-    let (rebase, applied) = (a.count(reconnect), a.count(&fsd_applied(2)));
+    let reconnect = pat("acl-push-connected", &[]);
+    let (rebase, applied) = (a.events.cursor(), a.events.cursor());
     w.dock.kill_process("router-a", "nos-acld").await?;
     let a = w.a()?;
-    a.wait_new(reconnect, rebase, 60).await?;
-    a.wait_new(&fsd_applied(2), applied, 60).await?;
+    a.wait_pat(rebase, &reconnect, 60).await?;
+    a.wait_pat(applied, fsd_applied(2), 60).await?;
     let probe = format!("echo > /dev/tcp/{IP_A}/{FSD_TCP_PORT}");
     fsd_counted(w, &probe, "rate 0 bytes/s").await?;
     let a = w.a()?;
     fsd_show_contains(a, "\"dataplane\":\"installed\"").await?;
 
     log("step 5: GoBGP withdraws every rule: eth0 is cleared");
-    let cleared = a.count(&fsd_applied(0));
+    let cleared = a.events.cursor();
     for m in [&tcp[..], &udp[..], &len[..]] {
         super::bgp::gobgp_owned(w, fsd_rule("del", m, &[])).await?;
     }
-    a.wait_new(&fsd_applied(0), cleared, 60).await?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let body = a
-            .rest_expect(Method::GET, "/v1/flowspec", None, 200)
-            .await?;
-        if body.trim() == "[]" {
-            break;
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "rules left after the withdrawal: {body}"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    a.wait_pat(cleared, fsd_applied(0), 60).await?;
+    a.wait_state("/v1/flowspec", 30, |v| {
+        v.as_array().is_some_and(Vec::is_empty)
+    })
+    .await
+    .context("rules left after the withdrawal")?;
 
     fsr_redirect(w).await
 }
@@ -1177,23 +1357,22 @@ async fn fsr_rule(
     } else {
         &["ip", "rule", "show"]
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let (_, rules) = w.dock.exec("router-a", args).await?;
-        let hit = rules.lines().any(|l| {
-            l.starts_with(&format!("{pref}:"))
-                && l.contains(&format!("fwmark {mark}"))
-                && l.trim_end().ends_with(&format!("lookup {table}"))
-        });
-        if hit {
-            return Ok(());
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "no 'pref {pref} fwmark {mark} lookup {table}' in: {rules}"
-        );
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    crate::poll::until(
+        30,
+        &format!("'pref {pref} fwmark {mark} lookup {table}' in ip rule"),
+        || async {
+            let (_, rules) = w.dock.exec("router-a", args).await?;
+            Ok(rules
+                .lines()
+                .any(|l| {
+                    l.starts_with(&format!("{pref}:"))
+                        && l.contains(&format!("fwmark {mark}"))
+                        && l.trim_end().ends_with(&format!("lookup {table}"))
+                })
+                .then_some(()))
+        },
+    )
+    .await
 }
 
 async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
@@ -1235,8 +1414,8 @@ async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
     super::bgp::gobgp(w, &["global", "rib", "add", "-a", "ipv4", "10.60.0.0/24"]).await?;
     fsr_probe_until(w, 1, "router-b refuses: the packet is forwarded").await?;
 
-    let pbr_up = "pbr installed";
-    let base = a.count(pbr_up);
+    let pbr_up = pat("pbr-installed", &[]);
+    let base = a.events.cursor();
     a.edit(|c| {
         fsr_vrf(c, FSR_RED, "65001:71", "65000:7", &format!("{FSR_DEST}/32"));
         fsr_vrf(
@@ -1249,7 +1428,7 @@ async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait_new(pbr_up, base, 60).await?;
+    a.wait_pat(base, &pbr_up, 60).await?;
 
     log("step 6a: redirect 65000:7 resolves to vrf-red: fwmark rule, probes die, counted");
     let rule = [
@@ -1276,10 +1455,10 @@ async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
 
     log("step 6c: a Route Target no VRF imports: shown, logged, not marked");
     let a = w.a()?;
-    let unresolved = "flowspec redirect: no vrf imports the route target.*rt=65000:9";
-    let base = a.count(unresolved);
+    let unresolved = pat("flowspec-redirect-unresolved", &[kv("rt", "65000:9")]);
+    let base = a.events.cursor();
     super::bgp::gobgp_owned(w, fsd_rule("add", &rule, &["redirect", "65000:9"])).await?;
-    a.wait_new(unresolved, base, 60).await?;
+    a.wait_pat(base, &unresolved, 60).await?;
     let shown = "redirect rt 65000:9: no vrf imports it";
     fsd_rows_until(a, shown, |rows| rows.iter().any(|r| fsd_has(r, shown))).await?;
     fsd_counted(w, &probe, shown).await?;

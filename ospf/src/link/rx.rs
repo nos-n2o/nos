@@ -581,7 +581,7 @@ pub(super) fn handle_hello(
         ],
     });
     if old_state == NeighborState::Down && new_state == NeighborState::Init {
-        info!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospf neighbor state changed to init");
+        info!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospf-neighbor-state-changed-to-init", "ospf neighbor state changed to init");
         nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
             protocol: "ospf".into(),
             link: cfg.attach_point.clone(),
@@ -1010,7 +1010,7 @@ pub(super) async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
-                evt = "ospf-self-originated-lsa-received-with-newer-sequence-reoriginating", "ospf self-originated lsa received with newer sequence, reoriginating"
+                "ospf self-originated lsa received with newer sequence, reoriginating"
             );
         }
         result
@@ -1023,7 +1023,7 @@ pub(super) async fn handle_lsu(
             link = %cfg.attach_point, neighbor = %lsu.router_id,
             lsa_type = header.lsa_type, link_state_id = %header.link_state_id,
             advertising_router = %header.advertising_router, age = header.age,
-            "ospf lsa installed"
+            evt = "ospf-lsa-installed", "ospf lsa installed"
         );
         nos_daemon::emit(nos_proto::EventKind::OspfLsa {
             protocol: "ospf".into(),
@@ -1149,14 +1149,14 @@ pub(super) fn finish_neighbor_event(
             info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor reached loading");
         }
         (s, NeighborState::Full) if s != NeighborState::Full => {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor reached full");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-neighbor-reached-full", "ospf neighbor reached full");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborFull {
                 protocol: "ospf".into(),
                 link: cfg.attach_point.clone(),
                 neighbor: neighbor_id.to_string(),
             });
             if in_grace(status, neighbor_id) {
-                info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-neighbor-reformed-exiting-grace-early", "ospf helper: neighbor reformed, exiting grace early");
+                info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: neighbor reformed, exiting grace early");
             }
         }
         _ => {}
@@ -1170,7 +1170,7 @@ pub(super) fn finish_neighbor_event(
                 // RFC 4811 §2.2: reaching Full ends the out-of-band resync.
                 if adj.oob_resync {
                     adj.oob_resync = false;
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf lls resync complete");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-lls-resync-complete", "ospf lls resync complete");
                 }
             }
             if !adj.oob_resync {
@@ -1334,7 +1334,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
     {
         match new_interface_state {
             InterfaceState::Dr => {
-                info!(link = %cfg.attach_point, dr = %local_router_id, "ospf interface became dr");
+                info!(link = %cfg.attach_point, dr = %local_router_id, evt = "ospf-interface-became-dr", "ospf interface became dr");
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),
                     link: cfg.attach_point.clone(),
@@ -1348,7 +1348,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %local_router_id,
-                    "ospf interface became backup"
+                    evt = "ospf-interface-became-backup", "ospf interface became backup"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),
@@ -1363,7 +1363,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    "ospf interface became dr-other"
+                    evt = "ospf-interface-became-dr-other", "ospf interface became dr-other"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospf".into(),
@@ -1392,7 +1392,7 @@ pub(super) fn run_election(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: 
                 && info.oob_deadline.is_none()
                 && !super::should_form_adjacency(iface, *id, dr, bdr)
             {
-                info!(link = %cfg.attach_point, neighbor = %id, "ospf neighbor adjacency not needed, back to two-way");
+                info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-neighbor-adjacency-not-needed-back-to-two-way", "ospf neighbor adjacency not needed, back to two-way");
                 info.set_state(neighbor::step(info.state, neighbor::Event::AdjacencyNotNeeded));
                 info.adjacency = None;
                 super::flood::clear_replay_state(info);

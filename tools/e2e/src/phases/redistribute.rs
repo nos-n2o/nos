@@ -6,6 +6,7 @@ use anyhow::bail;
 
 use super::bgp::{expect_route_tag, gobgp, policy_file, start_gobgp};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, A, B};
 use crate::world::World;
 
@@ -80,10 +81,18 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
 
     let stamped = |tag: u32| {
-        format!("redistributing ospf route into bgp table=rt1 prefix={ASBR_PREFIX} tag=Some({tag})")
+        pat(
+            "redistributing-ospf-route-into-bgp",
+            &[
+                kv("table", "rt1"),
+                kv("prefix", ASBR_PREFIX),
+                kv("tag", &format!("Some({tag})")),
+            ],
+        )
     };
     log("OSPF route -> BGP with the default stamp, no extra attribute on the wire");
-    a.wait(&stamped(STAMP)).await?;
+    a.wait_pat(crate::events::Cursor::START, &stamped(STAMP), 60)
+        .await?;
     let adj = gobgp_adj_in(w, ASBR_PREFIX, true).await?;
     for attr in ["Communities", "Extcomms", "Large", "Unknown"] {
         if adj.contains(attr) {
@@ -93,12 +102,17 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     expect_route_tag(a, ASBR_PREFIX, None, Some(STAMP)).await?;
 
     log("a BGP-learned route is not taken for an OSPF one");
-    let seen = a.count("redistributing ospf route into bgp.*prefix=198");
+    let seen = a.count_pat(
+        crate::events::Cursor::START,
+        pat("redistributing-ospf-route-into-bgp", &[kv("prefix", "198")]),
+    );
     gobgp(w, &["global", "rib", "add", BGP_ONLY, "-a", "ipv4"]).await?;
     // nos-ribd holds the Bgp candidate: its redistribution decision is made.
     a.wait_rt1_candidate(BGP_ONLY, "Bgp", 60).await?;
-    a.assert_absent("redistributing ospf route into bgp.*prefix=198", seen)
-        .await?;
+    a.assert_count_pat(
+        pat("redistributing-ospf-route-into-bgp", &[kv("prefix", "198")]),
+        seen,
+    )?;
 
     log("withdraw: the OSPF route goes, so does the BGP one");
     let mut cleared: Vec<String> = fb
@@ -111,13 +125,14 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     gobgp_adj_in(w, ASBR_PREFIX, false).await?;
 
     log("back, with an explicit tag: re-announced as tag 7");
-    let before = a.count(&stamped(7));
+    let before = a.count_pat(crate::events::Cursor::START, stamped(7));
     b.provision_flags(&fb).await?;
     let mut with_tag = fa.clone();
     with_tag.extend(strings(&["--redistribute-tag", "7"]));
     a.provision_flags(&with_tag).await?;
     gobgp_adj_in(w, ASBR_PREFIX, true).await?;
-    a.wait_new(&stamped(7), before, 60).await?;
+    a.wait_n_pat(crate::events::Cursor::START, &stamped(7), (before) + 1, 60)
+        .await?;
     expect_route_tag(a, ASBR_PREFIX, None, Some(7)).await?;
 
     log("a redistribute policy changes the tag locally; the session stays up");
@@ -215,15 +230,17 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     log("locally tagged BGP route is skipped, never reaches OSPF");
-    a.wait_ms(
-        crate::events::Cursor::START,
-        "skipped-already-redistributed-route",
-        &[
-            ("table".to_string(), "rt1".to_string()),
-            ("prefix".to_string(), TAGGED.to_string()),
-            ("tag".to_string(), STAMP.to_string()),
-            ("source".to_string(), "Bgp".to_string()),
-        ],
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "skipped-already-redistributed-route",
+            [
+                "table=rt1".to_string(),
+                format!("prefix={TAGGED}"),
+                format!("tag={STAMP}"),
+                "source=Bgp".to_string(),
+            ],
+        ),
+        0,
         90,
     )
     .await?;
@@ -233,15 +250,17 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
     let mut tagged_b = fb.clone();
     tagged_b.extend(strings(&["--redistribute-tag", &STAMP.to_string()]));
     b.provision_flags(&tagged_b).await?;
-    a.wait_ms(
-        crate::events::Cursor::START,
-        "skipped-already-redistributed-route",
-        &[
-            ("table".to_string(), "rt1".to_string()),
-            ("prefix".to_string(), ASBR_PREFIX.to_string()),
-            ("tag".to_string(), STAMP.to_string()),
-            ("source".to_string(), "Ospf".to_string()),
-        ],
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "skipped-already-redistributed-route",
+            [
+                "table=rt1".to_string(),
+                format!("prefix={ASBR_PREFIX}"),
+                format!("tag={STAMP}"),
+                "source=Ospf".to_string(),
+            ],
+        ),
+        0,
         90,
     )
     .await?;

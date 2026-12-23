@@ -296,7 +296,14 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     );
     frr_start(w, "router-f", NET, IP_G.s(), &["bfdd", "bgpd"], "", &conf).await?;
     let a = w.a()?;
-    let added = format!("added route prefix={BFD_PREFIX_F} gateway={IP_G}");
+    let added = RoutePat {
+        prefix: BFD_PREFIX_F,
+        installed: true,
+        source: None,
+        next_hops: None,
+        backup: None,
+        discard: None,
+    };
     let removed = RoutePat {
         prefix: BFD_PREFIX_F,
         installed: false,
@@ -307,12 +314,13 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     };
     a.established().await?;
     session_is(a, IP_G.s(), "Up", None, 60).await?;
-    a.wait(&added).await?;
+    a.wait_route_pat(crate::events::Cursor::START, &added, 60)
+        .await?;
 
     let (rm0, add0, cease0, est0) = (
         a.events.cursor(),
-        a.count(&added),
-        a.count("sent cease"),
+        a.events.cursor(),
+        a.events.cursor(),
         a.count_established(),
     );
     log("FRR: peer shutdown (AdminDown)");
@@ -323,14 +331,17 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     .await?;
     log(format!("router-a: {s}"));
     a.wait_route_pat(rm0, &removed, 30).await?;
-    a.assert_absent("sent cease", cease0).await?;
-    a.assert_absent("bgp session established", est0).await?;
+    a.assert_no_ms(cease0, "sent-cease-notification", &[])?;
+    anyhow::ensure!(
+        a.count_established() == est0,
+        "a BGP session was re-established"
+    );
     a.established().await?;
 
     log("FRR: no shutdown: Up again, the route is back");
     frr_peer_cmd(w, "no shutdown").await?;
     session_is(a, IP_G.s(), "Up", None, 60).await?;
-    a.wait_new(&added, add0, 30).await?;
+    a.wait_route_pat(add0, &added, 30).await?;
     w.dock.container_remove("router-f").await;
     Ok(())
 }

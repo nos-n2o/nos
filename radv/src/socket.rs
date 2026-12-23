@@ -70,7 +70,7 @@ fn log_sent(cfg: &LinkConfig, ra: &Ra, final_ra: bool, info_level: bool) {
     let (managed, other, lifetime, prefixes) =
         (ra.managed, ra.other, ra.router_lifetime, ra.prefixes.len());
     if final_ra {
-        info!(interface = %cfg.interface, managed, other, lifetime, prefixes, "router advertisement final");
+        info!(interface = %cfg.interface, managed, other, lifetime, prefixes, evt = "router-advertisement-final", "router advertisement final");
     } else if info_level {
         info!(interface = %cfg.interface, managed, other, lifetime, prefixes, "router advertisement sent");
     } else {

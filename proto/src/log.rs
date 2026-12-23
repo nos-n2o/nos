@@ -291,6 +291,14 @@ pub enum EventKind {
         discard: bool,
         /// How many next hops it has; 0 for a removal.
         next_hops: u32,
+        /// The gateways of the hops, comma-joined (the `gateway=` of the log line).
+        gateway: String,
+        /// A remote-LFA tunnel route.
+        tunnel: bool,
+        /// The add replaced a route that held the slot.
+        replaced: bool,
+        /// The route uses a nexthop group.
+        grouped: bool,
     },
     /// An OSPF (`protocol` `ospf`/`ospfv3`) neighbor reached Full.
     OspfNeighborFull {
@@ -389,6 +397,44 @@ pub enum EventKind {
         /// Caller-chosen label.
         tag: String,
     },
+    /// Several `RouteChanged` events at once (`nos-ribd` batches a burst so a 75,000-route
+    /// install is a few hundred events, never shed). The order inside is the order of the
+    /// changes; consumers unpack it into one `RouteChanged` each.
+    RouteChangedBatch {
+        /// The changes, oldest first.
+        changes: Vec<RouteChange>,
+    },
+}
+
+/// One kernel route change inside a `RouteChangedBatch` (the fields of `RouteChanged`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the flags of one route, as in RouteChanged"
+)]
+pub struct RouteChange {
+    /// The kernel table id.
+    pub table_id: u32,
+    /// The prefix.
+    pub prefix: String,
+    /// True when added or replaced, false when removed.
+    pub installed: bool,
+    /// The route source; empty for a removal.
+    pub source: String,
+    /// A backup (LFA) route.
+    pub backup: bool,
+    /// A discard (blackhole) route.
+    pub discard: bool,
+    /// How many next hops it has; 0 for a removal.
+    pub next_hops: u32,
+    /// The gateways, comma-joined.
+    pub gateway: String,
+    /// A remote-LFA tunnel route.
+    pub tunnel: bool,
+    /// The add replaced a route that held the slot.
+    pub replaced: bool,
+    /// The route uses a nexthop group.
+    pub grouped: bool,
 }
 
 /// One typed event with its ordering stamps. `nos-logd` assigns `seq`/`boot`/

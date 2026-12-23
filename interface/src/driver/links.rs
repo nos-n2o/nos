@@ -94,13 +94,13 @@ impl Table {
         for old in stale {
             self.links.remove(&old);
             self.changed.remove(&old);
-            debug!(name = %old, "link removed");
+            debug!(name = %old, evt = "link-removed", "link removed");
             events.push(LinkEvent::Removed(old));
         }
         debug!(
             name = %link.name, ifindex = link.ifindex,
             admin_up = link.admin_up, carrier = link.carrier,
-            "link state changed"
+            evt = "link-state-changed", "link state changed"
         );
         self.links.insert(link.name.clone(), link.clone());
         events.push(if announce {
@@ -179,7 +179,7 @@ impl LinkHub {
         }
         table.changed.remove(name);
         if table.links.remove(name).is_some() {
-            debug!(name = %name, "link removed");
+            debug!(name = %name, evt = "link-removed", "link removed");
             let _ = self.tx.send(LinkEvent::Removed(name.to_string()));
         }
     }

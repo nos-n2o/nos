@@ -41,7 +41,9 @@ struct Store {
     /// First stream-health failure, kept until read.
     fault: Option<String>,
     /// Last `source_seq` per `(source, pid)`.
-    per_source: HashMap<(String, u32), u64>,
+    per_source: HashMap<(String, u32), (u64, u64)>,
+    /// Every logd `seq` seen, also of events stored unpacked (they carry no seq).
+    seqs: Vec<u64>,
 }
 
 pub struct Events {
@@ -91,10 +93,49 @@ impl Events {
                 return Ok(e);
             }
             if tokio::time::Instant::now() >= deadline {
-                bail!("no event '{what}' within {secs}s");
+                bail!(
+                    "no event '{what}' within {secs}s; last events after the cursor: {}",
+                    self.tail(from, 12)
+                );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
+    fn tail(&self, from: Cursor, n: usize) -> String {
+        let s = self.store.lock().unwrap();
+        let v = s.events.get(from.0..).unwrap_or_default();
+        v.iter()
+            .rev()
+            .take(n)
+            .map(|e| match &e.ev.kind {
+                EventKind::Milestone { name, .. } => format!("{}:{name}", e.ev.source),
+                k => format!(
+                    "{}:{}",
+                    e.ev.source,
+                    format!("{k:?}").split([' ', '{']).next().unwrap_or("")
+                ),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// `field` of the latest milestone `name` whose fields include `want`.
+    pub fn last_field(&self, name: &str, want: &[(String, String)], field: &str) -> Option<String> {
+        let s = self.store.lock().unwrap();
+        s.events.iter().rev().find_map(|e| {
+            if !milestone_matches(&e.ev, name, want) {
+                return None;
+            }
+            let EventKind::Milestone { fields, .. } = &e.ev.kind else {
+                return None;
+            };
+            fields
+                .iter()
+                .find(|(k, _)| k == field)
+                .map(|(_, v)| v.clone())
+        })
     }
 
     fn find(&self, from: Cursor, pred: &impl Fn(&TelemetryEvent) -> bool) -> Option<Rx> {
@@ -107,6 +148,22 @@ impl Events {
     }
 
     /// How many events after `from` `pred` accepts (a read of what was received so far).
+    /// Sum of `q.weight` over the events after `from`.
+    pub fn count_q(&self, from: Cursor, q: &RouteQ) -> usize {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)
+            .map_or(0, |v| v.iter().map(|e| q.weight(&e.ev)).sum())
+    }
+
+    /// Counts after `from` by any [`EvQ`].
+    pub fn count_ev(&self, from: Cursor, q: &dyn EvQ) -> usize {
+        let s = self.store.lock().unwrap();
+        s.events
+            .get(from.0..)
+            .map_or(0, |v| v.iter().map(|e| q.weight_of(&e.ev)).sum())
+    }
+
     pub fn count_since(&self, from: Cursor, pred: impl Fn(&TelemetryEvent) -> bool) -> usize {
         let s = self.store.lock().unwrap();
         s.events
@@ -142,12 +199,7 @@ impl Events {
     /// (`nos-logd` numbers gap-free), so no event was lost between logd and here.
     pub fn contiguous(&self) -> anyhow::Result<()> {
         let s = self.store.lock().unwrap();
-        let seqs: Vec<u64> = s
-            .events
-            .iter()
-            .map(|e| e.ev.seq)
-            .filter(|&q| q > 0)
-            .collect();
+        let seqs: Vec<u64> = s.seqs.clone();
         for w in seqs.windows(2) {
             if w[1] != w[0] + 1 {
                 bail!("event seq {} follows {}: events lost", w[1], w[0]);
@@ -198,6 +250,152 @@ impl RoutePat<'_> {
     }
 }
 
+/// A key-line needle: a plain substring, or `re:<regex>` for a pattern (a metric `[1-9]`).
+fn needle_hits(line: &str, needle: &str) -> bool {
+    match needle.strip_prefix("re:") {
+        Some(re) => regex::Regex::new(re).is_ok_and(|r| r.is_match(line)),
+        None => line.contains(needle),
+    }
+}
+
+/// A route event to count or wait for (the typed twin of an `added route ...` / `removed route ...`
+/// log pattern). Every field left unset is free.
+#[derive(Clone, Debug, Default)]
+pub struct RouteQ {
+    pub prefix: String,
+    /// `prefix` is the start of the wanted prefix (a `198.19.*` pattern), not all of it.
+    pub starts: bool,
+    pub installed: bool,
+    pub source: Option<String>,
+    pub next_hops: Option<u32>,
+    pub backup: Option<bool>,
+    pub discard: Option<bool>,
+    pub gateway: Option<String>,
+    pub tunnel: Option<bool>,
+    pub replaced: Option<bool>,
+    pub grouped: Option<bool>,
+    /// A per-item milestone query (`evt_key`, batched by `nos-log-client`): the batch events named
+    /// `key_name`, one count per key line that holds every needle.
+    pub key_name: Option<String>,
+    pub needles: Vec<String>,
+}
+
+impl RouteQ {
+    /// Counts the key lines of the batched milestone `name` that hold every one of `needles`.
+    pub fn keys(name: &str, needles: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            key_name: Some(name.to_string()),
+            needles: needles.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    /// How many matches `e` is worth: 1 for a route event, the matching key lines for a batch.
+    pub fn weight(&self, e: &TelemetryEvent) -> usize {
+        match &self.key_name {
+            None => usize::from(self.matches(e)),
+            Some(name) => {
+                let EventKind::Milestone { name: got, fields } = &e.kind else {
+                    return 0;
+                };
+                if got != name {
+                    return 0;
+                }
+                fields
+                    .iter()
+                    .find(|(k, _)| k == "keys")
+                    .map_or(0, |(_, v)| {
+                        v.lines()
+                            .filter(|l| self.needles.iter().all(|n| needle_hits(l, n)))
+                            .count()
+                    })
+            }
+        }
+    }
+
+    pub fn new(prefix: &str, installed: bool) -> Self {
+        Self {
+            prefix: prefix.to_string(),
+            installed,
+            ..Self::default()
+        }
+    }
+    pub fn starts(mut self) -> Self {
+        self.starts = true;
+        self
+    }
+    pub fn source(mut self, s: &str) -> Self {
+        self.source = Some(s.to_string());
+        self
+    }
+    pub fn next_hops(mut self, n: u32) -> Self {
+        self.next_hops = Some(n);
+        self
+    }
+    pub fn backup(mut self, b: bool) -> Self {
+        self.backup = Some(b);
+        self
+    }
+    pub fn discard(mut self, b: bool) -> Self {
+        self.discard = Some(b);
+        self
+    }
+    pub fn gateway(mut self, g: &str) -> Self {
+        self.gateway = Some(g.to_string());
+        self
+    }
+    pub fn tunnel(mut self, b: bool) -> Self {
+        self.tunnel = Some(b);
+        self
+    }
+    pub fn replaced(mut self, b: bool) -> Self {
+        self.replaced = Some(b);
+        self
+    }
+    pub fn grouped(mut self, b: bool) -> Self {
+        self.grouped = Some(b);
+        self
+    }
+    pub fn matches(&self, e: &TelemetryEvent) -> bool {
+        let EventKind::RouteChanged {
+            prefix,
+            installed,
+            source,
+            backup,
+            discard,
+            next_hops,
+            gateway,
+            tunnel,
+            replaced,
+            grouped,
+            ..
+        } = &e.kind
+        else {
+            return false;
+        };
+        let prefix_ok = if self.starts {
+            prefix.starts_with(&self.prefix)
+        } else {
+            *prefix == self.prefix
+                || (!self.prefix.contains('/') && prefix.starts_with(&format!("{}/", self.prefix)))
+        };
+        prefix_ok
+            && *installed == self.installed
+            && self
+                .source
+                .as_ref()
+                .is_none_or(|x| source.contains(x.as_str()))
+            && self.next_hops.is_none_or(|x| *next_hops == x)
+            && self.backup.is_none_or(|x| *backup == x)
+            && self.discard.is_none_or(|x| *discard == x)
+            && self.discard.is_none_or(|x| *discard == x)
+            && self.gateway.as_ref().is_none_or(|g| gateway == g)
+            && self.tunnel.is_none_or(|x| *tunnel == x)
+            && self.replaced.is_none_or(|x| *replaced == x)
+            && self.grouped.is_none_or(|x| *grouped == x)
+    }
+}
+
 /// `key=value` split at the first `=`, for a log-pattern token like `link=eth0.0`.
 pub fn split_kv(token: &str) -> (String, String) {
     token
@@ -207,17 +405,77 @@ pub fn split_kv(token: &str) -> (String, String) {
         })
 }
 
+/// `(key, value)` pairs from literals, for `wait_ms`/`assert_no_ms`.
+pub fn kv(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+/// A milestone to wait for: its name and wanted fields.
+pub type Pat = (String, Vec<(String, String)>);
+
+pub fn pat(name: &str, want: &[(String, String)]) -> Pat {
+    (name.to_string(), want.to_vec())
+}
+
+/// One `(key, value)` pair.
+pub fn kv1(k: &str, v: &str) -> (String, String) {
+    (k.to_string(), v.to_string())
+}
+
+/// A typed event query: how many matches one event is worth (a [`Pat`] 0 or 1, a [`RouteQ`] its
+/// route event or its key lines).
+pub trait EvQ: std::fmt::Debug {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize;
+}
+impl EvQ for RouteQ {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize {
+        self.weight(e)
+    }
+}
+impl EvQ for Pat {
+    fn weight_of(&self, e: &TelemetryEvent) -> usize {
+        usize::from(milestone_matches(e, &self.0, &self.1))
+    }
+}
+
+/// What `Router::wait_pat` accepts.
+pub trait AsPat {
+    fn parts(&self) -> (&str, &[(String, String)]);
+}
+impl AsPat for Pat {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (&self.0, &self.1)
+    }
+}
+impl AsPat for &Pat {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (&self.0, &self.1)
+    }
+}
+impl AsPat for (&str, &[(String, String)]) {
+    fn parts(&self) -> (&str, &[(String, String)]) {
+        (self.0, self.1)
+    }
+}
+
 /// A milestone `name` event whose fields include every pair of `want`.
-/// An empty wanted value means "the field is present".
+/// An empty wanted value means "the field is present"; a value starting with `~`
+/// means "the field contains the rest".
 pub fn milestone_matches(e: &TelemetryEvent, name: &str, want: &[(String, String)]) -> bool {
     let EventKind::Milestone { name: got, fields } = &e.kind else {
         return false;
     };
     got == name
         && want.iter().all(|(k, v)| {
-            fields
-                .iter()
-                .any(|(fk, fv)| fk == k && (v.is_empty() || fv == v))
+            fields.iter().any(|(fk, fv)| {
+                fk == k
+                    && (v.is_empty()
+                        || fv == v
+                        || v.strip_prefix('~').is_some_and(|s| fv.contains(s)))
+            })
         })
 }
 
@@ -260,6 +518,9 @@ impl Gap {
     }
 }
 
+/// Batched milestones the harness unpacks into one event per key line (their keys are `k=v ...`).
+const EXPAND: &[&str] = &["rib-kernel-applied"];
+
 fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     let mut s = store.lock().unwrap();
     // A reconnect re-reads the backlog after the cursor; skip what we have.
@@ -268,6 +529,7 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     }
     if ev.seq > 0 {
         s.last_seq = ev.seq;
+        s.seqs.push(ev.seq);
     }
     let fault = match &ev.kind {
         EventKind::Dropped { count } => Some(format!("{}: dropped {count} events", ev.source)),
@@ -278,19 +540,68 @@ fn push(store: &Mutex<Store>, ev: TelemetryEvent, rx: Instant) {
     };
     if ev.source_seq != 0 {
         let key = (ev.source.clone(), ev.pid);
-        if let Some(prev) = s.per_source.insert(key, ev.source_seq)
+        if let Some((prev, prev_seq)) = s.per_source.insert(key, (ev.source_seq, ev.seq))
             && ev.source_seq != prev + 1
             && fault.is_none()
         {
             let f = format!(
-                "{}: source_seq {prev} -> {} (events lost)",
-                ev.source, ev.source_seq
+                "{}: source_seq {prev} -> {} (events lost; logd seq {prev_seq} -> {}, kind {:?})",
+                ev.source,
+                ev.source_seq,
+                ev.seq,
+                std::mem::discriminant(&ev.kind)
             );
             s.fault.get_or_insert(f);
         }
     }
     if let Some(f) = fault {
         s.fault.get_or_insert(f);
+    }
+    // A batched milestone of an `EXPAND` name is stored as one milestone per key line, its
+    // `k=v` tokens as fields: phases wait on, count and order single events (#2035).
+    if let EventKind::Milestone { name, fields } = &ev.kind
+        && EXPAND.contains(&name.as_str())
+        && let Some((_, keys)) = fields.iter().find(|(k, _)| k == "keys")
+    {
+        for line in keys.lines() {
+            let mut one = ev.clone();
+            one.seq = 0;
+            one.source_seq = 0;
+            one.kind = EventKind::Milestone {
+                name: name.clone(),
+                fields: line
+                    .split(' ')
+                    .filter_map(|t| t.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            };
+            s.events.push(Rx { ev: one, rx });
+        }
+        return;
+    }
+    // A route batch is stored as one `RouteChanged` per change, in order: phases match single
+    // route events. The batch itself passed the seq checks above; its parts carry no stamps.
+    if let EventKind::RouteChangedBatch { changes } = &ev.kind {
+        for c in changes {
+            let mut one = ev.clone();
+            one.seq = 0;
+            one.source_seq = 0;
+            one.kind = EventKind::RouteChanged {
+                table_id: c.table_id,
+                prefix: c.prefix.clone(),
+                installed: c.installed,
+                source: c.source.clone(),
+                backup: c.backup,
+                discard: c.discard,
+                next_hops: c.next_hops,
+                gateway: c.gateway.clone(),
+                tunnel: c.tunnel,
+                replaced: c.replaced,
+                grouped: c.grouped,
+            };
+            s.events.push(Rx { ev: one, rx });
+        }
+        return;
     }
     s.events.push(Rx { ev, rx });
 }
@@ -316,14 +627,19 @@ async fn read_stream(resp: reqwest::Response, store: &Mutex<Store>) {
         buf.push_str(&String::from_utf8_lossy(&chunk));
         while let Some(end) = buf.find("\n\n") {
             let block: String = buf.drain(..end + 2).collect();
-            if let Some(ev) = parse_event(&block) {
-                push(store, ev, Instant::now());
+            match parse_event(&block) {
+                Ok(Some(ev)) => push(store, ev, Instant::now()),
+                Ok(None) => {}
+                // A frame that does not parse is a lost event: fail loudly (#2035).
+                Err(e) => {
+                    store.lock().unwrap().fault.get_or_insert(e);
+                }
             }
         }
     }
 }
 
-fn parse_event(block: &str) -> Option<TelemetryEvent> {
+fn parse_event(block: &str) -> Result<Option<TelemetryEvent>, String> {
     let mut is_event = false;
     let mut data = String::new();
     for line in block.lines() {
@@ -334,9 +650,14 @@ fn parse_event(block: &str) -> Option<TelemetryEvent> {
         }
     }
     if is_event {
-        serde_json::from_str(&data).ok()
+        serde_json::from_str(&data).map(Some).map_err(|e| {
+            format!(
+                "event frame does not parse ({e}): {}",
+                data.chars().take(300).collect::<String>()
+            )
+        })
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -387,6 +708,80 @@ mod tests {
             store: Arc::default(),
             task: tokio::spawn(async {}),
         }
+    }
+
+    #[tokio::test]
+    async fn a_route_batch_is_unpacked_in_order_and_stays_gap_free() {
+        let e = events();
+        let change = |p: &str, installed: bool| nos_proto::RouteChange {
+            table_id: 100,
+            prefix: p.into(),
+            installed,
+            source: String::new(),
+            backup: false,
+            discard: false,
+            next_hops: 1,
+            gateway: "10.0.0.1".into(),
+            tunnel: false,
+            replaced: false,
+            grouped: false,
+        };
+        e.feed(ev(
+            1,
+            1,
+            EventKind::RouteChangedBatch {
+                changes: vec![change("10.1.0.0/24", true), change("10.2.0.0/24", false)],
+            },
+        ));
+        e.feed(ev(2, 2, probe("after")));
+        let q = RouteQ::new("10.2.0.0/24", false).gateway("10.0.0.1");
+        assert_eq!(e.count_q(Cursor::START, &q), 1);
+        assert_eq!(
+            e.count_q(Cursor::START, &RouteQ::new("10.1.0.0/24", true)),
+            1
+        );
+        assert!(e.check().is_ok(), "source_seq 1 then 2: no gap");
+    }
+
+    #[tokio::test]
+    async fn a_batched_milestone_is_unpacked_into_one_event_per_key() {
+        let e = events();
+        e.feed(ev(
+            1,
+            1,
+            EventKind::Milestone {
+                name: "rib-kernel-applied".into(),
+                fields: vec![
+                    ("count".into(), "2".into()),
+                    (
+                        "keys".into(),
+                        "table=rt1 routes=3\ntable=rt1 routes=0".into(),
+                    ),
+                ],
+            },
+        ));
+        let want = |r: &str| {
+            vec![
+                ("table".to_string(), "rt1".to_string()),
+                ("routes".to_string(), r.to_string()),
+            ]
+        };
+        assert_eq!(
+            e.count_since(Cursor::START, |x| milestone_matches(
+                x,
+                "rib-kernel-applied",
+                &want("3")
+            )),
+            1
+        );
+        assert_eq!(
+            e.count_since(Cursor::START, |x| milestone_matches(
+                x,
+                "rib-kernel-applied",
+                &want("0")
+            )),
+            1
+        );
     }
 
     #[tokio::test]

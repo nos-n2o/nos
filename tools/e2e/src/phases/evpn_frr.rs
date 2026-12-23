@@ -17,6 +17,7 @@ use serde_json::Value;
 use super::bgp::{bond_name, evpn_flags, netns_a};
 use super::frr::{frr_dump_on_err, frr_start, frr_vtysh_json};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A};
 use crate::world::World;
 
@@ -392,9 +393,18 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={NOS_ES_MAC} port={bond}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "local-mac-learned",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("mac", NOS_ES_MAC),
+                kv("port", &bond.clone()),
+            ],
+        ),
+        60,
+    )
     .await?;
     frr_json_until(w, "show evpn mac vni all json", 40, |v| {
         v[EVPN_VNI.to_string()]["macs"][NOS_ES_MAC]["intf"] == "bond1"
@@ -520,9 +530,18 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={m} port={EVPN_PORT}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "local-mac-learned",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("mac", m),
+                kv("port", EVPN_PORT),
+            ],
+        ),
+        60,
+    )
     .await?;
     let v = frr_json_until(w, "show evpn mac vni all json", 60, |v| {
         frr_mac(v, m).is_some_and(|(t, rs, _)| t == "remote" && rs >= 1)
@@ -571,10 +590,10 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    let frozen = "duplicate mac detected, freezing";
-    let frozen0 = a.count(frozen);
+    let frozen = pat("duplicate-mac-detected-freezing", &[]);
+    let frozen0 = a.events.cursor();
     for _ in 0..4 {
-        if a.count(frozen) > frozen0 {
+        if a.count_pat(frozen0, &frozen) > 0 {
             break;
         }
         // FRR claims the MAC (a higher sequence each time), then NOS pins it again.
@@ -602,7 +621,7 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
         .await;
         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     }
-    a.wait_new(frozen, frozen0, 60).await?;
+    a.wait_pat(frozen0, &frozen, 60).await?;
     log("clear bgp mac-mobility releases it");
     let (status, body) = a
         .rest(

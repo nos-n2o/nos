@@ -534,7 +534,12 @@ pub fn decode_nlris(mut data: &[u8]) -> Result<Vec<EvpnNlri>, WireError> {
         if let Ok(n) = decode_one(route_type, &data[2..2 + len]) {
             out.push(n);
         } else {
-            tracing::warn!(route_type, len, "evpn nlri malformed: skipped");
+            tracing::warn!(
+                route_type,
+                len,
+                evt = "evpn-nlri-malformed-skipped",
+                "evpn nlri malformed: skipped"
+            );
         }
         data = &data[2 + len..];
     }

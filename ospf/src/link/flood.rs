@@ -62,7 +62,7 @@ pub(super) fn flush_pending_acks(
             info!(
                 link = %cfg.attach_point, neighbor = %neighbor_id, acked = headers.len(),
                 delayed_ms = held.map_or(0, |t| t.elapsed().as_millis()),
-                "ospf lsack sent"
+                evt = "ospf-lsack-sent", "ospf lsack sent"
             );
         }
         execute_actions(
@@ -104,7 +104,7 @@ fn flush_pending_acks_group(
     info!(
         link = %cfg.attach_point, dest = %dest.as_str(), acked = headers.len(),
         delayed_ms = since.map_or(0, |t| t.elapsed().as_millis()),
-        "ospf lsack sent"
+        evt = "ospf-lsack-sent", "ospf lsack sent"
     );
     for payload in split_lsack(cfg, next_seq, local_router_id, &headers) {
         if let Err(e) = socket.send_flood(dest, Ipv4Addr::UNSPECIFIED, &payload) {
@@ -203,7 +203,7 @@ pub(super) fn note_flood_dest(
     let dest = current_dest(cfg, status);
     if *last_dest != Some(dest) {
         *last_dest = Some(dest);
-        info!(link = %cfg.attach_point, dest = %dest.as_str(), "ospf lsu flood destination changed");
+        info!(link = %cfg.attach_point, dest = %dest.as_str(), evt = "ospf-lsu-flood-destination-changed", "ospf lsu flood destination changed");
     }
     dest
 }
@@ -411,7 +411,7 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         .collect();
     if !expired.is_empty() {
         for _ in &expired {
-            warn!(link = %cfg.attach_point, "ospf neighbor state changed to down");
+            warn!(link = %cfg.attach_point, evt = "ospf-neighbor-state-changed-to-down", "ospf neighbor state changed to down");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
                 protocol: "ospf".into(),
                 link: cfg.attach_point.clone(),
@@ -452,6 +452,6 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         }
     });
     for id in &gone {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospf neighbor entry removed");
+        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-neighbor-entry-removed", "ospf neighbor entry removed");
     }
 }

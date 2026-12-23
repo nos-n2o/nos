@@ -1374,7 +1374,7 @@ impl LinkManager {
         for (router, sr) in &seen {
             if old.get(router) != Some(sr) {
                 info!(area = %area_id, router = %router, algorithms = ?sr.algorithms,
-                    srgb = ?sr.srgb, evt = "ospf-sr-capabilities-received", "ospf sr capabilities received"
+                    srgb = ?sr.srgb, "ospf sr capabilities received"
                 );
             }
         }
@@ -1735,7 +1735,7 @@ impl LinkManager {
             if old.get(key) != Some(t) {
                 info!(area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
-                    evt = "ospf-te-link-received", "ospf te link received"
+                    "ospf te link received"
                 );
             }
         }
@@ -1979,7 +1979,7 @@ impl LinkManager {
                 info!(
                     area = %area_id, lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
                     advertising_router = %key.advertising_router,
-                    "ospf lsa maxage flushed"
+                    evt = "ospf-lsa-maxage-flushed", "ospf lsa maxage flushed"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfLsa {
                     protocol: "ospf".into(),
@@ -2661,7 +2661,7 @@ impl Host for LinkManager {
 
     async fn down(&self, peer: IpAddr, _interface: Option<String>, diag: BfdDiag) {
         let IpAddr::V4(peer) = peer else { return };
-        info!(peer = %peer, diag = %diag, "ospf: bfd session down");
+        info!(peer = %peer, diag = %diag, evt = "bfd-session-down", "ospf: bfd session down");
         for entry in self.links.lock().await.values() {
             let _ = entry.commands.send(LinkCommand::BfdDown(peer));
         }

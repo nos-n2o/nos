@@ -1619,7 +1619,7 @@ impl SessionManager {
         if slot.peer.shutdown.is_some() {
             debug!(
                 instance = %self.instance, peer = %remote,
-                "rejecting inbound tcp connection from administratively shut peer"
+                evt = "rejecting-inbound-tcp-connection-from-administratively-shut-peer", "rejecting inbound tcp connection from administratively shut peer"
             );
             return;
         }
@@ -1708,7 +1708,7 @@ impl SessionManager {
             .await;
             slot.clear(Role::Passive).await;
             reset_status_if_not_established(&slot).await;
-            info!(instance = %instance, peer = %remote, outcome = ?outcome, "inbound bgp session ended");
+            info!(instance = %instance, peer = %remote, outcome = ?outcome, evt = "inbound-bgp-session-ended", "inbound bgp session ended");
             if dynamic {
                 let epoch = manager
                     .dynamic
@@ -1771,7 +1771,7 @@ impl SessionManager {
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
         info!(instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
-            evt = "bgp-dynamic-peer-created-from-listen-range", "bgp dynamic peer created from listen-range"
+            "bgp dynamic peer created from listen-range"
         );
         tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));
         Some(slot)

@@ -176,7 +176,7 @@ impl BgpRib {
             for (k, r) in table.iter_mut() {
                 let accepted = import_flow(&policy, r, peer, peer_as, confed);
                 if !accepted {
-                    warn!(peer = %peer, family = %k.0, route = %k.1, "flowspec route rejected by import policy");
+                    warn!(peer = %peer, family = %k.0, route = %k.1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 }
                 rerun.push((k.clone(), accepted));
             }
@@ -194,7 +194,7 @@ impl BgpRib {
                 let k = &c.0;
                 let accepted = import_flow(&policy, r, peer, peer_as, confed);
                 if !accepted {
-                    warn!(peer = %peer, family = %k.0, rd = %crate::vpn::format_rd(&(k.1).0), route = %(k.1).1, "flowspec route rejected by import policy");
+                    warn!(peer = %peer, family = %k.0, rd = %crate::vpn::format_rd(&(k.1).0), route = %(k.1).1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 }
                 vpn_rerun.push((c.clone(), accepted));
             }
@@ -219,7 +219,7 @@ impl BgpRib {
             .and_then(|t| t.remove(k))
             .is_some();
         if removed {
-            info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route withdrawn");
+            info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-withdrawn", "flowspec route withdrawn");
             if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
                 h.flow_post(peer, k, None);
             }
@@ -316,7 +316,7 @@ impl BgpRib {
         let sent = self.flowspec_adj_rib_out.entry(peer).or_default();
         match adv {
             Some(adv) if force || sent.get(k) != Some(&adv) => {
-                info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route advertised");
+                info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-advertised", "flowspec route advertised");
                 sent.insert(k.clone(), adv.clone());
                 outbox.tx.send(OutboundUpdate::AnnounceFlowspec(adv));
             }
@@ -324,7 +324,7 @@ impl BgpRib {
             None => {
                 let was_sent = sent.remove(k).is_some();
                 if was_sent || (force && outbox.negotiated_afs.contains(&k.0)) {
-                    info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route advertisement withdrawn");
+                    info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-advertisement-withdrawn", "flowspec route advertisement withdrawn");
                     outbox
                         .tx
                         .send(OutboundUpdate::WithdrawFlowspec(k.0, k.1.clone()));

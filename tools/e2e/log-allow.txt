@@ -1,45 +1,41 @@
 # file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.
-phases/aaa_interop.rs 20 5
-phases/acl.rs 120 13
-phases/bfd.rs 129 6
-phases/bfd_auth.rs 8 0
-phases/bfd_echo.rs 17 1
-phases/bfd_frr.rs 8 2
-phases/bfd_link.rs 12 0
-phases/bgp.rs 1069 75
-phases/bgp_peering.rs 24 3
-phases/bmp.rs 26 3
-phases/borr.py 0 6
-phases/dhcp_relay.rs 1 0
-phases/drivers.rs 629 60
-phases/evpn_frr.rs 7 3
-phases/evpn_mcast.py 0 7
-phases/evpn_mobility.py 0 4
-phases/evpn_oism.rs 21 2
-phases/evpn_srl.rs 0 2
-phases/isis_ext_frr.rs 23 3
-phases/isis_frr.rs 3 2
-phases/isis_lfa.rs 12 1
-phases/l2_interop.rs 3 7
-phases/l2_protect.rs 8 4
-phases/leak.rs 14 1
-phases/multicast.rs 1 1
-phases/multicast_pim.rs 10 0
-phases/ntp.rs 5 3
-phases/ntp_chrony.rs 0 1
-phases/ospf.rs 810 46
-phases/ospf_frr.rs 25 1
-phases/ospf_sr_lfa.rs 14 2
-phases/pam.rs 12 0
-phases/ping.rs 1 0
-phases/pki.rs 104 12
-phases/redistribute.rs 10 1
-phases/restconf.rs 2 0
-phases/sflow.rs 1 0
-phases/ssh.rs 36 4
-phases/stp_interop.rs 22 3
-phases/syslog_dns.rs 2 1
-phases/unneg.py 0 4
-phases/vpn_add_path.py 0 6
-phases/vpnflow_add_path.py 0 6
-phases/ztp.rs 2 3
+phases/aaa_interop.rs 12 5 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/bfd_echo.rs 0 1 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/bfd_frr.rs 2 2 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/bfd_link.rs 7 0 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/bgp.rs 583 68 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); per-item messages not tagged yet (evt_key families: vpn/flowspec/evpn route, MAC, loc-rib); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/bgp_peering.rs 13 3 reason: log waits left: per-item messages not tagged yet (evt_key families: vpn/flowspec/evpn route, MAC, loc-rib); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/bmp.rs 11 3 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/borr.py 0 6 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/dhcp_relay.rs 1 0 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/drivers.rs 379 53 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); per-item messages not tagged yet (evt_key families: vpn/flowspec/evpn route, MAC, loc-rib); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/evpn_frr.rs 2 3 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/evpn_mcast.py 0 7 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/evpn_mobility.py 0 4 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/evpn_oism.rs 10 2 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/evpn_srl.rs 0 2 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/isis_ext_frr.rs 23 3 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/isis_frr.rs 1 2 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/isis_lfa.rs 4 1 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/l2_interop.rs 3 6 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/l2_protect.rs 1 4 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/leak.rs 1 1 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/multicast.rs 1 1 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ntp.rs 5 2 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ntp_chrony.rs 0 1 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ospf.rs 336 40 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); per-item messages not tagged yet (evt_key families: vpn/flowspec/evpn route, MAC, loc-rib); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ospf_frr.rs 21 1 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ospf_sr_lfa.rs 7 2 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/pam.rs 12 0 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/ping.rs 1 0 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/pki.rs 6 12 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/redistribute.rs 4 1 reason: log waits left: per-item messages not tagged yet (evt_key families: vpn/flowspec/evpn route, MAC, loc-rib); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/restconf.rs 2 0 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/sflow.rs 1 0 reason: log waits left: regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1
+phases/ssh.rs 28 4 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/stp_interop.rs 22 3 reason: log waits left: assert_quiet windows without a marker event (a per-daemon "config applied" marker or a packet/keepalive count is needed); regex alternations (several events, or one typed wait per branch); patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/syslog_dns.rs 2 1 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/unneg.py 0 4 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/vpn_add_path.py 0 6 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/vpnflow_add_path.py 0 6 reason: sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays
+phases/ztp.rs 2 3 reason: log waits left: patterns built with positional format! args or mixed uses of one name that the converter cannot map 1:1 sleeps: poll loops to turn into wait_state/poll::until, and stimulus pacing (`pace:`) that stays

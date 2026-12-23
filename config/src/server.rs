@@ -86,7 +86,7 @@ async fn serve(incoming: Incoming, store: ConfigStore) {
     let (stream, peer) = match incoming.handshake().await {
         Ok(ok) => ok,
         Err(e) => {
-            debug!(error = %e, "IPC tls handshake failed");
+            debug!(error = %e, evt = "ipc-tls-handshake-failed", "IPC tls handshake failed");
             return;
         }
     };
@@ -416,7 +416,7 @@ async fn rollback_reply(store: &ConfigStore, index: u32, who: String) -> Event {
     match store.rollback(index, &who).await {
         Ok(warnings) => {
             crate::accounting::record_command(&who, &format!("rollback {index}"));
-            info!(index, actor = ?who, "config rollback audit");
+            info!(index, actor = ?who, evt = "config-rollback-audit", "config rollback audit");
             for w in &warnings {
                 warn!(warning = %w, "rollback warning");
             }
@@ -598,6 +598,7 @@ where
             warn!(
                 actor = ?actor, role = ?role,
                 request = %shown.chars().take(80).collect::<String>(),
+                evt = "config-request-refused-role",
                 "config request refused: the user's role does not allow it"
             );
             let msg = format!("forbidden: role {role:?} may not do that");

@@ -2080,7 +2080,7 @@ impl BgpRib {
                 warn!(
                     peer = %peer, family = %family, count, limit = limit.limit,
                     warning_only = limit.warning_only,
-                    "maximum prefix limit exceeded"
+                    evt = "maximum-prefix-limit-exceeded", "maximum prefix limit exceeded"
                 );
             }
             if !limit.warning_only && tripped.is_none() {
@@ -2105,7 +2105,7 @@ impl BgpRib {
         self.igp = igp;
         // VRF import: feasibility and step 7 read the IGP (#1892).
         self.vpn_adj_rib_in.changes.mark_all();
-        tracing::info!(costs = ?self.igp, evt = "igp-costs-updated", "igp costs updated");
+        tracing::info!(costs = ?self.igp, evt_key = "*", evt = "igp-costs-updated", "igp costs updated");
         let prefixes: HashSet<IpNet> = self
             .loc_rib
             .keys()
@@ -2258,12 +2258,12 @@ impl BgpRib {
             .flat_map(HashMap::into_keys)
             .collect();
         for k in flows {
-            info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route withdrawn");
+            info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-withdrawn", "flowspec route withdrawn");
             self.select_flow(&k);
         }
         if let Some(routes) = self.evpn_adj_rib_in.remove_peer(peer) {
             for EvpnRoute { nlri, .. } in routes.values() {
-                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, "evpn route withdrawn");
+                info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
         }
         self.settle_mobility();
@@ -2535,10 +2535,12 @@ impl BgpRib {
             self.default_originate_track(prefix, old.as_ref(), best.as_ref())
         };
         if let Some(route) = &best {
-            debug!(origin = ?route.origin, as_path = ?route.as_path, communities = ?route.communities, med = ?route.med, local_pref = route.local_pref, next_hop = ?route.next_hop, "bgp: loc-rib best path for {prefix} updated");
+            debug!(origin = ?route.origin, as_path = ?route.as_path, communities = ?route.communities, med = ?route.med, local_pref = route.local_pref, next_hop = ?route.next_hop,
+                evt_key = format!("{prefix} origin={:?} as_path={:?} communities={:?} med={:?} local_pref={} next_hop={:?}", route.origin, route.as_path, route.communities, route.med, route.local_pref, route.next_hop),
+                evt = "loc-rib-best-path-updated", "bgp: loc-rib best path for {prefix} updated");
             self.loc_rib.insert(prefix, route.clone());
         } else {
-            debug!("bgp: loc-rib route for {prefix} withdrawn");
+            debug!(evt_key = %prefix, evt = "loc-rib-route-withdrawn", "bgp: loc-rib route for {prefix} withdrawn");
             self.loc_rib.remove(&prefix);
         }
         // Before the fan-out, so a `summary-only` aggregate this prefix

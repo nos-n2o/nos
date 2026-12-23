@@ -440,7 +440,7 @@ impl Engine {
         let f = &mut self.fams[i];
         let spt = f.flows.get(&(s, g)).is_some_and(|fl| fl.spt);
         if !we_are_rp || !star || spt {
-            info!(table = %self.table, source = %s, group = %g, to = %from, "pim register-stop sent");
+            info!(table = %self.table, source = %s, group = %g, to = %from, evt = "pim-register-stop-sent", "pim register-stop sent");
             let stop = PimMessage::RegisterStop(RegisterStop {
                 group: g,
                 source: s,

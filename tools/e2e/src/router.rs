@@ -1218,6 +1218,307 @@ impl Router {
             .map(drop)
     }
 
+    /// Waits for an `identity-pushed` milestone (the watchdog wrote an identity frame to a
+    /// child) whose `crl_bytes` lies in `lo..=hi`.
+    pub async fn wait_identity_pushed(
+        &self,
+        from: crate::events::Cursor,
+        lo: u64,
+        hi: u64,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(from, &format!("identity pushed {lo}..={hi}"), secs, |e| {
+                matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                    if name == "identity-pushed"
+                        && fields.iter().any(|(k, v)| k == "crl_bytes"
+                            && v.parse::<u64>().is_ok_and(|n| (lo..=hi).contains(&n))))
+            })
+            .await
+            .map(drop)
+    }
+
+    /// The session of this router stayed up since `from`, proven over a whole hold time:
+    /// waits until the peer's KEEPALIVE count grew by 3 (a negotiated hold time is 3
+    /// keepalive intervals), then fails on a `BgpSession` event that left Established
+    /// after `from` (#2035: replaces `assert_quiet` on "session ended").
+    pub async fn assert_bgp_held(&self, from: crate::events::Cursor) -> anyhow::Result<()> {
+        self.wait_keepalives(3).await?;
+        let n = self.events.count_since(from, session_lost);
+        anyhow::ensure!(n == 0, "{}: {n} BGP session(s) were lost", self.name());
+        Ok(())
+    }
+
+    /// Waits for a real session loss after `from` (not a RFC 4271 §6.8 collision, #2020).
+    pub async fn wait_ms_ended(
+        &self,
+        from: crate::events::Cursor,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                "a BGP session was lost",
+                secs.max(TICK_FLOOR_SECS),
+                session_lost,
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Waits until the KEEPALIVE count of the peer grew by `n` since this call.
+    async fn wait_keepalives(&self, n: u64) -> anyhow::Result<()> {
+        let keepalives = |v: &Value| -> Option<u64> {
+            v.as_array()?
+                .iter()
+                .filter_map(|i| i["result"].as_array())
+                .flatten()
+                .filter_map(|p| p["msg_received"]["keepalive"].as_u64())
+                .max()
+        };
+        let body = self
+            .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
+            .await?;
+        let k0 = keepalives(&serde_json::from_str(&body)?).unwrap_or(0);
+        self.wait_state("/v1/bgp/summary", 60, |v| {
+            keepalives(v).is_some_and(|k| k >= k0 + n)
+        })
+        .await
+        .map(drop)
+    }
+
+    /// Fails when this router's `nos-ribd` removed a kernel route after `from`.
+    pub fn assert_no_removed_route(&self, from: crate::events::Cursor) -> anyhow::Result<()> {
+        let n = self.events.count_since(from, |e| {
+            matches!(
+                &e.kind,
+                nos_proto::EventKind::RouteChanged {
+                    installed: false,
+                    ..
+                }
+            )
+        });
+        anyhow::ensure!(n == 0, "{}: {n} route(s) removed", self.name());
+        Ok(())
+    }
+
+    /// `field` of the latest milestone `name` whose fields include `want`.
+    pub fn last_ms_field(
+        &self,
+        name: &str,
+        want: &[(String, String)],
+        field: &str,
+    ) -> Option<String> {
+        self.events.last_field(name, want, field)
+    }
+
+    /// Route events matching `q` since attach.
+    pub fn count_route(&self, q: &crate::events::RouteQ) -> usize {
+        self.events.count_q(crate::events::Cursor::START, q)
+    }
+
+    /// Waits until more than `was` route events matched `q` (a [`Self::count_route`] taken before).
+    pub async fn wait_n_route(
+        &self,
+        q: &crate::events::RouteQ,
+        was: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs.max(TICK_FLOOR_SECS),
+            &format!("{}: route event {q:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_route(q) > was).then_some(()))
+            },
+        )
+        .await
+    }
+
+    /// Fails unless exactly `was` route events matched `q` (`assert_absent` twin).
+    pub fn assert_count_route(&self, q: &crate::events::RouteQ, was: usize) -> anyhow::Result<()> {
+        let n = self.count_route(q);
+        anyhow::ensure!(
+            n == was,
+            "{}: route events {q:?}: {was} before, {n} now",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Waits for one event worth a match of `q` (a `Pat` or a `RouteQ`) after `from`.
+    pub async fn wait_ev(
+        &self,
+        from: crate::events::Cursor,
+        q: &dyn crate::events::EvQ,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            secs.max(TICK_FLOOR_SECS),
+            &format!("{}: {q:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.events.count_ev(from, q) > 0).then_some(()))
+            },
+        )
+        .await
+    }
+
+    /// The events matching `q` since attach (a `Pat` or a `RouteQ`).
+    pub fn count_ev(&self, q: &dyn crate::events::EvQ) -> usize {
+        self.events.count_ev(crate::events::Cursor::START, q)
+    }
+
+    /// `assert_absent_after` on typed queries: waits for one more `marker` event than
+    /// `marker_base`, then fails unless `q` still has `base` events (R2: one daemon's events are
+    /// in one queue, so the marker proves a bad event would already be there).
+    pub async fn assert_absent_after_q(
+        &self,
+        marker: &dyn crate::events::EvQ,
+        marker_base: usize,
+        q: &dyn crate::events::EvQ,
+        base: usize,
+    ) -> anyhow::Result<()> {
+        crate::poll::until(
+            60_u64.max(TICK_FLOOR_SECS),
+            &format!("{}: marker {marker:?}", self.name()),
+            || async {
+                self.events.check()?;
+                Ok((self.count_ev(marker) > marker_base).then_some(()))
+            },
+        )
+        .await?;
+        let n = self.count_ev(q);
+        anyhow::ensure!(
+            n == base,
+            "{}: {q:?}: {base} before, {n} after the marker",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Fails unless exactly `was` events of the [`crate::events::Pat`] came since attach: the
+    /// typed twin of `assert_absent(pattern, baseline)` (call it after the positive marker).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "a call site passes a temporary `pat(..)`"
+    )]
+    pub fn assert_count_pat(&self, p: impl crate::events::AsPat, was: usize) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        let n = self.count_pat(crate::events::Cursor::START, (name, want));
+        anyhow::ensure!(
+            n == was,
+            "{}: {name} events: {was} before, {n} now",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Waits until `n` events of the [`crate::events::Pat`] came after `from`.
+    pub async fn wait_n_pat(
+        &self,
+        from: crate::events::Cursor,
+        p: impl crate::events::AsPat,
+        n: usize,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        crate::poll::until(
+            secs.max(TICK_FLOOR_SECS),
+            &format!("{n} {name} events"),
+            || async {
+                self.events.check()?;
+                Ok((self.count_pat(from, (name, want)) >= n).then_some(()))
+            },
+        )
+        .await
+    }
+
+    /// Waits for the first event of any of the `pats` after `from` (the typed twin of a BRE `\\|`).
+    pub async fn wait_any_pat(
+        &self,
+        from: crate::events::Cursor,
+        pats: &[&crate::events::Pat],
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("any of {pats:?}"),
+                secs.max(TICK_FLOOR_SECS),
+                |e| {
+                    pats.iter()
+                        .any(|(n, w)| crate::events::milestone_matches(e, n, w))
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// Fails when an event of the [`crate::events::Pat`] came after `from`: the typed twin of
+    /// `assert_absent` (call it after the positive marker of the stimulus).
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "takes a &Pat or a (name, fields) literal"
+    )]
+    pub fn assert_no_pat(
+        &self,
+        from: crate::events::Cursor,
+        p: impl crate::events::AsPat,
+    ) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        let n = self.count_pat(from, (name, want));
+        anyhow::ensure!(
+            n == 0,
+            "{}: {n} unexpected {name} event(s) {want:?}",
+            self.name()
+        );
+        Ok(())
+    }
+
+    /// Waits for the BGP session with `peer` to reach Established after `from`.
+    pub async fn wait_peer_established(
+        &self,
+        from: crate::events::Cursor,
+        peer: &str,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        self.events
+            .next(
+                from,
+                &format!("session {peer} Established"),
+                secs.max(TICK_FLOOR_SECS),
+                |e| {
+                    matches!(&e.kind, nos_proto::EventKind::BgpSession { peer: p, to, .. }
+                    if p == peer && to == "Established")
+                },
+            )
+            .await
+            .map(drop)
+    }
+
+    /// How many events of the [`crate::events::Pat`] came after `from`.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "takes a &Pat or a (name, fields) literal"
+    )]
+    pub fn count_pat(&self, from: crate::events::Cursor, p: impl crate::events::AsPat) -> usize {
+        let (name, want) = p.parts();
+        self.events
+            .count_since(from, |e| crate::events::milestone_matches(e, name, want))
+    }
+
+    /// `wait_ms` on a [`crate::events::Pat`].
+    pub async fn wait_pat(
+        &self,
+        from: crate::events::Cursor,
+        p: impl crate::events::AsPat,
+        secs: u64,
+    ) -> anyhow::Result<()> {
+        let (name, want) = p.parts();
+        self.wait_ms(from, name, want, secs).await
+    }
+
     /// After a routing daemon restarted: waits for its initial route snapshot
     /// (`name`), and when that snapshot is empty (it drops the stale routes) for the
     /// table's next kernel apply, so a later "route present" read is the re-learned
@@ -1632,10 +1933,17 @@ impl Router {
     /// No BGP session of this router reset since `before` (`bgp_flaps`); a
     /// peer added since is not compared.
     pub async fn assert_no_flap(&self, before: &Value) -> anyhow::Result<()> {
-        self.assert_unchanged("/v1/bgp/summary", before, |v| {
-            keep_keys(&flaps_of(v), before)
-        })
-        .await
+        // State, not a window: a reset bumps the peer's flap counter before the session
+        // re-forms, so the counter already shows every flap the stimulus caused (#2035).
+        let now = self
+            .snapshot("/v1/bgp/summary", |v| keep_keys(&flaps_of(v), before))
+            .await?;
+        ensure!(
+            &now == before,
+            "{}: GET /v1/bgp/summary flaps changed: {before} -> {now}",
+            self.name()
+        );
+        Ok(())
     }
 
     /// Asserts no *new* match appears for `secs` seconds after `baseline`.
@@ -1865,6 +2173,13 @@ fn element_key(item: &Value) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     }
+}
+
+/// A `bgp session ended` milestone whose outcome is not a collision loss.
+fn session_lost(e: &nos_proto::TelemetryEvent) -> bool {
+    matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+        if (name == "inbound-bgp-session-ended" || name == "outbound-bgp-session-ended")
+            && fields.iter().any(|(k, v)| k == "outcome" && !v.starts_with('C')))
 }
 
 #[cfg(test)]

@@ -33,6 +33,8 @@ use crate::selection::{self, PortCandidate};
 /// Pushes to `nos-interfaced` are at most one per this window (leading edge
 /// immediate, newest set trailing): a flapping partner can't churn rtnetlink.
 const PUSH_COALESCE: Duration = Duration::from_secs(1);
+/// Time `nos-bfdd` needs to put a member's `AdminDown` on the wire.
+const BFD_ADMIN_DOWN_GRACE: Duration = Duration::from_millis(400);
 
 /// 802.1AX default for both the system and the port priority (0x8000).
 pub const DEFAULT_PRIORITY: u16 = 32768;
@@ -704,7 +706,7 @@ async fn selection_loop(
         let agreement = resolved.agreement;
         if last_agreement != Some(agreement) {
             let (state, reason) = agreement.label();
-            info!(aggregate = %aggregate, state = %state, reason = %reason, evt = "lacp-conversation-agreement", "lacp conversation agreement");
+            info!(aggregate = %aggregate, state = %state, reason = %reason, "lacp conversation agreement");
             last_agreement = Some(agreement);
         }
 
@@ -834,30 +836,39 @@ async fn selection_loop(
 }
 
 /// Pushes what differs from `last` (everything on the first round); `false`
-/// when the interface client is gone. Members go first.
+/// when the interface client is gone. BFD members go first.
 async fn push(
     push_tx: &mpsc::Sender<LacpPush>,
     aggregate: &str,
     want: &Want,
     last: Option<&Want>,
 ) -> bool {
-    if last.is_none_or(|l| l.members != want.members) {
-        info!(aggregate = %aggregate, members = want.members.len(), evt = "lacp-reconciled-aggregate-members", "lacp reconciled aggregate members");
-        let msg = LacpPush::Members(LacpAggregateMembers {
+    if last.is_none_or(|l| l.bfd_members != want.bfd_members) {
+        info!(aggregate = %aggregate, members = ?want.bfd_members, evt = "lacp-bfd-members-pushed", "lacp bfd members pushed");
+        let msg = LacpPush::BfdMembers {
             aggregate: aggregate.to_string(),
-            active_members: want.members.clone(),
-        });
+            members: want.bfd_members.clone(),
+        };
         if push_tx.send(msg).await.is_err() {
             warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
             return false;
         }
     }
-    if last.is_none_or(|l| l.bfd_members != want.bfd_members) {
-        info!(aggregate = %aggregate, members = ?want.bfd_members, "lacp bfd members pushed");
-        let msg = LacpPush::BfdMembers {
+    // A leaving member's micro-BFD session must put its AdminDown on the wire
+    // before the bond lets go of the member: the peer would otherwise only see
+    // the silence and expire (RFC 7130, #2035). `nos-bfdd` sends it as soon as
+    // it hears the set; give it `BFD_ADMIN_DOWN_GRACE` first.
+    if last.is_some_and(|l| l.bfd_members.iter().any(|m| !want.bfd_members.contains(m)))
+        && last.is_none_or(|l| l.members != want.members)
+    {
+        tokio::time::sleep(BFD_ADMIN_DOWN_GRACE).await;
+    }
+    if last.is_none_or(|l| l.members != want.members) {
+        info!(aggregate = %aggregate, members = want.members.len(), "lacp reconciled aggregate members");
+        let msg = LacpPush::Members(LacpAggregateMembers {
             aggregate: aggregate.to_string(),
-            members: want.bfd_members.clone(),
-        };
+            active_members: want.members.clone(),
+        });
         if push_tx.send(msg).await.is_err() {
             warn!(aggregate = %aggregate, "lacp interface_client channel closed, stopping selection loop");
             return false;
@@ -1188,6 +1199,31 @@ mod tests {
         assert_eq!(members, Some(vec![]));
     }
 
+    /// A member leaving the micro-BFD set is announced to `nos-bfdd` first; the
+    /// bond lets go of it only after `BFD_ADMIN_DOWN_GRACE` (`AdminDown` first).
+    #[tokio::test(start_paused = true)]
+    async fn leaving_bfd_member_is_announced_before_the_bond_drops_it() {
+        let want = |members: &[&str], bfd: &[&str]| Want {
+            members: members.iter().map(ToString::to_string).collect(),
+            bfd_members: bfd.iter().map(ToString::to_string).collect(),
+            conversations: Vec::new(),
+            discard_wrong: false,
+            esi: None,
+        };
+        let last = want(&["eth1", "eth2"], &["eth1", "eth2"]);
+        let next = want(&["eth1"], &["eth1"]);
+        let (tx, mut rx) = mpsc::channel(8);
+        let t0 = tokio::time::Instant::now();
+        assert!(push(&tx, "bond1", &next, Some(&last)).await);
+        assert!(t0.elapsed() >= BFD_ADMIN_DOWN_GRACE);
+        assert!(matches!(rx.try_recv(), Ok(LacpPush::BfdMembers { .. })));
+        assert!(matches!(rx.try_recv(), Ok(LacpPush::Members(_))));
+        // A member joining does not wait.
+        let t1 = tokio::time::Instant::now();
+        assert!(push(&tx, "bond1", &last, Some(&next)).await);
+        assert_eq!(t1.elapsed(), Duration::ZERO);
+    }
+
     /// `esi-auto` (#1545): derived from the selected partner, held 30 s after
     /// the port goes, then withdrawn; nothing is pushed while it is off.
     #[tokio::test(start_paused = true)]
@@ -1297,7 +1333,8 @@ mod tests {
         // then pushes nothing.
         tokio::time::sleep(Duration::from_secs(2)).await;
         set(false);
-        settle().await;
+        // The leaving BFD member goes first; the bond follows after the grace.
+        tokio::time::sleep(BFD_ADMIN_DOWN_GRACE + Duration::from_millis(10)).await;
         assert_eq!(next_members(&mut rx).unwrap().len(), 0);
         set(true);
         settle().await;

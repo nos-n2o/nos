@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::frr::{frr_dump_on_err, frr_start, frr_until};
 use super::ospf::{ospf, ospfv3_instance_only, with_base};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, A};
 use crate::world::World;
 
@@ -187,15 +188,35 @@ pub async fn ospf_nssa_frr(w: &mut World) -> anyhow::Result<()> {
     let lsid = FRR_EXTERNAL.split('/').next().unwrap();
     let waited = async {
         a.wait(&full2(OSPF_ROUTER_ID_F)).await?;
-        a.wait(&format!(
-            "ospf lsa installed link=eth1.0 neighbor={OSPF_ROUTER_ID_F} lsa_type=7 .*advertising_router={OSPF_ROUTER_ID_F} "
-        ))
+        a.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "ospf-lsa-installed",
+                &[
+                    kv("link", "eth1.0"),
+                    kv("neighbor", OSPF_ROUTER_ID_F),
+                    kv("lsa_type", "7"),
+                    kv("advertising_router", OSPF_ROUTER_ID_F),
+                ],
+            ),
+            60,
+        )
         .await?;
         a.wait_ospf_route_present(FRR_EXTERNAL, 60).await?;
         // The NSSA border router translates (RFC 3101 section 3.1).
-        b.wait(&format!(
-            "ospf lsa installed link=eth0.0 .*lsa_type=5 link_state_id={lsid} advertising_router={OSPF_ROUTER_ID} "
-        ))
+        b.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "ospf-lsa-installed",
+                &[
+                    kv("link", "eth0.0"),
+                    kv("lsa_type", "5"),
+                    kv("link_state_id", lsid),
+                    kv("advertising_router", OSPF_ROUTER_ID),
+                ],
+            ),
+            60,
+        )
         .await?;
         b.wait_ospf_route_present(FRR_EXTERNAL, 60).await
     }
@@ -330,7 +351,10 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
         format!("ospf neighbor state changed to down link=eth1.0 neighbor={OSPF_ROUTER_ID_F}");
     let (torn0, helper0) = (
         a.count(&torn),
-        a.count("ospf helper: grace period entered link=eth1.0"),
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("ospf-helper-grace-period-entered", &[kv("link", "eth1.0")]),
+        ),
     );
     let (code, out) = w
         .dock
@@ -340,11 +364,17 @@ pub async fn ospf_gr_frr(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     anyhow::ensure!(code == 0, "graceful-restart prepare failed: {out}");
-    a.wait_new(
-        &format!(
-            "ospf helper: grace period entered link=eth1.0 neighbor={OSPF_ROUTER_ID_F} grace_period=120"
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat(
+            "ospf-helper-grace-period-entered",
+            &[
+                kv("link", "eth1.0"),
+                kv("neighbor", OSPF_ROUTER_ID_F),
+                kv("grace_period", "120"),
+            ],
         ),
-        helper0,
+        (helper0) + 1,
         60,
     )
     .await?;

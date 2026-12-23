@@ -1010,13 +1010,13 @@ async fn resend_loc_rib(
                     .stale_until
                     .insert(family, Instant::now() + peer.route_refresh_stale_time);
             }
-            debug!(peer = %peer.remote_address, afi = rr.afi, "bgp: received BoRR");
+            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-borr", "bgp: received BoRR");
         }
         message::REFRESH_EORR if remote.enhanced_refresh => {
             rib.end_refresh_in(peer.remote_address, family);
             rib.retention_eorr(peer.remote_address, family);
             refresh.stale_until.remove(&family);
-            debug!(peer = %peer.remote_address, afi = rr.afi, "bgp: received EoRR");
+            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-eorr", "bgp: received EoRR");
         }
         subtype => debug!(
             peer = %peer.remote_address, subtype,
@@ -1121,7 +1121,7 @@ async fn send_route_refresh(
     };
     if !remote.route_refresh {
         warn!(peer = %peer.remote_address,
-            evt = "route-refresh-not-sent-the-peer-did-not-advertise-the-route-refresh-capability-rfc-2918", "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
+            "route refresh not sent: the peer did not advertise the route refresh capability (rfc 2918)"
         );
         return;
     }
@@ -1557,7 +1557,7 @@ async fn handle_command(
                         peer = %peer.remote_address,
                         added = delta.add.len(), removed = delta.remove.len(),
                         rnext = delta.rnext_recv_id,
-                        "bgp tcp-ao keys updated in place"
+                        evt = "bgp-tcp-ao-keys-updated-in-place", "bgp tcp-ao keys updated in place"
                     );
                     return None;
                 }
@@ -1747,7 +1747,7 @@ async fn report_established(
         .collect();
     info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        evt = "address-families-negotiated", "address families negotiated"
+        "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the
@@ -1906,7 +1906,7 @@ async fn report_established(
     });
     info!(
         peer = %peer.remote_address, remote_asn, remote_bgp_id = %remote_bgp_id,
-        role = ?role, "bgp session established"
+        role = ?role, evt = "bgp-session-established", "bgp session established"
     );
     nos_log_client::emit(nos_proto::EventKind::BgpSession {
         peer: peer.remote_address.to_string(),

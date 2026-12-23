@@ -18,7 +18,7 @@ fn root() -> PathBuf {
 /// `(log-regex calls, sleeps)` per source file of the harness.
 fn scan() -> BTreeMap<String, (usize, usize)> {
     let log = Regex::new(
-        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|assert_unchanged|assert_no_flap|matches_since)\(|\bstdout_count\(",
+        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|assert_unchanged|matches_since)\(|\bstdout_count\(",
     )
     .unwrap();
     let sleep =
@@ -83,10 +83,19 @@ fn log_and_sleep_counts_only_go_down() {
         let mut s = String::from(
             "# file log-calls sleeps: counts only go down (lint_tests.rs, #2035). Empty at the end of #2035.\n",
         );
+        // Keep the written reason after the two counts (the owner rule: every line has one).
+        let old = std::fs::read_to_string(root().join("log-allow.txt")).unwrap_or_default();
+        let reason = |f: &str| {
+            old.lines()
+                .find(|l| l.split_whitespace().next() == Some(f))
+                .map_or_else(String::new, |l| {
+                    l.split_whitespace().skip(3).collect::<Vec<_>>().join(" ")
+                })
+        };
         for (f, (l, sl)) in &now {
             {
                 use std::fmt::Write as _;
-                let _ = writeln!(s, "{f} {l} {sl}");
+                let _ = writeln!(s, "{f} {l} {sl} {}", reason(f));
             }
         }
         std::fs::write(root().join("log-allow.txt"), s).unwrap();

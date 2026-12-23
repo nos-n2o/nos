@@ -11,6 +11,7 @@ use anyhow::bail;
 use reqwest::Method;
 
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, A, B};
 use crate::world::World;
 
@@ -82,9 +83,24 @@ pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
 
     log("the collector accepts the station and decodes Initiation and Peer Up");
-    a.wait("bmp station connected").await?;
-    a.wait("bmp initiation sent").await?;
-    a.wait(&format!("bmp peer up sent .*peer={IP_B}")).await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-initiation-sent", &[]),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-peer-up-sent", &[kv("peer", &IP_B.to_string())]),
+        60,
+    )
+    .await?;
     let gobmp = collector_log(w).await?;
     if !gobmp.contains("accepted, calling bmpWorker") {
         bail!("GoBMP never accepted the connection:\n{gobmp}");
@@ -119,18 +135,27 @@ pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
     let down = ["\"action\":\"down\"", "\"bmp_reason\":1"];
     let (down_base, sent_base) = (
         lines_with(&collector_log(w).await?, &down),
-        a.count("bmp peer down sent"),
+        a.count_pat(crate::events::Cursor::START, pat("bmp-peer-down-sent", &[])),
     );
     let mut shut = a_flags.clone();
     shut.extend(strings(&["--shutdown-peer", "bmp phase"]));
     a.provision_flags(&shut).await?;
     wait_collector(w, &down, down_base).await?;
-    a.wait_new("bmp peer down sent", sent_base, 30).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat("bmp-peer-down-sent", &[]),
+        (sent_base) + 1,
+        30,
+    )
+    .await?;
 
     log("the peer back, then the collector restarting: redial and replay");
     let (up_base, conn_base) = (
         lines_with(&collector_log(w).await?, &add),
-        a.count("bmp station connected"),
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("bmp-station-connected", &[]),
+        ),
     );
     let mut unshut = a_flags.clone();
     unshut.push("--unshutdown-peer".to_string());
@@ -138,11 +163,23 @@ pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
     a.established().await?;
     wait_collector(w, &add, up_base).await?;
     w.dock.container_remove(BMP_COLLECTOR).await;
-    a.wait_new("bmp station disconnected", 0, 30).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-disconnected", &[]),
+        1,
+        30,
+    )
+    .await?;
     start_collector(w).await?;
     // The new container's log starts empty: any `add` line is the replay.
     wait_collector(w, &add, 0).await?;
-    a.wait_new("bmp station connected", conn_base, 60).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+        (conn_base) + 1,
+        60,
+    )
+    .await?;
     route_monitoring(w, &a_flags).await
 }
 
@@ -219,13 +256,27 @@ async fn route_monitoring(w: &mut World, a_flags: &[String]) -> anyhow::Result<(
     let (a, b) = (w.a()?, w.b()?);
     // Policy and the soft-reconfiguration flag apply in place: no new session.
     b.provision_flags(&rejecting).await?;
-    b.wait("bmp station connected").await?;
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+        60,
+    )
+    .await?;
     let mut redist = a_flags.to_vec();
     redist.extend(strings(&super::bgp::redistribute()));
     a.provision_flags(&redist).await?;
-    b.wait(&format!(
-        "bmp rib dump sent peer={IP_A} stream=post-policy routes=0"
-    ))
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "bmp-rib-dump-sent",
+            &[
+                kv("peer", &IP_A.to_string()),
+                kv("stream", "post-policy"),
+                kv("routes", "0"),
+            ],
+        ),
+        60,
+    )
     .await?;
     wait_route(w, false, "add", 0).await?;
     let gobmp = collector_log(w).await?;
@@ -240,9 +291,14 @@ async fn route_monitoring(w: &mut World, a_flags: &[String]) -> anyhow::Result<(
     start_collector(w).await?;
     let b = w.b()?;
     b.wait_new(&dump, dump_base, 90).await?;
-    b.wait(&format!(
-        "bmp end-of-rib sent peer={IP_A} stream=pre-policy"
-    ))
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "bmp-end-of-rib-sent",
+            &[kv("peer", &IP_A.to_string()), kv("stream", "pre-policy")],
+        ),
+        60,
+    )
     .await?;
     wait_route(w, false, "add", 0).await?;
     let eor = [
@@ -272,7 +328,12 @@ async fn route_monitoring(w: &mut World, a_flags: &[String]) -> anyhow::Result<(
     wait_route(w, true, "add", 0).await?;
 
     log("statistics: a report for router-a's peer counts the rejected prefix and the held route");
-    b.wait(&format!("bmp statistics sent peer={IP_A}")).await?;
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-statistics-sent", &[kv("peer", &IP_A.to_string())]),
+        60,
+    )
+    .await?;
     let stats = [
         "\"msg_type\":1".to_string(),
         format!("\"remote_ip\":\"{IP_A}\""),
@@ -379,11 +440,20 @@ async fn adj_rib_out(w: &mut World, a_flags: &[String]) -> anyhow::Result<()> {
 
     log("adj-rib-out: monitor-out none bounces the station and ends the Out stream");
     let a = w.a()?;
-    let conn_base = a.count("bmp station connected");
+    let conn_base = a.count_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+    );
     let mut none = flags.clone();
     none.extend(strings(&["--bmp-monitor-out", "none"]));
     a.provision_flags(&none).await?;
-    a.wait_new("bmp station connected", conn_base, 90).await?;
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+        (conn_base) + 1,
+        90,
+    )
+    .await?;
     let before = count_all_out(&collector_log(w).await?);
     let mut again = none.clone();
     again.extend(strings(&["--remove-static-route", DENIED_PREFIX]));
@@ -416,7 +486,12 @@ async fn other_families(w: &mut World) -> anyhow::Result<()> {
     mpls_ready(w, &["router-a"]).await?;
     start_gobgp(w, &["l2vpn-evpn", "l3vpn-ipv4-unicast"]).await?;
     let a = w.a()?;
-    a.wait("bmp station connected").await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-station-connected", &[]),
+        60,
+    )
+    .await?;
     let (mac, ip, rd, rt) = ("aa:bb:cc:00:00:01", "192.0.2.10", "65010:1", "65010:10000");
     gobgp(
         w,

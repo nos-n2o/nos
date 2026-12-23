@@ -94,7 +94,7 @@ impl Damping {
             e.decay(p, now);
             if e.suppressed && e.penalty < f64::from(p.reuse) {
                 e.suppressed = false;
-                info!(peer = %peer, %prefix, "bgp: route released from flap damping");
+                info!(peer = %peer, %prefix, evt_key = "*", evt = "route-released-from-flap-damping", "bgp: route released from flap damping");
                 released.push((*peer, *prefix));
             }
             e.suppressed || e.penalty >= f64::from(p.reuse) / 2.0

@@ -247,7 +247,7 @@ async fn run(
             if let Some(c) = conn.as_mut() {
                 if fresh {
                     let own = mirror.get(&None).map_or(0, Vec::len);
-                    info!(instance = %instance, routes = own, "connected to nos-acld, pushing flowspec rules");
+                    info!(instance = %instance, routes = own, evt = "acl-push-connected", "connected to nos-acld, pushing flowspec rules");
                 }
                 let mut ok = true;
                 for p in pushes {

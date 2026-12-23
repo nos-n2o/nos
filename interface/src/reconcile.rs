@@ -154,7 +154,11 @@ async fn resync(
             }
             let previous = interfaces.read().await.clone();
             let mut new_interfaces = build_from_config(&cfg, driver, &previous).await;
-            debug!(count = cfg.interfaces.len(), "reconciled interfaces");
+            debug!(
+                count = cfg.interfaces.len(),
+                evt = "reconciled-interfaces",
+                "reconciled interfaces"
+            );
             // A push (lacpd, bfdd, stpd) may have landed while the build ran:
             // `live` holds the newest, so it wins and is re-applied (#617).
             let mut live = interfaces.write().await;

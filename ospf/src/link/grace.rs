@@ -48,7 +48,7 @@ pub(super) fn on_grace_lsa(
     };
     if header.age >= lsa::MAX_AGE {
         if deadline.is_some() {
-            info!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-grace-lsa-flushed-exiting-grace", "ospf helper: grace-lsa flushed, exiting grace");
+            info!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: grace-lsa flushed, exiting grace");
             status.send_modify(|s| {
                 if let Some(n) = s.neighbors.get_mut(&neighbor_id) {
                     n.grace_deadline = None;
@@ -58,14 +58,14 @@ pub(super) fn on_grace_lsa(
         return;
     }
     if state != NeighborState::Full {
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-helper-ignoring-grace-lsa-from-a-neighbor-that-is-not-full", "ospf helper: ignoring grace-lsa from a neighbor that is not full");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf helper: ignoring grace-lsa from a neighbor that is not full");
         return;
     }
     let Some(effective) =
         helper_deadline_secs(body.grace_period, header.age, cfg.helper_max_grace_period)
     else {
         warn!(link = %cfg.attach_point, neighbor = %neighbor_id, grace_period = body.grace_period, age = header.age,
-            evt = "ospf-helper-grace-lsa-not-honoured-age-grace-period", "ospf helper: grace-lsa not honoured, age >= grace period"
+            "ospf helper: grace-lsa not honoured, age >= grace period"
         );
         if deadline.is_some() {
             status.send_modify(|s| {
@@ -137,7 +137,7 @@ pub(super) fn exit_grace_on_topology_change(
     }
     let now = Instant::now();
     for id in &exiting {
-        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-helper-topology-change-exiting-grace", "ospf helper: topology change, exiting grace");
+        info!(link = %cfg.attach_point, neighbor = %id, "ospf helper: topology change, exiting grace");
     }
     status.send_modify(|s| {
         for id in &exiting {
@@ -161,7 +161,7 @@ pub(super) fn expire_grace(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     for id in &expired {
-        warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-helper-grace-period-expired", "ospf helper: grace period expired");
+        warn!(link = %cfg.attach_point, neighbor = %id, "ospf helper: grace period expired");
     }
     if !expired.is_empty() {
         status.send_modify(|s| {

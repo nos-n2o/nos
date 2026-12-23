@@ -49,7 +49,7 @@ pub async fn connect(
 /// listener can't carry it: the minimum TTL is per socket, not per peer).
 pub fn apply_max_hops(fd: RawFd, peer: IpAddr, hops: u8) -> io::Result<()> {
     nos_tcp_auth::set_max_hops(fd, peer.is_ipv6(), hops)?;
-    debug!(%peer, hops, "max hops applied");
+    debug!(%peer, hops, evt = "max-hops-applied", "max hops applied");
     Ok(())
 }
 

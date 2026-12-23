@@ -16,6 +16,7 @@ use nos_proto::{LoginBackend, RadiusServer, TacacsAuthentication, TacacsServer};
 use super::pki::{run_provision, run_provision_ok};
 use super::thirdparty::{tp_dump_on_err, tp_logs, tp_start, tp_until, Image};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, Router};
 use crate::world::World;
 
@@ -121,14 +122,17 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     radius_config(a, 3, 0).await?;
 
     log("login: rad-admin gets Filter-Id admin and provisions the router");
-    let accepted = "login accepted by radius user=\"rad-admin\" role=\"admin\"";
-    let base = a.count(accepted);
+    let accepted = pat(
+        "login-accepted-by-radius",
+        &[kv("user", "\"rad-admin\""), kv("role", "\"admin\"")],
+    );
+    let base = a.events.cursor();
     run_provision_ok(
         w,
         &["--login-user", "rad-admin", "--login-password", "pw-admin"],
     )
     .await?;
-    a.wait_new(accepted, base, 15).await?;
+    a.wait_pat(base, &accepted, 15).await?;
 
     log("accounting: Start for the login, Start then Stop for its commit");
     let mut last = String::new();
@@ -151,7 +155,7 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     );
 
     log("reject: a wrong password and a read-only role, no local fallback");
-    let rejected = a.count("radius login rejected user=\"rad-admin\"");
+    let rejected = a.events.cursor();
     let (code, out) = run_provision(
         w,
         &["--login-user", "rad-admin", "--login-password", "wrong"],
@@ -161,8 +165,12 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
         code != 0 && out.contains("login refused"),
         "wrong password: {code} {out}"
     );
-    a.wait_new("radius login rejected user=\"rad-admin\"", rejected, 15)
-        .await?;
+    a.wait_pat(
+        rejected,
+        pat("radius-login-rejected", &[kv("user", "\"rad-admin\"")]),
+        15,
+    )
+    .await?;
     let refused = a.count("the user's role does not allow it");
     let (code, _) =
         run_provision(w, &["--login-user", "rad-ro", "--login-password", "pw-ro"]).await?;
@@ -345,22 +353,31 @@ pub async fn aaa_tacplus(w: &mut World) -> anyhow::Result<()> {
 
 async fn login_ok(w: &World, user: &str, pw: &str, role: &str) -> anyhow::Result<()> {
     let a = w.a()?;
-    let needle = format!("login accepted by tacacs user=\"{user}\" role=\"{role}\"");
-    let base = a.count(&needle);
+    let needle = pat(
+        "login-accepted-by-tacacs",
+        &[
+            kv("user", &format!("\"{user}\"")),
+            kv("role", &format!("\"{role}\"")),
+        ],
+    );
+    let base = a.events.cursor();
     run_provision_ok(w, &["--login-user", user, "--login-password", pw]).await?;
-    a.wait_new(&needle, base, 15).await
+    a.wait_pat(base, &needle, 15).await
 }
 
 async fn login_refused(w: &World, user: &str, pw: &str) -> anyhow::Result<()> {
     let a = w.a()?;
-    let needle = format!("tacacs login rejected user=\"{user}\"");
-    let base = a.count(&needle);
+    let needle = pat(
+        "tacacs-login-rejected",
+        &[kv("user", &format!("\"{user}\""))],
+    );
+    let base = a.events.cursor();
     let (code, out) = run_provision(w, &["--login-user", user, "--login-password", pw]).await?;
     anyhow::ensure!(
         code != 0 && out.contains("login refused"),
         "{user} should be refused: {code} {out}"
     );
-    a.wait_new(&needle, base, 15).await
+    a.wait_pat(base, &needle, 15).await
 }
 
 async fn tacplus_steps(w: &World) -> anyhow::Result<()> {

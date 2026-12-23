@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::isis_lfa::{forwarding, ping_across_cut};
 use super::ospf::{mpls_packets, ring_link, ring_loopback, RING};
 use crate::consts::*;
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Id, Router, A, B, C, D, E};
 use crate::world::World;
 
@@ -252,9 +253,13 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     log(format!("router-a: {c}"));
-    a.wait_new(
-        &format!("installed labelled route prefix={b_prefix} .*backup=true"),
-        0,
+    a.wait_n_pat(
+        crate::events::Cursor::START,
+        pat(
+            "installed-labelled-route",
+            &[kv("prefix", &b_prefix.clone()), kv("backup", "true")],
+        ),
+        1,
         60,
     )
     .await?;
@@ -504,8 +509,15 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     log(format!("router-a's ILM:\n{out}"));
-    a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
-        .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "installed-mpls-ilm-route",
+            &[kv("table", "rt1"), kv("label", &l128.to_string())],
+        ),
+        60,
+    )
+    .await?;
 
     log("a label pushed by hand follows its algorithm: 128 crosses router-c, 0 router-b");
     let d_lo = ring_loopback(4);
@@ -536,13 +548,16 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
-    let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
+    let removed = pat(
+        "removed-mpls-ilm-route",
+        &[kv("table", "rt1"), kv("label", &l128.to_string())],
+    );
+    let (removed0, stopped0) = (a.events.cursor(), a.events.cursor());
     let d = w.get(D)?;
     for iface in ["eth1", "eth2"] {
         d.provision_flags(&diamond_flags(D, 4, iface, None)).await?;
     }
-    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_pat(removed0, &removed, 60).await?;
     a.wait_ms(
         stopped0,
         "ospf-flex-algo-stopped",
@@ -868,8 +883,15 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     log(format!("router-a's ILM:\n{out}"));
-    a.wait(&format!("installed mpls ilm route table=rt1 label={l128} "))
-        .await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "installed-mpls-ilm-route",
+            &[kv("table", "rt1"), kv("label", &l128.to_string())],
+        ),
+        60,
+    )
+    .await?;
 
     // The ping needs every hop's ILM: router-b for the algorithm 0 label,
     // router-c for the algorithm 128 label (no retry: wait for the events, #2035).
@@ -944,12 +966,15 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
-    let removed = format!("removed mpls ilm route table=rt1 label={l128}");
-    let (removed0, stopped0) = (a.count_fresh(&removed).await, a.events.cursor());
+    let removed = pat(
+        "removed-mpls-ilm-route",
+        &[kv("table", "rt1"), kv("label", &l128.to_string())],
+    );
+    let (removed0, stopped0) = (a.events.cursor(), a.events.cursor());
     // Same configuration, no `advertise` on router-d.
     v3_provision(w, "128").await?;
     let a = w.a()?;
-    a.wait_new(&removed, removed0, 60).await?;
+    a.wait_pat(removed0, &removed, 60).await?;
     a.wait_ms(
         stopped0,
         "ospfv3-flex-algo-stopped",

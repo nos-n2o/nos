@@ -599,7 +599,7 @@ impl BgpRib {
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, Some(&route));
             }
-            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), "evpn route learned");
+            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
             self.evpn_adj_rib_in.insert(peer, k.clone(), route);
         }
     }
@@ -636,7 +636,7 @@ impl BgpRib {
             }
             let changed = table.get(k) != Some(&route);
             if changed {
-                info!(peer = %peer, family = %k.0, route = %k.1, "flowspec route learned");
+                info!(peer = %peer, family = %k.0, route = %k.1, evt_key = "*", evt = "flowspec-route-learned", "flowspec route learned");
                 if let Some(h) = bmp {
                     h.flow_post(peer, k, Some(&route));
                 }
@@ -646,7 +646,7 @@ impl BgpRib {
         } else {
             let removed = table.remove(k).is_some();
             if removed {
-                warn!(peer = %peer, family = %k.0, route = %k.1, "flowspec route rejected by import policy");
+                warn!(peer = %peer, family = %k.0, route = %k.1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
                 if let Some(h) = bmp {
                     h.flow_post(peer, k, None);
                 }
@@ -690,14 +690,14 @@ impl BgpRib {
             }
             let changed = table.get(c).map(|o| &o.attributes) != Some(&route.attributes);
             if changed {
-                info!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, "flowspec route learned");
+                info!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, evt_key = "*", evt = "flowspec-route-learned", "flowspec route learned");
                 table.insert(c.clone(), route);
             }
             changed
         } else {
             let removed = table.remove(c).is_some();
             if removed {
-                warn!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, "flowspec route rejected by import policy");
+                warn!(peer = %peer, family = %k.0, rd = %rd, route = %(k.1).1, evt = "flowspec-route-rejected-by-import-policy", "flowspec route rejected by import policy");
             }
             removed
         };
@@ -757,9 +757,9 @@ impl BgpRib {
             let changed = held(self).as_ref() != Some(&new);
             if changed {
                 if c.1 == 0 {
-                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, "vpn route learned");
+                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
                 } else {
-                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, "vpn route learned");
+                    info!(peer = %peer, family = %vpn_family(k.1), rd = %format_rd(&k.0), prefix = %k.1, path_id = c.1, evt_key = "*", evt = "vpn-route-learned", "vpn route learned");
                 }
                 if let Some(h) = bmp {
                     h.vpn_post(peer, c, Some(&new));
@@ -820,6 +820,8 @@ fn settle(
     } else {
         info!(
             peer = %peer, path_id = id,
+            prefix = %prefix,
+            evt_key = "*", evt = "adj-rib-in-learned",
             "bgp: learned route for {prefix} into adj-rib-in"
         );
     }

@@ -281,7 +281,7 @@ pub(super) fn install_self_originated_with_options(
     info!(
         lsa_type, link_state_id = %link_state_id, advertising_router = %local_router_id,
         refreshed = needs_refresh, reflected, tag,
-        "ospf lsa originated"
+        evt = "ospf-lsa-originated", "ospf lsa originated"
     );
     nos_daemon::emit(nos_proto::EventKind::OspfLsa {
         protocol: "ospf".into(),
@@ -317,7 +317,7 @@ pub(super) fn withdraw_self_originated(lsdb: &mut Lsdb, key: &LsaKey) -> bool {
     info!(
         lsa_type = key.lsa_type, link_state_id = %key.link_state_id,
         advertising_router = %key.advertising_router,
-        "ospf lsa prematurely aged"
+        evt = "ospf-lsa-prematurely-aged", "ospf lsa prematurely aged"
     );
     nos_daemon::emit(nos_proto::EventKind::OspfLsa {
         protocol: "ospf".into(),
@@ -1175,7 +1175,11 @@ impl LinkManager {
         }
         // RFC 3509 §2.1 (#1170): the transitions of the backbone attachment.
         if self.backbone_attached.swap(abr, Ordering::Relaxed) != abr {
-            info!(abr, "ospf abr backbone attachment changed");
+            info!(
+                abr,
+                evt = "ospf-abr-backbone-attachment-changed",
+                "ospf abr backbone attachment changed"
+            );
         }
         // Per source area: what to summarize from it (its area ranges
         // applied, RFC 2328 §12.4.3), the ASBRs in it, and its own intra-area

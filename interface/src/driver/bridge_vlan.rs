@@ -213,7 +213,7 @@ pub async fn reconcile_port_vlans(
         k.vlan_change(index, *v, false).await?;
     }
     if !add.is_empty() {
-        info!(bridge = %bridge, port = %port, vlans = ?want, "bridge port vlans applied");
+        info!(bridge = %bridge, port = %port, vlans = ?want, evt = "bridge-port-vlans-applied", "bridge port vlans applied");
     }
     if !del.is_empty() {
         info!(bridge = %bridge, port = %port, vlans = ?del, "bridge port vlans removed");

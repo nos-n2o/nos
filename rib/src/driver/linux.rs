@@ -675,7 +675,7 @@ impl LinuxRibDriver {
                     true,
                 )
                 .await?;
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep removed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-removed", "evpn remote vtep removed");
             }
         }
         // Re-asserted every pass (cheap, a handful of VTEPs), so a recreated
@@ -690,7 +690,7 @@ impl LinuxRibDriver {
             )
             .await?;
             if old.get(vtep) != Some(mac) {
-                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), "evpn remote vtep installed");
+                info!(vni = l3.vni, vtep = %vtep, rmac = %format_mac(mac), evt = "evpn-remote-vtep-installed", "evpn remote vtep installed");
             }
         }
         Ok((
@@ -723,7 +723,7 @@ impl LinuxRibDriver {
         let name = tunnel_name(table_id);
         if let Some(link) = self.find_link(&name).await? {
             self.handle.link().del(link.header.index).execute().await?;
-            info!(device = %name, table_id, "deleted remote lfa tunnel device");
+            info!(device = %name, table_id, evt = "deleted-remote-lfa-tunnel-device", "deleted remote lfa tunnel device");
         }
         Ok(())
     }
@@ -819,7 +819,8 @@ impl LinuxRibDriver {
     /// route), so a caller replacing must remove the old one.
     #[allow(
         clippy::too_many_arguments,
-        reason = "one install request; a struct would only rename the arguments"
+        clippy::too_many_lines,
+        reason = "one install request, one kernel round trip; a struct would only rename the arguments"
     )]
     async fn add_route(
         &self,
@@ -942,7 +943,7 @@ impl LinuxRibDriver {
             };
         }
         let sent = sent.inspect_err(|e| {
-            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, evt = "failed-to-add-route", "failed to add route");
+            warn!(%prefix, %gateway, table_id, backup, replace, error = %e, "failed to add route");
         })?;
         if !sent {
             // A kept kernel route holds the slot (#1891).
@@ -960,6 +961,12 @@ impl LinuxRibDriver {
                     prefix,
                     true,
                     Some((format!("{source:?}"), backup, false, hops.len())),
+                    RouteMore {
+                        gateway: show_gateways(hops.iter().map(|h| &h.gateway)),
+                        replaced: replace,
+                        grouped: gid.is_some(),
+                        ..RouteMore::default()
+                    },
                 );
             }
             let labels: Vec<_> = hops.iter().map(|h| &h.labels).collect();
@@ -967,10 +974,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, nexthop_group = g, evt = "installed-labelled-route", "installed labelled route");
                 }
                 None => {
-                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, "installed labelled route");
+                    info!(%prefix, labels = ?labels, %gateway, interfaces = ?interfaces, table_id, backup, replaced = replace, evt = "installed-labelled-route", "installed labelled route");
                 }
             }
         } else {
@@ -978,10 +985,10 @@ impl LinuxRibDriver {
             let interfaces: Vec<_> = hops.iter().filter_map(|h| h.interface_id).collect();
             match gid {
                 Some(g) => {
-                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, nexthop_group = g, "added route");
+                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, nexthop_group = g, evt_key = "*", evt = "added-route", "added route");
                 }
                 None => {
-                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, "added route");
+                    info!(%prefix, %gateway, next_hops = hops.len(), table_id, source = ?source, backup, discard, tunnel, replaced = replace, interfaces = ?interfaces, evt_key = "*", evt = "added-route", "added route");
                 }
             }
             emit_route(
@@ -989,6 +996,12 @@ impl LinuxRibDriver {
                 prefix,
                 true,
                 Some((format!("{source:?}"), backup, discard, hops.len())),
+                RouteMore {
+                    gateway: gateway.clone(),
+                    tunnel,
+                    replaced: replace,
+                    grouped: gid.is_some(),
+                },
             );
         }
         Ok(gid.map_or(Placed::Inline, Placed::Group))
@@ -1022,7 +1035,7 @@ impl LinuxRibDriver {
             }
             match self.route_channel.del(old.clone()).await {
                 Err(e) if already_gone(&e, has_nh_id(old)) => {
-                    info!(%prefix, table_id, backup, evt = "replaced-route-was-already-gone", "replaced route was already gone");
+                    info!(%prefix, table_id, backup, "replaced route was already gone");
                     let mut appended = route.clone();
                     appended.header.flags.remove(RouteFlags::Onlink);
                     self.route_channel.del(appended).await?;
@@ -1476,7 +1489,9 @@ impl LinuxRibDriver {
                 continue;
             };
             match self.route_channel.del(message).await {
-                Ok(()) => info!(%prefix, table_id, backup, "removed duplicate route"),
+                Ok(()) => {
+                    info!(%prefix, table_id, backup, evt = "removed-duplicate-route", "removed duplicate route");
+                }
                 Err(e) => {
                     warn!(%prefix, table_id, backup, error = %e, "failed to remove duplicate route");
                     dup_error.get_or_insert(e);
@@ -1902,7 +1917,7 @@ impl RibDriver for LinuxRibDriver {
                 .await?
                 .map(|l| l.header.index)
                 .ok_or_else(|| DriverError::Other(format!("{name} does not exist (yet)")))?;
-            info!(device = %name, table_id, "created remote lfa tunnel device");
+            info!(device = %name, table_id, evt = "created-remote-lfa-tunnel-device", "created remote lfa tunnel device");
             index
         };
         let mut add = self
@@ -2224,7 +2239,7 @@ impl LinuxRibDriver {
             .unwrap_or_default();
         let (remove, held) = mpls::ilm_removals(&present, &want, &shadow, keep_stale);
         if held > 0 {
-            debug!(table = %table_name, held, "keeping stale mpls ilm routes");
+            debug!(table = %table_name, held, evt = "keeping-stale-mpls-ilm-routes", "keeping stale mpls ilm routes");
         }
         // The record follows each op that succeeded: a failed delete or
         // replace keeps its entry, so the next pass tries again (#1897).
@@ -2234,7 +2249,7 @@ impl LinuxRibDriver {
         for label in remove {
             match self.del_pop_route(label, vrf).await {
                 Ok(()) => {
-                    info!(table = %table_name, label, "removed mpls ilm route");
+                    info!(table = %table_name, label, evt = "removed-mpls-ilm-route", "removed mpls ilm route");
                     nos_log_client::emit(nos_proto::EventKind::IlmChanged {
                         table: table_name.to_string(),
                         label,
@@ -2263,7 +2278,7 @@ impl LinuxRibDriver {
                 Ok(()) => {
                     let out: Vec<_> = hops.iter().map(|h| &h.labels).collect();
                     let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
-                    info!(table = %table_name, label, out = ?out, %gateway, "installed mpls ilm route");
+                    info!(table = %table_name, label, out = ?out, %gateway, evt = "installed-mpls-ilm-route", "installed mpls ilm route");
                     nos_log_client::emit(nos_proto::EventKind::IlmChanged {
                         table: table_name.to_string(),
                         label,
@@ -2493,7 +2508,7 @@ impl LinuxRibDriver {
                     members = plan.members.len(),
                     table_id,
                     weights = ?weights,
-                    "installed nexthop group"
+                    evt_key = "*", evt = "installed-nexthop-group", "installed nexthop group"
                 );
             }
         }
@@ -2877,9 +2892,10 @@ fn emit_route(
     prefix: IpNet,
     installed: bool,
     add: Option<(String, bool, bool, usize)>,
+    more: RouteMore,
 ) {
     let (source, backup, discard, next_hops) = add.unwrap_or_default();
-    nos_log_client::emit(nos_proto::EventKind::RouteChanged {
+    nos_log_client::emit_route_change(nos_proto::RouteChange {
         table_id,
         prefix: prefix.to_string(),
         installed,
@@ -2887,7 +2903,20 @@ fn emit_route(
         backup,
         discard,
         next_hops: u32::try_from(next_hops).unwrap_or(u32::MAX),
+        gateway: more.gateway,
+        tunnel: more.tunnel,
+        replaced: more.replaced,
+        grouped: more.grouped,
     });
+}
+
+/// The extra fields of a `RouteChanged` event (#2035).
+#[derive(Default)]
+struct RouteMore {
+    gateway: String,
+    tunnel: bool,
+    replaced: bool,
+    grouped: bool,
 }
 
 /// The "removed route" log line, or "removed labelled route" (each hop's
@@ -2902,6 +2931,10 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
             prefix,
             false,
             Some((String::new(), backup, discard, 0)),
+            RouteMore {
+                gateway: gateway.clone(),
+                ..RouteMore::default()
+            },
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
@@ -2915,6 +2948,10 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
                 prefix,
                 false,
                 Some((String::new(), backup, false, 0)),
+                RouteMore {
+                    gateway: gateway.clone(),
+                    ..RouteMore::default()
+                },
             );
         }
     }
