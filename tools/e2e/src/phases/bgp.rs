@@ -15390,7 +15390,7 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
     w.a()?.wait_refresh_burst(IP_B.s()).await?;
     let in_place = pat(
         "policy-changed-in-place",
-        &[kv("peer", IP_A.s()), kv("kind", "import")],
+        &[kv("peer", IP_A.s()), kv("kind", "\"import\"")],
     );
     let eorr = pat("bgp-received-eorr", &[kv("peer", IP_A.s())]);
     let refresh_cur = w.b()?.events.cursor();
@@ -15889,7 +15889,7 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     let in_place_pat = || {
         pat(
             "policy-changed-in-place",
-            &[kv("peer", IP_A.s()), kv("kind", "import")],
+            &[kv("peer", IP_A.s()), kv("kind", "\"import\"")],
         )
     };
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
