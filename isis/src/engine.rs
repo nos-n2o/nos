@@ -336,6 +336,7 @@ impl Engine {
             info!(
                 planned,
                 state = phase.as_str(),
+                evt = "isis-gr-started",
                 "isis graceful restart: started"
             );
         }
@@ -513,7 +514,7 @@ impl Engine {
         };
         let level = level_of_idx(l);
         if self.auth_log.allow(l, e, now) {
-            warn!(pdu = kind, level = %level, interface = circuit, reason = %e, "isis authentication failed");
+            warn!(pdu = kind, level = %level, interface = circuit, reason = %e, evt = "isis-authentication-failed", "isis authentication failed");
         }
         let Pdu::Lsp(lsp) = pdu else { return };
         let id = lsp.lsp_id;
@@ -1098,7 +1099,7 @@ impl Engine {
             .collect();
         for (level, c) in now.difference(&self.conflicts) {
             warn!(level = %level, prefix = %c.prefix, sid = c.value, advertiser = %c.loser,
-                winner = %c.winner, winner_prefix = %c.winner_prefix, "isis prefix-sid conflict");
+                winner = %c.winner, winner_prefix = %c.winner_prefix, evt = "isis-prefix-sid-conflict", "isis prefix-sid conflict");
         }
         self.conflicts = now;
         let pq: BTreeSet<(IsisLevel, SystemId)> = [&self.spf, &self.spf_mt]

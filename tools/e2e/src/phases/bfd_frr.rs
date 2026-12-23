@@ -2,8 +2,6 @@
 //! RFC 5880 authentication, so `bfd-auth-frr` is a unit test in
 //! `bfd/src/auth.rs` with fixed vectors, not a phase.
 
-use std::time::Duration;
-
 use reqwest::Method;
 use serde_json::Value;
 
@@ -11,7 +9,7 @@ use super::bfd::{bfd_route, session_is};
 use super::frr::{frr_start, frr_until, frr_vtysh_json};
 use super::ospf_frr::eth1;
 use crate::consts::*;
-use crate::events::RoutePat;
+use crate::events::{kv1 as kv, pat, RoutePat};
 use crate::router::{log, strings, Router, A};
 use crate::world::World;
 
@@ -33,21 +31,19 @@ async fn wait_session(
     pred: impl Fn(&Value) -> bool,
 ) -> anyhow::Result<Value> {
     let path = format!("/v1/bfd/sessions?peer={peer}");
-    let mut last = String::new();
-    for _ in 0..secs * 5 {
-        last = r.rest_expect(Method::GET, &path, None, 200).await?;
-        let v: Value = serde_json::from_str(&last)?;
-        if let Some(s) = v.as_array().and_then(|a| a.first())
-            && pred(s)
-        {
-            return Ok(s.clone());
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    anyhow::bail!(
-        "{}: bfd session to {peer}: {what} never held: {last}",
-        r.name()
+    crate::poll::until(
+        secs,
+        &format!("{}: bfd session to {peer}: {what} never held", r.name()),
+        || async {
+            let v: Value =
+                serde_json::from_str(&r.rest_expect(Method::GET, &path, None, 200).await?)?;
+            Ok(v.as_array()
+                .and_then(|a| a.first())
+                .filter(|s| pred(s))
+                .cloned())
+        },
     )
+    .await
 }
 
 /// FRR's `show bfd peers json`: the (first) peer entry.
@@ -106,8 +102,8 @@ pub async fn bfd_timers_frr(w: &mut World) -> anyhow::Result<()> {
     };
     a.provision(&route("100")).await?;
     session_is(a, IP_G.s(), "Up", None, 60).await?;
-    let (down, p0) = (format!("bfd session down peer={IP_G}"), frr_peer(w).await?);
-    let d0 = a.count(&down);
+    let p0 = frr_peer(w).await?;
+    let d0 = a.events.cursor();
 
     log("router-a raises its intervals to 1s: a Poll Sequence, FRR answers Final");
     a.provision(&route("1000")).await?;
@@ -141,7 +137,10 @@ pub async fn bfd_timers_frr(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // Marker: the last change landed. No Down on the way, same session on FRR.
-    a.assert_absent(&down, d0).await?;
+    a.assert_no_pat(
+        d0,
+        pat("bfd-session-down", &[kv("peer", &IP_G.to_string())]),
+    )?;
     let s = wait_session(a, IP_G.s(), 5, "down_count 0", |s| s["down_count"] == 0).await?;
     let p1 = frr_peer(w).await?;
     anyhow::ensure!(
@@ -238,8 +237,23 @@ pub async fn bfd_multihop_frr(w: &mut World) -> anyhow::Result<()> {
     a.edit(set(None, Some(1))).await?;
     session_is(a, f, "Down", Some("ControlDetectionTimeExpired"), 30).await?;
     log("max-hops 2 with an explicit minimum-ttl 255: the explicit floor wins, still Down");
+    let (applied, tx0) = (
+        a.events.cursor(),
+        wait_session(a, f, 5, "a session", |_| true).await?["tx_packets"]
+            .as_u64()
+            .unwrap_or(0),
+    );
     a.edit(set(Some(255), Some(2))).await?;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    a.events
+        .next(applied, "bfd-profile-applied", 30, |e| {
+            crate::events::milestone_matches(e, "bfd-profile-applied", &[kv("peer", f)])
+        })
+        .await?;
+    // Protocol clock: four more Control packets sent (1 s apart while Down) and still Down.
+    wait_session(a, f, 30, "four more Control packets", |s| {
+        s["tx_packets"].as_u64().unwrap_or(0) >= tx0 + 4
+    })
+    .await?;
     session_is(a, f, "Down", Some("ControlDetectionTimeExpired"), 10).await?;
     log("both unset: any TTL, Up again");
     a.edit(set(None, None)).await?;
@@ -314,6 +328,7 @@ pub async fn bfd_admindown_frr(w: &mut World) -> anyhow::Result<()> {
     };
     a.established().await?;
     session_is(a, IP_G.s(), "Up", None, 60).await?;
+    // start-ok: the guarded route is added once in a fresh lab
     a.wait_route_pat(crate::events::Cursor::START, &added, 60)
         .await?;
 

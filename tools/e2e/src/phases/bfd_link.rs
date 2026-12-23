@@ -118,12 +118,17 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
             &[kv("link", l), kv("neighbor", OSPFV3_ROUTER_ID_B)],
         )
     };
-    let down = "bfd session down peer=fe80::[0-9a-f:]* diag=control-detection-time-expired";
-    let killing = |l: &str| format!("bfd session down, killing ospfv3 neighbor link={l}");
-    let (full0, full1) = (
-        a.count_pat(crate::events::Cursor::START, full("eth0.0")),
-        a.count_pat(crate::events::Cursor::START, full("eth1.0")),
-    );
+    // Control-detection-time-expired Downs of any fe80:: peer.
+    let is_down = |e: &nos_proto::TelemetryEvent| {
+        crate::events::milestone_matches(
+            e,
+            "bfd-session-down",
+            &[kv("diag", "control-detection-time-expired")],
+        ) && matches!(&e.kind, nos_proto::EventKind::Milestone { fields, .. }
+                if fields.iter().any(|(k, v)| k == "peer" && v.starts_with("fe80::")))
+    };
+    let killing = |l: &str| pat("ospfv3-bfd-neighbor-killed", &[kv("link", l)]);
+    let c0 = a.events.cursor();
 
     a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))
         .await?;
@@ -145,41 +150,48 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
     share_link_local(w).await?;
     b.provision_flags(&eth1_flags(B, &v4_b, v6_b, OSPFV3_ROUTER_ID_B, true))
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full("eth0.0"),
-        (full0) + 1,
-        90,
-    )
-    .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full("eth1.0"),
-        (full1) + 1,
-        90,
-    )
-    .await?;
+    a.wait_pat(c0, full("eth0.0"), 90).await?;
+    a.wait_pat(c0, full("eth1.0"), 90).await?;
 
     log("two sessions to one fe80:: peer, one per arrival interface");
     session_on_interface(a, "eth0", "Up", 30).await?;
     session_on_interface(a, "eth1", "Up", 30).await?;
 
     log("UDP 3784 dropped on router-a eth1 only: eth1.0 goes down, eth0.0 stays Up");
-    let (n_down, n_kill1, n_kill0) = (
-        a.count(down),
-        a.count(&killing("eth1.0")),
-        a.count(&killing("eth0.0")),
-    );
+    let c_kill = a.events.cursor();
     bfd_filter(w, "eth1", true, true).await?;
     let result = async {
-        a.wait_new(down, n_down, 10).await?;
-        a.wait_new(&killing("eth1.0"), n_kill1, 5).await?;
-        a.assert_delay_under((down, n_down), (&killing("eth1.0"), n_kill1), 1000)?;
+        let down = a
+            .events
+            .next(c_kill, "bfd session down", 10, is_down)
+            .await?;
+        let k = killing("eth1.0");
+        let kill = a
+            .events
+            .next(c_kill, "ospfv3 neighbor killed", 5, |e| {
+                crate::events::milestone_matches(e, &k.0, &k.1)
+            })
+            .await?;
+        anyhow::ensure!(
+            crate::events::gap(&down, &kill).0 < std::time::Duration::from_secs(1),
+            "the neighbor kill came {:?} after the session down",
+            crate::events::gap(&down, &kill).0
+        );
         // The killed neighbor deregisters its session, so eth1 is absent from REST.
         session_on_interface(a, "eth0", "Up", 1).await?;
-        // timer: bfd detect time 300ms
-        a.assert_quiet(&killing("eth0.0"), n_kill0, 5).await?;
-        a.assert_quiet(down, n_down + 1, 5).await
+        // Protocol clock (100 ms x 3): ten more packets accepted on eth0, then neither
+        // another kill nor another Down came.
+        let rx0 = eth0_rx(a).await?;
+        a.wait_state("/v1/bfd/sessions", 30, |v| {
+            rx_of(v, "eth0").is_some_and(|n| n >= rx0 + 10)
+        })
+        .await?;
+        a.assert_no_pat(c_kill, killing("eth0.0"))?;
+        anyhow::ensure!(
+            a.events.count_since(c_kill, is_down) == 1,
+            "more than one control-detection-time-expired Down"
+        );
+        anyhow::Ok(())
     }
     .await;
     let lifted = bfd_filter(w, "eth1", true, false).await;
@@ -187,13 +199,27 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
     lifted?;
 
     log("drop lifted: eth1.0 is Full and Up again");
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &full("eth1.0"),
-        (full1 + 1) + 1,
-        90,
-    )
-    .await?;
+    a.wait_pat(c_kill, full("eth1.0"), 90).await?;
     session_on_interface(a, "eth1", "Up", 30).await?;
     session_on_interface(a, "eth0", "Up", 5).await
+}
+
+/// `rx_packets` of the link-local session on `iface`.
+fn rx_of(v: &serde_json::Value, iface: &str) -> Option<u64> {
+    v.as_array()?
+        .iter()
+        .find(|s| {
+            s["key"]["interface"] == iface
+                && s["key"]["peer"]
+                    .as_str()
+                    .is_some_and(|p| p.starts_with("fe80::"))
+        })
+        .and_then(|s| s["rx_packets"].as_u64())
+}
+
+async fn eth0_rx(a: &crate::router::Router) -> anyhow::Result<u64> {
+    let v = a
+        .wait_state("/v1/bfd/sessions", 10, |v| rx_of(v, "eth0").is_some())
+        .await?;
+    Ok(rx_of(&v, "eth0").unwrap_or(0))
 }

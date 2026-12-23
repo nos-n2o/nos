@@ -711,6 +711,7 @@ impl Manager {
             self.demux
                 .set_min_ttl(e.disc, key, effective_min_ttl(&profile));
             let _ = e.cmd.try_send((profile.clone(), self.resolve(&profile)));
+            info!(peer = %key.peer, table = %key.table, evt = "bfd-profile-applied", "bfd profile applied");
             e.profile = profile;
         }
     }

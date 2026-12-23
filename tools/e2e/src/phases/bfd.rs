@@ -218,6 +218,7 @@ async fn graceful_down(
 /// namespace then drops UDP 3784 (the BFD port) on ingress: the session goes
 /// Down by detection time and ribd withdraws the route; lifting it brings both
 /// back. Finally a real FRR `bfdd` (`router-f`) reaches Up with router-a.
+// start-ok: fresh lab: each session up, route add and socket event happens once per phase
 pub async fn bfd(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));
@@ -703,6 +704,7 @@ pub async fn bgp_bfd(w: &mut World) -> anyhow::Result<()> {
 /// exceeds the path mtu` once and router-b's session goes Down by detection
 /// time; restoring the MTU brings it Up again. An FRR `bfdd` (`router-f`)
 /// ignores the padding and reaches Up with router-a.
+// start-ok: fresh lab: each session up, route add and socket event happens once per phase
 pub async fn bfd_padded(w: &mut World) -> anyhow::Result<()> {
     let padded = strings(&["--bfd-padded-pdu-size", "1400"]);
     let mut fa = A.base_flags();
@@ -821,6 +823,7 @@ async fn reflector_is(
 /// (Up, REST shows `auth_method`, `replied` grows, no `auth_failed`), a
 /// different secret on the reflector counts `auth_failed` and takes it Down
 /// again, the matching one restores it.
+// start-ok: fresh lab: each session up, route add and socket event happens once per phase
 pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(strings(&[
@@ -1046,6 +1049,7 @@ pub async fn bfd_sbfd(w: &mut World) -> anyhow::Result<()> {
 /// the filter lets router-b's next packet create a fresh one. Removing
 /// `bfd-unsolicited` drops the session (`removed: no longer configured`) and
 /// router-b's packets get no answer and create nothing.
+// start-ok: fresh lab: each session up, route add and socket event happens once per phase
 pub async fn bfd_unsolicited(w: &mut World) -> anyhow::Result<()> {
     /// Router-a's aging time, instead of the product's 60 s (#1755).
     const UNSOLICITED_AGE_SECS: u64 = 5;
@@ -1204,6 +1208,7 @@ async fn tx_packets(r: &crate::router::Router, peer: &str) -> anyhow::Result<u64
 /// `demand`. Router-b honours the D bit, so it stops its periodic packets and
 /// only answers router-a's Poll Sequences with Finals. Dropping UDP 3784 on
 /// router-a (no Final reaches it) takes it Down by `control-detection-time-expired`.
+// start-ok: fresh lab: each session up, route add and socket event happens once per phase
 pub async fn bfd_demand(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));
