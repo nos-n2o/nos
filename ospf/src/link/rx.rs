@@ -88,7 +88,7 @@ pub(super) fn encode_split<T>(
     if chunks.len() > 1 {
         // LSU is the headline split (the e2e anchor); LSR/LSAck are noise.
         if kind == "lsu" {
-            info!(link = %cfg.attach_point, packets = chunks.len(), "ospf lsu split");
+            info!(link = %cfg.attach_point, packets = chunks.len(), evt = "ospf-lsu-split", "ospf lsu split");
         } else {
             debug!(link = %cfg.attach_point, packets = chunks.len(), "ospf {kind} split");
         }
@@ -520,6 +520,7 @@ pub(super) fn handle_hello(
         warn_limited!(
             limiter,
             link = %cfg.attach_point, neighbor = %hello.router_id,
+            evt = "ospf-hello-dropped-e-bit-mismatch",
             "dropping ospf hello with mismatched e-bit"
         );
         return false;
@@ -859,6 +860,7 @@ pub(super) async fn handle_dbd(
     {
         warn!(
             neighbor = %dbd.router_id, local_mtu = cfg.mtu, neighbor_mtu = dbd.interface_mtu, link = %cfg.attach_point,
+            evt = "ospf-dbd-rejected-neighbor-mtu-exceeds-ours",
             "ospf dbd rejected, neighbor interface mtu exceeds ours"
         );
         return None;
@@ -1124,7 +1126,7 @@ pub(super) fn finish_neighbor_event(
     let actions = if new_state == NeighborState::ExStart && old_state != NeighborState::ExStart {
         let (fresh_adj, negotiation_dbd) = start_negotiation(cfg, local_router_id);
         adj = fresh_adj;
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospf neighbor sequence mismatch, restarting negotiation");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospf-neighbor-sequence-mismatch", "ospf neighbor sequence mismatch, restarting negotiation");
         vec![exchange::Action::SendDbd(negotiation_dbd)]
     } else {
         for action in &actions {
@@ -1218,6 +1220,7 @@ pub(super) fn execute_actions(
                     info!(
                         link = %cfg.attach_point, neighbor = %neighbor_id,
                         dd_sequence_number = pkt.dd_sequence_number,
+                        evt = "ospf-dbd-chunk-sent-more-remaining",
                         "ospf dbd chunk sent, more remaining"
                     );
                 }
@@ -1226,7 +1229,7 @@ pub(super) fn execute_actions(
                     .as_outgoing(next_crypto_seq(next_seq, &cfg.auth), cfg.local_addr);
                 let copies = nos_ospf_common::dbd_fault::copies();
                 if copies != 1 {
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, "ospf dbd fault injected");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, evt = "ospf-dbd-fault-injected", "ospf dbd fault injected");
                 }
                 ("dbd", vec![encode_dbd_for(cfg, &pkt, &auth); copies])
             }

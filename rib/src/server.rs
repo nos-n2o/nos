@@ -408,6 +408,7 @@ impl FullStaging {
                                 routes = all.len(),
                                 parts,
                                 instance = %instance,
+                                evt = "ospf-route-snapshot-assembled",
                                 "assembled chunked ospf route snapshot"
                             );
                             out.push(OspfRouteUpdate::Full(all));
