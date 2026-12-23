@@ -14,7 +14,7 @@ use std::time::Duration;
 use nos_proto::{LoginBackend, RadiusServer, TacacsAuthentication, TacacsServer};
 
 use super::pki::{run_provision, run_provision_ok};
-use super::thirdparty::{tp_dump_on_err, tp_logs, tp_start, tp_until, Image};
+use super::thirdparty::{tp_dump_on_err, tp_logs, tp_occurrences, tp_start, tp_until, Image};
 use crate::consts::*;
 use crate::events::{kv1 as kv, pat};
 use crate::router::{log, Router};
@@ -135,17 +135,14 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     a.wait_pat(base, &accepted, 15).await?;
 
     log("accounting: Start for the login, Start then Stop for its commit");
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = detail(w).await?;
-        if last.contains("Acct-Status-Type = Start")
-            && last.contains("Acct-Status-Type = Stop")
-            && last.contains("Acct-Session-Id")
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let last = crate::poll::until(30, "FreeRADIUS detail file: Start and Stop", || async {
+        let d = detail(w).await?;
+        let ok = d.contains("Acct-Status-Type = Start")
+            && d.contains("Acct-Status-Type = Stop")
+            && d.contains("Acct-Session-Id");
+        Ok(ok.then_some(d))
+    })
+    .await?;
     // #1842 AAA-7: a commit is a Start then a Stop under `commit:<id>`.
     anyhow::ensure!(
         last.contains("Acct-Status-Type = Start")
@@ -171,11 +168,11 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
         15,
     )
     .await?;
-    let refused = a.count("the user's role does not allow it");
+    let refused = a.events.cursor();
     let (code, _) =
         run_provision(w, &["--login-user", "rad-ro", "--login-password", "pw-ro"]).await?;
     anyhow::ensure!(code != 0, "a read-only RADIUS user must not provision");
-    a.wait_new("the user's role does not allow it", refused, 15)
+    a.wait_pat(refused, pat("config-request-refused-role", &[]), 15)
         .await?;
     let logs = tp_logs(w, Q).await?;
     anyhow::ensure!(
@@ -200,8 +197,8 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     radius_config(a, 1, 2).await?;
     let before = tp_logs(w, Q).await?;
     let dups0 =
-        before.matches("duplicate request").count() + before.matches("duplicate reply").count();
-    let conflicts0 = before.matches("conflicting packet").count();
+        tp_occurrences(&before, "duplicate request") + tp_occurrences(&before, "duplicate reply");
+    let conflicts0 = tp_occurrences(&before, "conflicting packet");
     w.dock.pause(Q).await?;
     let login = run_provision_ok(
         w,
@@ -217,9 +214,9 @@ async fn freeradius_steps(w: &World) -> anyhow::Result<()> {
     l?;
     let after = tp_logs(w, Q).await?;
     let dups =
-        after.matches("duplicate request").count() + after.matches("duplicate reply").count();
+        tp_occurrences(&after, "duplicate request") + tp_occurrences(&after, "duplicate reply");
     anyhow::ensure!(
-        after.matches("conflicting packet").count() == conflicts0,
+        tp_occurrences(&after, "conflicting packet") == conflicts0,
         "FreeRADIUS saw the same Identifier with another authenticator"
     );
     anyhow::ensure!(
@@ -396,11 +393,11 @@ async fn tacplus_steps(w: &World) -> anyhow::Result<()> {
 
     log("a read-only user is refused by role");
     tacacs_config(a, |_| {}).await?;
-    let refused = a.count("the user's role does not allow it");
+    let refused = a.events.cursor();
     let (code, _) =
         run_provision(w, &["--login-user", "tac-ro", "--login-password", "pw-ro"]).await?;
     anyhow::ensure!(code != 0, "a read-only TACACS+ user must not provision");
-    a.wait_new("the user's role does not allow it", refused, 15)
+    a.wait_pat(refused, pat("config-request-refused-role", &[]), 15)
         .await?;
 
     log("#1829: an unknown mandatory AV pair refuses the login, an optional one does not");
@@ -408,25 +405,27 @@ async fn tacplus_steps(w: &World) -> anyhow::Result<()> {
     login_ok(w, "tac-opt", "pw-opt", "admin").await?;
 
     log("accounting: START for the login, STOP for a commit");
-    let mut acct = String::new();
-    for _ in 0..30 {
-        acct = tacplus_log(w, "acct.log").await?;
-        if acct.contains("start") && acct.contains("stop") && acct.contains("commit:") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let acct = crate::poll::until(
+        30,
+        "tac_plus-ng accounting: start, stop, commit",
+        || async {
+            let l = tacplus_log(w, "acct.log").await?;
+            let ok = l.contains("start") && l.contains("stop") && l.contains("commit:");
+            Ok(ok.then_some(l))
+        },
+    )
+    .await?;
     anyhow::ensure!(
         acct.contains("tac-admin") && acct.contains("start") && acct.contains("stop"),
         "tac_plus-ng accounting file:\n{acct}"
     );
 
     log("single-connect: two logins share one connection");
-    let before = tacplus_log(w, "conn.log").await?.lines().count();
+    let before = tp_occurrences(&tacplus_log(w, "conn.log").await?, "\n");
     tacacs_config(a, |s| s.single_connect = true).await?;
     login_ok(w, "tac-admin", "pw-admin", "admin").await?;
     login_ok(w, "tac-admin", "pw-admin", "admin").await?;
-    let after = tacplus_log(w, "conn.log").await?.lines().count();
+    let after = tp_occurrences(&tacplus_log(w, "conn.log").await?, "\n");
     log(format!(
         "tac_plus-ng connection log: {before} -> {after} lines"
     ));

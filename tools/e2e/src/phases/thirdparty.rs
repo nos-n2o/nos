@@ -102,6 +102,26 @@ pub(super) async fn tp_json(
         .map_err(|e| anyhow::anyhow!("{name} `{}` is not JSON ({e}): {out}", argv.join(" ")))
 }
 
+/// Occurrences of `needle` in `logs` of a third-party or stub container (the oracle's
+/// own output, not a NOS daemon log).
+pub(super) fn tp_occurrences(logs: &str, needle: &str) -> usize {
+    logs.matches(needle).count()
+}
+
+/// Waits until the container's `docker logs` hold `needle` (state of the oracle, `secs` is a bound).
+pub(super) async fn tp_wait_log(
+    w: &World,
+    name: &str,
+    needle: &str,
+    secs: u64,
+) -> anyhow::Result<String> {
+    crate::poll::until(secs, &format!("{name}: '{needle}' in its logs"), || async {
+        let logs = w.dock.logs(name).await?;
+        Ok(logs.contains(needle).then_some(logs))
+    })
+    .await
+}
+
 /// The container's `docker logs`.
 pub(super) async fn tp_logs(w: &World, name: &str) -> anyhow::Result<String> {
     w.dock.logs(name).await
