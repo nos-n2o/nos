@@ -20,12 +20,15 @@ import ipaddress
 import socket
 import struct
 import sys
+import time
 
 mode, step, area, b_rid, a_rid, fake, b_seq, b_ip, prefix = sys.argv[1:10]
 b_seq = int(b_seq) & 0xFFFFFFFF
 v3 = mode == "v3"
 rid = lambda s: socket.inet_aton(s)
 net = ipaddress.ip_network(prefix)
+if step == "flush":
+    time.sleep(2)  # pace: MinLSArrival (1 s) would drop an instance sent right behind the last
 MAXAGE = 3600
 FRAG = "0.0.0.99"
 

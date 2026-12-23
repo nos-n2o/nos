@@ -685,6 +685,7 @@ pub async fn run(
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
             Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
+                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup",
                 "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
@@ -1395,6 +1396,7 @@ async fn handle_lsu(
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
                 lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
                 received_sequence_number = h.sequence_number,
+                evt = "ospfv3-self-originated-lsa-reflected",
                 "ospfv3 self-originated lsa received with newer sequence, reoriginating"
             );
         }
@@ -2040,7 +2042,7 @@ fn kill_bfd_neighbor(cfg: &LinkConfig, status: &StatusHandle, address: Ipv6Addr)
     status.send_modify(|s| {
         for (id, info) in &mut s.neighbors {
             if info.address == address && info.state != NeighborState::Down {
-                warn!(link = %cfg.attach_point, neighbor = %id, "bfd session down, killing ospfv3 neighbor");
+                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-killed-neighbor", "bfd session down, killing ospfv3 neighbor");
                 info.set_state(bfd::on_bfd_down(info.state));
                 info.adjacency = None;
                 clear_replay_state(info);
@@ -2433,7 +2435,7 @@ fn run_election(
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    "ospfv3 interface became dr-other"
+                    evt = "ospfv3-interface-became-dr-other", "ospfv3 interface became dr-other"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospfv3".into(),
@@ -4160,7 +4162,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;

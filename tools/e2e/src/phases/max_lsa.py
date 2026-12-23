@@ -10,12 +10,15 @@ again at MaxAge with `seq`+1. Stdlib only.
 import socket
 import struct
 import sys
+import time
 
 mode, step, area, b_rid, b_ip, count, seq = sys.argv[1:8]
 count, seq = int(count), int(seq)
 v3 = mode == "v3"
 rid = lambda s: socket.inet_aton(s)
 MAXAGE = 3600
+if step == "flush":
+    time.sleep(2)  # pace: MinLSArrival (1 s) would drop an instance sent right behind the last
 
 
 def fletcher(data):
