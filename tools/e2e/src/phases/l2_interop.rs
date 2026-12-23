@@ -33,12 +33,12 @@ pub(super) fn l2peer_dockerfile() -> String {
         "FROM {DEBIAN_BASE}\n\
          RUN for i in 1 2 3; do apt-get -o Acquire::Retries=5 update && \
          apt-get -o Acquire::Retries=5 install -y --no-install-recommends iproute2 lldpd && break; \
-         sleep 5; done; rm -rf /var/lib/apt/lists/*; lldpd -v\n"
+         done; rm -rf /var/lib/apt/lists/*; lldpd -v\n"
     )
 }
 
-/// Starts router-l with `entry` as its script (run after the veths appear) and
-/// veths eth1..ethN to router-a.
+/// Starts router-l with veths eth1..ethN to router-a, then runs `entry` in it
+/// (the veths are there by then).
 async fn setup(w: &World, n: usize, entry: &str) -> anyhow::Result<()> {
     w.ensure_network().await?;
     w.link_veths().await?;
@@ -50,8 +50,8 @@ async fn setup(w: &World, n: usize, entry: &str) -> anyhow::Result<()> {
         NET,
         IP_L.s(),
         &["NET_ADMIN", "NET_RAW"],
-        &["sh", "/etc/l2peer.sh"],
-        &[("/etc", "l2peer.sh", entry.as_bytes())],
+        &["sleep", "infinity"],
+        &[],
     )
     .await?;
     for i in 1..=n {
@@ -59,6 +59,8 @@ async fn setup(w: &World, n: usize, entry: &str) -> anyhow::Result<()> {
         w.ensure_veth_to("router-a", &e, L, &e).await?;
         w.set_link("router-a", &e, true).await?;
     }
+    let (code, out) = w.dock.exec(L, &["sh", "-c", entry]).await?;
+    anyhow::ensure!(code == 0, "router-l setup script exited {code}: {out}");
     Ok(())
 }
 
@@ -70,11 +72,9 @@ async fn dump(w: &World, e: anyhow::Error, cmds: &[&[&str]]) -> anyhow::Error {
 // ---------------------------------------------------------------- lacp
 
 const BOND_SH: &str = r"set -e
-until ip link show eth3 >/dev/null 2>&1; do sleep 1; done
 ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast
 for p in eth1 eth2 eth3; do ip link set $p down; ip link set $p master bond0; done
 ip link set bond0 up
-exec sleep infinity
 ";
 
 /// One slave of `/proc/net/bonding/bond0`.
@@ -394,10 +394,8 @@ async fn lacp_linux_bond_steps(w: &World) -> anyhow::Result<()> {
 
 const LLDP_ADDR: &str = "192.0.2.77";
 const LLDP_SH: &str = r"set -e
-until ip link show eth1 >/dev/null 2>&1; do sleep 1; done
 ip addr add 192.0.2.77/24 dev eth1
 ip link set eth1 up
-exec sleep infinity
 ";
 
 /// (Re)starts lldpd on eth1 (`med`: endpoint class 1) and sets its timers/name.

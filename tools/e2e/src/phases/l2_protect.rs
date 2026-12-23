@@ -36,7 +36,7 @@ pub(super) fn dockerfile() -> String {
         "FROM {DEBIAN_BASE}\n\
          RUN for i in 1 2 3; do apt-get -o Acquire::Retries=5 update && \
          apt-get -o Acquire::Retries=5 install -y --no-install-recommends iproute2 python3 tcpdump && break; \
-         sleep 5; done; rm -rf /var/lib/apt/lists/*; python3 --version\n"
+         done; rm -rf /var/lib/apt/lists/*; python3 --version\n"
     )
 }
 
@@ -159,7 +159,8 @@ pub(super) async fn send_and_count_et(
 ) -> anyhow::Result<Seen> {
     let kind = if same { "same" } else { "var" };
     let script = format!(
-        "python3 /opt/l2p_count.py {listen} {secs} {ethertype} > /tmp/seen & sleep 1; \
+        "rm -f /tmp/ready; python3 /opt/l2p_count.py {listen} {secs} {ethertype} > /tmp/seen & \
+         until [ -e /tmp/ready ]; do :; done; \
          python3 /opt/l2p_send.py {from} {count} {interval_ms} {src5} {dst} {kind} {ethertype}; wait; cat /tmp/seen"
     );
     let (_, out) = w.dock.exec(L, &["sh", "-c", &script]).await?;
