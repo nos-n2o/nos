@@ -2784,6 +2784,12 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
 
+    // The config change above restarted the bridge links too: until a is Full there, b (its DR)
+    // still re-originates its Network-LSA when a's restart completes that adjacency, which
+    // ends b's grace as a topology change (RFC 3623 §3.2 (c)) and tears the p2p one down.
+    let bridge = format!("broadcast-domain:{BD}");
+    a.wait_full("ospf", &bridge, OSPF_ROUTER_ID_B).await?;
+    b.wait_full("ospf", &bridge, OSPF_ROUTER_ID).await?;
     let signal = pat(
         "ospf-lls-restart-signal",
         &[kv("link", "eth0.0"), kv("neighbor", OSPF_ROUTER_ID)],
