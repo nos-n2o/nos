@@ -348,12 +348,25 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("mac limit 8, action drop: sources 9 to 12 never reach eth2, a known one still passes");
+    let before_drop = a.events.cursor();
     configure(
         a,
         Protect {
             mac_limit: Some((8, MacLimitAction::Drop)),
             ..Protect::default()
         },
+    )
+    .await?;
+    // The drop key cuts the still full port again: that event proves the
+    // daemon applied the config. A clear before it can run against the old
+    // log cut and race the config apply.
+    a.wait_pat(
+        before_drop,
+        pat(
+            "mac-limit-reached",
+            &[kv("interface", "eth1"), kv("domain", "d1")],
+        ),
+        10,
     )
     .await?;
     clear_fdb(a).await?;

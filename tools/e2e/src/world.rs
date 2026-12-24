@@ -167,7 +167,11 @@ impl World {
         .await;
         keep_all(launched, drop)?;
         // Not `try_join_all`: one failure must not cancel the other waits.
-        let ready = join_all(ids.iter().map(|id| Router::ready(&self.dock, *id))).await;
+        let ready = join_all(
+            ids.iter()
+                .map(|id| Router::ready_among(&self.dock, *id, ids.len())),
+        )
+        .await;
         keep_all(ready, |r| {
             self.routers.insert(r.name(), r);
         })?;

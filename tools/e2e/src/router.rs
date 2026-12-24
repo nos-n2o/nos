@@ -340,13 +340,24 @@ const BOOT_SETTLE: Duration = Duration::from_secs(10);
 /// waits on a 10 s tick shows at 9-12 s; a loaded runner stays under 3 s.
 const REST_LIMIT: Duration = Duration::from_secs(6);
 
-/// Fails a start whose REST API took longer than `REST_LIMIT`.
-fn check_rest_limit(name: &str, rest: Duration) -> anyhow::Result<()> {
+/// Extra allowance per router booting at the same time: every daemon issues
+/// its ML-DSA identity at boot, so five parallel boots on a 4-core runner
+/// take 5.4-6.3 s with no tick involved. Five add 2 s, under the 9 s tick floor.
+const REST_PER_PEER: Duration = Duration::from_millis(500);
+
+/// The limit for a start with `together` routers booting at once.
+fn rest_limit(together: usize) -> Duration {
+    REST_LIMIT + REST_PER_PEER * together.saturating_sub(1) as u32
+}
+
+/// Fails a start whose REST API took longer than `rest_limit(together)`.
+fn check_rest_limit(name: &str, rest: Duration, together: usize) -> anyhow::Result<()> {
+    let limit = rest_limit(together);
     anyhow::ensure!(
-        rest <= REST_LIMIT,
-        "{name}: REST ready after {:.1} s, over the {} s limit (a reconcile tick on the boot path? #1768)",
+        rest <= limit,
+        "{name}: REST ready after {:.1} s, over the {:.1} s limit (a reconcile tick on the boot path? #1768)",
         rest.as_secs_f64(),
-        REST_LIMIT.as_secs()
+        limit.as_secs_f64()
     );
     Ok(())
 }
@@ -460,13 +471,18 @@ impl Router {
     /// Attaches to a router that was just launched or rebooted and waits until
     /// its REST API answers and its boot log is read.
     pub async fn ready(dock: &Dock, id: Id) -> anyhow::Result<Self> {
+        Self::ready_among(dock, id, 1).await
+    }
+
+    /// [`Router::ready`] for one of `together` routers launched at once.
+    pub async fn ready_among(dock: &Dock, id: Id, together: usize) -> anyhow::Result<Self> {
         let since = Instant::now();
         let router = Self::attach(dock, id).await?;
         router.wait_ready().await?;
         let rest = since.elapsed();
         router.logs.settle(BOOT_SETTLE).await;
         log(ready_line(id.name, rest, since.elapsed()));
-        check_rest_limit(id.name, rest)?;
+        check_rest_limit(id.name, rest, together)?;
         Ok(router)
     }
 
@@ -2214,11 +2230,14 @@ mod tests {
     #[test]
     fn rest_limit_is_six_seconds() {
         let s = |ms| Duration::from_millis(ms);
-        assert!(check_rest_limit("router-a", s(6000)).is_ok());
-        let e = check_rest_limit("router-a", s(9500))
+        assert!(check_rest_limit("router-a", s(6000), 1).is_ok());
+        let e = check_rest_limit("router-a", s(9500), 1)
             .unwrap_err()
             .to_string();
         assert!(e.contains("router-a") && e.contains("9.5 s"));
+        // Five parallel boots measured 6.3 s: fine; a 10 s tick is not.
+        assert!(check_rest_limit("router-a", s(6300), 5).is_ok());
+        assert!(check_rest_limit("router-a", s(9000), 5).is_err());
     }
 
     #[test]

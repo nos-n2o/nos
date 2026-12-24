@@ -7414,10 +7414,12 @@ pub async fn syslog(w: &mut World) -> anyhow::Result<()> {
                     && l[1] == "nos-configd"
                     && l[3] == "info"
                     && l[4] == "local3"
+                    // `nos-configd` logs a commit audit line too.
+                    && l[6].contains("config committed")
             }))
         })
         .await?;
-        if !l[5].contains("timeQuality") || !l[6].contains("config committed") {
+        if !l[5].contains("timeQuality") {
             bail!("unexpected structured data or text in {l:?}");
         }
     }
