@@ -287,19 +287,27 @@ async fn lsas_settled(proto: &str, routers: &[&Router]) -> anyhow::Result<()> {
     anyhow::bail!("the {proto} topology LSAs never settled over 8 Hellos within 8 spans")
 }
 
-/// Polls `GET <path>` (`/v1/ospf/instance`) until the last SPF run is over 11 s old: the
-/// throttle is back to its quiet delay (holddown 10 s, #1212). State, not a wait.
-async fn spf_idle(r: &Router, path: &str) -> anyhow::Result<()> {
+/// `spf_runs` of `GET <path>` (`/v1/ospf/instance`): the count a later `spf_idle` must pass.
+async fn spf_runs(r: &Router, path: &str) -> anyhow::Result<u64> {
+    let body = r.rest_expect(Method::GET, path, None, 200).await?;
+    let report: serde_json::Value = serde_json::from_str(&body)?;
+    Ok(report[0]["result"]["spf_runs"].as_u64().unwrap_or(0))
+}
+
+/// Polls `GET <path>` (`/v1/ospf/instance`) until an SPF run past `runs0` ended and is over
+/// 11 s old: the throttle is back to its quiet delay (holddown 10 s, #1212). State, not a wait.
+/// `runs0` keeps a scheduled SPF (an event, run only after its delay) from reading as idle.
+async fn spf_idle(r: &Router, path: &str, runs0: u64) -> anyhow::Result<()> {
     crate::poll::until(
         crate::router::TICK_FLOOR_SECS * 2,
         &format!("{}: the SPF throttle never went idle", r.name()),
         || async {
             let body = r.rest_expect(Method::GET, path, None, 200).await?;
             let report: serde_json::Value = serde_json::from_str(&body)?;
-            Ok(report[0]["result"]["last_spf_age_secs"]
-                .as_u64()
-                .is_some_and(|age| age > 11)
-                .then_some(()))
+            let s = &report[0]["result"];
+            Ok((s["spf_runs"].as_u64().unwrap_or(0) > runs0
+                && s["last_spf_age_secs"].as_u64().is_some_and(|age| age > 11))
+            .then_some(()))
         },
     )
     .await
@@ -1052,7 +1060,7 @@ async fn wait_instance(
 pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     w.start(crate::router::C, None, &[]).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-    let (a0, b0, c0) = (a.events.cursor(), b.events.cursor(), c.events.cursor());
+    let c0 = c.events.cursor();
     c.provision_flags(&with_base(
         crate::router::C,
         ospf_instance_only(OSPF_ROUTER_ID_C),
@@ -1084,9 +1092,10 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     // #855: the DR (b) and BDR (a) join 224.0.0.6. The DROther (c) may join
     // transiently (its wait timer can end before it hears a Hello, so it
     // briefly elects itself DR), but must leave once demoted and stay out.
-    for (r, from) in [(a, a0), (b, b0)] {
+    // a and b joined when the `ospf` phase elected them, before router-c existed: from START.
+    for r in [a, b] {
         r.wait_ms(
-            from,
+            crate::events::Cursor::START,
             "ospf-all-drouters-membership-changed",
             &[
                 crate::events::split_kv(&link),
@@ -1133,9 +1142,10 @@ pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    for (r, from) in [(a, a0), (b, b0)] {
+    // a and b logged theirs when the `ospf` phase elected them: from START.
+    for r in [a, b] {
         r.wait_pat(
-            from,
+            crate::events::Cursor::START,
             pat(
                 "ospf-lsu-flood-destination-changed",
                 &[
@@ -1338,7 +1348,7 @@ pub async fn ospf_spf(w: &mut World) -> anyhow::Result<()> {
     // after the churn above the removal would be delayed 5 s by design, not
     // by the event-driven push. Let it fall back to `quiet` first: the daemon
     // reports the age of its last SPF run.
-    spf_idle(a, "/v1/ospf/instance").await?;
+    spf_idle(a, "/v1/ospf/instance", 0).await?;
     let cur = a.events.cursor();
     b.provision(&["--clear-ospf-loopback-profile"]).await?;
     let lsa = a
@@ -10162,14 +10172,23 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    // nos-bfdd applies the shutdown on its 10 s tick: its AdminDown frame is the marker,
-    // then 3 Hellos of router-a's clock show nothing was killed or torn.
-    a.wait_ms(shut0, "bfd-session-admin-down-sent", &[], 60)
-        .await?;
+    // nos-bfdd applies the shutdown on its 10 s tick: `bfd-profile-applied` is the marker
+    // (the AdminDown frame is only sent on removal), then 3 Hellos of router-a's clock show
+    // nothing was killed or torn.
+    a.wait_ms(shut0, "bfd-profile-applied", &[], 60).await?;
     a.quiet_over_hellos(daemon, shut0, 3, 120, |e| {
         killing.weight_of(e) > 0 || torn(e)
     })
     .await?;
+    // The session must be Up again before router-b signals AdminDown, or there is nothing
+    // to signal: the unshut is applied on the 10 s tick, then `bfd fast` comes Up.
+    let unshut0 = a.events.cursor();
+    a.edit(|c| {
+        c.bfd_profiles.iter_mut().for_each(|p| p.shutdown = false);
+        Ok(())
+    })
+    .await?;
+    a.wait_pat(unshut0, &up, 60).await?;
     let sig = pat(
         "bfd-session-down",
         &[
@@ -10984,6 +11003,7 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
         "20000",
     ]));
     b.provision_flags(&ttl).await?;
+    let runs_flaps = spf_runs(b, "/v1/ospf/instance").await?;
     for i in 0..FLAPS {
         let before = a.events.cursor();
         let metric = if i % 2 == 0 { "50" } else { "20" };
@@ -11018,9 +11038,10 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     ]));
     b.provision_flags(&cfg).await?;
     // State, not time: the last SPF run is over the hold-down old.
-    spf_idle(b, "/v1/ospf/instance").await?;
+    spf_idle(b, "/v1/ospf/instance", runs_flaps).await?;
     let before = a.events.cursor();
     let quiet0 = b.events.cursor();
+    let runs_quiet = spf_runs(b, "/v1/ospf/instance").await?;
     let mut flags = base.clone();
     flags.extend(strings(&["--redistribute-metric", "50"]));
     a.provision_flags(&flags).await?;
@@ -11039,7 +11060,8 @@ pub async fn ospf_throttle(w: &mut World) -> anyhow::Result<()> {
     let mut cfg = with_base(B, ospf(OSPF_ROUTER_ID_B));
     cfg.extend(strings(&["--ospf-spf-initial-ms", "200"]));
     b.provision_flags(&cfg).await?;
-    spf_idle(b, "/v1/ospf/instance").await?;
+    // The 50 ms run itself is still pending when its event lands: wait for it.
+    spf_idle(b, "/v1/ospf/instance", runs_quiet).await?;
     let before = a.events.cursor();
     let q200 = b.events.cursor();
     let mut flags = base.clone();
