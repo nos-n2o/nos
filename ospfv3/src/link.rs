@@ -685,6 +685,7 @@ pub async fn run(
         let payload = grace_payload(&cfg, local_router_id, grace_period, reason, 0);
         match socket.send_multicast(cfg.interface_id, &payload) {
             Ok(()) => info!(link = %cfg.attach_point, grace_period, reason,
+                evt = "ospfv3-graceful-restart-grace-lsa-sent-at-startup",
                 "ospfv3 graceful restart: grace-lsa sent at startup"
             ),
             Err(e) => {
@@ -696,151 +697,152 @@ pub async fn run(
     loop {
         // RFC 4222 prioritisation — see `ospf::link::run`'s note and ceiling.
         tokio::select! {
-            biased;
-            _ = hello_ticker.tick() => {
-                send_hello(&socket, &cfg, local_router_id, &status);
-            }
-            result = socket.recv_packet() => {
-                match result {
-                    Ok((source, _)) if drops_non_link_local(&cfg, source) => {}
-                    Ok((source, data)) => {
-                        // Before the trailer check: another instance's packets on a
-                        // shared link are routine and may use other keys (RFC 5838).
-                        if let Some(received) =
-                            packet::instance_id(&data).filter(|i| *i != cfg.instance_id)
-                        {
-                            debug!(
-                                link = %cfg.attach_point, source = %source, received,
-                                expected = cfg.instance_id, evt = "ospfv3-packet-instance-id-mismatch-dropping", "ospfv3 packet instance id mismatch, dropping"
-                            );
-                            continue;
-                        }
-                        let (data, seq) = match packet::verify_trailer(&data, cfg.auth.as_ref(), source) {
-                            Ok(verified) => verified,
-                            Err(e) => {
-                                warn!(link = %cfg.attach_point, source = %source, error = %e, evt = "ospfv3-packet-authentication-failed", "ospfv3 packet authentication failed");
-                                continue;
-                            }
-                        };
-                        match packet::decode(data) {
-                            Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
-                                warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
-                                    "ospfv3 packet crypto sequence number not increasing, dropping"
-                                );
-                            }
-                            Ok(pkt) => {
-                                if !matches!(pkt, OspfPacket::Hello(_)) {
-                                    note_alive(&status, packet::router_id(&pkt));
-                                }
-                                match pkt {
-                                    OspfPacket::Hello(hello) => {
-                                        let claims = restarter_claims_dr(
-                                            &cfg, local_router_id, &status, &hello, waiting,
-                                            restart_on.load(Ordering::Relaxed),
-                                        );
-                                        let mut left_waiting = handle_hello(
-                                            &socket, &cfg, local_router_id, &status, source, &hello,
-                                            waiting, &mut warn_limiter,
-                                        );
-                                        if claims && !left_waiting {
-                                            run_election(&socket, &cfg, local_router_id, &status);
-                                            left_waiting = true;
-                                        }
-                                        if left_waiting {
-                                            waiting = false;
-                                        }
-                                        advance_adjacencies(&socket, &cfg, local_router_id, &status);
-                                    }
-                                    OspfPacket::Dbd(dbd) => {
-                                        if let Some(actions) = handle_dbd(
-                                            &cfg, local_router_id, &status, &stores, &dbd, dbd_max_headers,
-                                        )
-                                        .await
-                                        {
-                                            execute_actions(&socket, &cfg, local_router_id, &status, dbd.router_id, actions);
-                                        }
-                                    }
-                                    OspfPacket::Lsr(lsr) => {
-                                        if let Some(actions) =
-                                            handle_lsr(&cfg, local_router_id, &status, &stores, &lsr).await
-                                        {
-                                            execute_actions(&socket, &cfg, local_router_id, &status, lsr.router_id, actions);
-                                        }
-                                    }
-                                    OspfPacket::Lsu(lsu) => {
-                                        if lsu.discarded > 0
-                                            && warn_limiter.allow(tokio::time::Instant::now().into_std())
-                                        {
-                                            warn!(
-                                                link = %cfg.attach_point, neighbor = %lsu.router_id,
-                                                discarded = lsu.discarded, error = ?lsu.last_error,
-                                                "ospfv3 lsu: discarded LSAs that failed to decode"
-                                            );
-                                        }
-                                        if let Some(actions) =
-                                            handle_lsu(&cfg, local_router_id, &status, &stores, &lsu, feed.id).await
-                                        {
-                                            execute_actions(&socket, &cfg, local_router_id, &status, lsu.router_id, actions);
-                                        }
-                                    }
-                                    OspfPacket::LsAck(ack) => {
-                                        if let Some(actions) =
-                                            handle_lsack(local_router_id, &status, &stores, &ack).await
-                                        {
-                                            execute_actions(&socket, &cfg, local_router_id, &status, ack.router_id, actions);
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                warn!(link = %cfg.attach_point, error = %e, "failed to decode ospfv3 packet");
-                            }
-                        }
-                    }
-                    Err(e) => warn!(link = %cfg.attach_point, error = %e, "ospfv3 recv error"),
-                }
-            }
-            first = recv_flood(&mut feed.area) => {
-                on_flood_event(first, &mut feed.area, &lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
-            }
-            first = recv_flood(&mut feed.link) => {
-                on_flood_event(first, &mut feed.link, &link_local_lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
-            }
-            first = recv_flood(&mut feed.as_scope) => {
-                on_flood_event(first, &mut feed.as_scope, &as_lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
-            }
-            _ = dead_sweep.tick() => {
-                expire_grace(&cfg, &status);
-                sweep_dead_neighbors(&cfg, &status);
-                if is_broadcast && !waiting {
-                    run_election(&socket, &cfg, local_router_id, &status);
-                    advance_adjacencies(&socket, &cfg, local_router_id, &status);
-                }
-            }
-            () = tokio::time::sleep_until(wait_deadline), if waiting => {
-                waiting = false;
-                run_election(&socket, &cfg, local_router_id, &status);
-                advance_adjacencies(&socket, &cfg, local_router_id, &status);
-            }
-            Some(cmd) = grace_rx.recv() => match cmd {
-                GraceCmd::Announce(grace_period) => {
-                    send_grace_lsas(&socket, &cfg, local_router_id, &status, grace_period, lsa::RESTART_REASON_SOFTWARE, 0);
-                }
-                // RFC 5187 §2.3: restart mode ended, a MaxAge Grace-LSA.
-                GraceCmd::Flush => {
-                    send_grace_lsas(&socket, &cfg, local_router_id, &status, 0, lsa::RESTART_REASON_SOFTWARE, lsa::MAX_AGE);
-                }
-            },
-            Some(address) = bfd_rx.recv() => kill_bfd_neighbor(&cfg, &status, address),
-            Some(origins) = topology_rx.recv() => exit_grace_on_topology_change(&cfg, &status, &origins),
-            _ = ack_tick.tick() => {
-                note_flood_dest(&cfg, &status, &mut last_flood_dest);
-                flush_pending_acks(&socket, &cfg, local_router_id, &status);
-            }
-            _ = rxmt_sweep.tick() => {
-                retransmit_pending(&socket, &cfg, local_router_id, &status);
-            }
-        }
+                   biased;
+                   _ = hello_ticker.tick() => {
+                       send_hello(&socket, &cfg, local_router_id, &status);
+                   }
+                   result = socket.recv_packet() => {
+                       match result {
+                           Ok((source, _)) if drops_non_link_local(&cfg, source) => {}
+                           Ok((source, data)) => {
+                               // Before the trailer check: another instance's packets on a
+                               // shared link are routine and may use other keys (RFC 5838).
+                               if let Some(received) =
+                                   packet::instance_id(&data).filter(|i| *i != cfg.instance_id)
+                               {
+                                   debug!(
+                                       link = %cfg.attach_point, source = %source, received,
+                                       expected = cfg.instance_id, evt = "ospfv3-packet-instance-id-mismatch-dropping", "ospfv3 packet instance id mismatch, dropping"
+                                   );
+                                   continue;
+                               }
+                               let (data, seq) = match packet::verify_trailer(&data, cfg.auth.as_ref(), source) {
+                                   Ok(verified) => verified,
+                                   Err(e) => {
+                                       warn!(link = %cfg.attach_point, source = %source, error = %e, evt = "ospfv3-packet-authentication-failed", "ospfv3 packet authentication failed");
+                                       continue;
+                                   }
+                               };
+                               match packet::decode(data) {
+                                   Ok(pkt) if !accept_crypto_sequence(&status, seq, &pkt) => {
+                                       warn!(link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                           evt = "ospfv3-crypto-sequence-not-increasing",
+        "ospfv3 packet crypto sequence number not increasing, dropping"
+                                       );
+                                   }
+                                   Ok(pkt) => {
+                                       if !matches!(pkt, OspfPacket::Hello(_)) {
+                                           note_alive(&status, packet::router_id(&pkt));
+                                       }
+                                       match pkt {
+                                           OspfPacket::Hello(hello) => {
+                                               let claims = restarter_claims_dr(
+                                                   &cfg, local_router_id, &status, &hello, waiting,
+                                                   restart_on.load(Ordering::Relaxed),
+                                               );
+                                               let mut left_waiting = handle_hello(
+                                                   &socket, &cfg, local_router_id, &status, source, &hello,
+                                                   waiting, &mut warn_limiter,
+                                               );
+                                               if claims && !left_waiting {
+                                                   run_election(&socket, &cfg, local_router_id, &status);
+                                                   left_waiting = true;
+                                               }
+                                               if left_waiting {
+                                                   waiting = false;
+                                               }
+                                               advance_adjacencies(&socket, &cfg, local_router_id, &status);
+                                           }
+                                           OspfPacket::Dbd(dbd) => {
+                                               if let Some(actions) = handle_dbd(
+                                                   &cfg, local_router_id, &status, &stores, &dbd, dbd_max_headers,
+                                               )
+                                               .await
+                                               {
+                                                   execute_actions(&socket, &cfg, local_router_id, &status, dbd.router_id, actions);
+                                               }
+                                           }
+                                           OspfPacket::Lsr(lsr) => {
+                                               if let Some(actions) =
+                                                   handle_lsr(&cfg, local_router_id, &status, &stores, &lsr).await
+                                               {
+                                                   execute_actions(&socket, &cfg, local_router_id, &status, lsr.router_id, actions);
+                                               }
+                                           }
+                                           OspfPacket::Lsu(lsu) => {
+                                               if lsu.discarded > 0
+                                                   && warn_limiter.allow(tokio::time::Instant::now().into_std())
+                                               {
+                                                   warn!(
+                                                       link = %cfg.attach_point, neighbor = %lsu.router_id,
+                                                       discarded = lsu.discarded, error = ?lsu.last_error,
+                                                       "ospfv3 lsu: discarded LSAs that failed to decode"
+                                                   );
+                                               }
+                                               if let Some(actions) =
+                                                   handle_lsu(&cfg, local_router_id, &status, &stores, &lsu, feed.id).await
+                                               {
+                                                   execute_actions(&socket, &cfg, local_router_id, &status, lsu.router_id, actions);
+                                               }
+                                           }
+                                           OspfPacket::LsAck(ack) => {
+                                               if let Some(actions) =
+                                                   handle_lsack(local_router_id, &status, &stores, &ack).await
+                                               {
+                                                   execute_actions(&socket, &cfg, local_router_id, &status, ack.router_id, actions);
+                                               }
+                                           }
+                                       }
+                                   }
+                                   Err(e) => {
+                                       warn!(link = %cfg.attach_point, error = %e, "failed to decode ospfv3 packet");
+                                   }
+                               }
+                           }
+                           Err(e) => warn!(link = %cfg.attach_point, error = %e, "ospfv3 recv error"),
+                       }
+                   }
+                   first = recv_flood(&mut feed.area) => {
+                       on_flood_event(first, &mut feed.area, &lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
+                   }
+                   first = recv_flood(&mut feed.link) => {
+                       on_flood_event(first, &mut feed.link, &link_local_lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
+                   }
+                   first = recv_flood(&mut feed.as_scope) => {
+                       on_flood_event(first, &mut feed.as_scope, &as_lsdb, &socket, &cfg, local_router_id, feed.id, &status, &mut last_flood_dest).await;
+                   }
+                   _ = dead_sweep.tick() => {
+                       expire_grace(&cfg, &status);
+                       sweep_dead_neighbors(&cfg, &status);
+                       if is_broadcast && !waiting {
+                           run_election(&socket, &cfg, local_router_id, &status);
+                           advance_adjacencies(&socket, &cfg, local_router_id, &status);
+                       }
+                   }
+                   () = tokio::time::sleep_until(wait_deadline), if waiting => {
+                       waiting = false;
+                       run_election(&socket, &cfg, local_router_id, &status);
+                       advance_adjacencies(&socket, &cfg, local_router_id, &status);
+                   }
+                   Some(cmd) = grace_rx.recv() => match cmd {
+                       GraceCmd::Announce(grace_period) => {
+                           send_grace_lsas(&socket, &cfg, local_router_id, &status, grace_period, lsa::RESTART_REASON_SOFTWARE, 0);
+                       }
+                       // RFC 5187 §2.3: restart mode ended, a MaxAge Grace-LSA.
+                       GraceCmd::Flush => {
+                           send_grace_lsas(&socket, &cfg, local_router_id, &status, 0, lsa::RESTART_REASON_SOFTWARE, lsa::MAX_AGE);
+                       }
+                   },
+                   Some(address) = bfd_rx.recv() => kill_bfd_neighbor(&cfg, &status, address),
+                   Some(origins) = topology_rx.recv() => exit_grace_on_topology_change(&cfg, &status, &origins),
+                   _ = ack_tick.tick() => {
+                       note_flood_dest(&cfg, &status, &mut last_flood_dest);
+                       flush_pending_acks(&socket, &cfg, local_router_id, &status);
+                   }
+                   _ = rxmt_sweep.tick() => {
+                       retransmit_pending(&socket, &cfg, local_router_id, &status);
+                   }
+               }
     }
 }
 
@@ -989,6 +991,7 @@ fn handle_hello(
         warn_limited!(
             limiter,
             link = %cfg.attach_point, neighbor = %hello.router_id,
+            evt = "ospfv3-hello-dropped-e-bit-mismatch",
             "dropping ospfv3 hello with mismatched e-bit"
         );
         return false;
@@ -1020,6 +1023,7 @@ fn handle_hello(
             limiter,
             link = %cfg.attach_point, hello_interval = hello.hello_interval,
             expected = cfg.hello_interval,
+            evt = "ospfv3-hello-dropped-hello-interval-mismatch",
             "dropping ospfv3 hello with mismatched hello-interval"
         );
         return false;
@@ -1252,9 +1256,10 @@ async fn handle_dbd(
         && !exchange::mtu_acceptable(dbd.interface_mtu, cfg.mtu, cfg.mtu_ignore)
     {
         warn!(
-            neighbor = %dbd.router_id, local_mtu = cfg.mtu, neighbor_mtu = dbd.interface_mtu, link = %cfg.attach_point,
-            "ospfv3 dbd rejected, neighbor interface mtu exceeds ours"
-        );
+                   neighbor = %dbd.router_id, local_mtu = cfg.mtu, neighbor_mtu = dbd.interface_mtu, link = %cfg.attach_point,
+                   evt = "ospfv3-dbd-rejected-neighbor-mtu-exceeds-ours",
+        "ospfv3 dbd rejected, neighbor interface mtu exceeds ours"
+               );
         return None;
     }
 
@@ -1389,10 +1394,11 @@ async fn handle_lsu(
             }
             store.mark_reflected(h.key());
             info!(link = %cfg.attach_point, neighbor = %lsu.router_id,
-                lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
-                received_sequence_number = h.sequence_number,
-                "ospfv3 self-originated lsa received with newer sequence, reoriginating"
-            );
+                           lsa_type = h.lsa_type, link_state_id = %h.link_state_id,
+                           received_sequence_number = h.sequence_number,
+                           evt = "ospfv3-self-originated-lsa-reflected",
+            "ospfv3 self-originated lsa received with newer sequence, reoriginating"
+                       );
         }
         result
     };
@@ -1605,7 +1611,7 @@ fn split_packets<T>(
     if chunks.len() > 1 {
         // LSU is the headline split (the e2e anchor); LSR/LSAck are noise.
         if kind == "lsu" {
-            info!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 lsu split");
+            info!(link = %cfg.attach_point, packets = chunks.len(), evt = "ospfv3-lsu-split", "ospfv3 lsu split");
         } else {
             debug!(link = %cfg.attach_point, packets = chunks.len(), "ospfv3 {kind} split");
         }
@@ -1697,10 +1703,11 @@ fn execute_actions(
             exchange::Action::SendDbd(pkt) => {
                 if !pkt.init && pkt.more {
                     info!(
-                        link = %cfg.attach_point, neighbor = %neighbor_id,
-                        dd_sequence_number = pkt.dd_sequence_number,
-                        "ospfv3 dbd chunk sent, more remaining"
-                    );
+                                           link = %cfg.attach_point, neighbor = %neighbor_id,
+                                           dd_sequence_number = pkt.dd_sequence_number,
+                                           evt = "ospfv3-dbd-chunk-sent-more-remaining",
+                    "ospfv3 dbd chunk sent, more remaining"
+                                       );
                 }
                 let copies = nos_ospf_common::dbd_fault::copies();
                 if copies != 1 {
@@ -4152,7 +4159,7 @@ impl LinkManager {
         }
         let changed = *self.nssa_translating.lock().unwrap() != roles;
         if changed {
-            info!(areas = ?roles, "ospfv3 nssa translator role changed");
+            info!(areas = ?roles, evt = "ospfv3-nssa-translator-role-changed", "ospfv3 nssa translator role changed");
         }
         *self.nssa_translating.lock().unwrap() = roles;
         *self.nssa_translated.lock().unwrap() = translated;

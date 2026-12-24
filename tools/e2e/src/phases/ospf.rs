@@ -6373,7 +6373,7 @@ async fn ospfv3_link_state(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_pat(
         cur_a,
-        pat("link-stream-connected", &[kv("daemon", "ospfv3")]),
+        pat("link-stream-connected", &[kv("daemon", "\"ospfv3\"")]),
         20,
     )
     .await?;
@@ -8643,7 +8643,9 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
     }
     c.provision(&lo(lo_c, "")).await?;
 
-    b.wait_pat(cur_b, &legacy_a, 60).await?;
+    // Sparse mode keeps the legacy Router-LSA unchanged: an earlier phase's install counts.
+    b.wait_pat(crate::events::Cursor::START, &legacy_a, 60)
+        .await?;
     a.wait_pat(cur_a, &ext_b, 60).await?;
     let link = format!("link=broadcast-domain:{BD}");
     for (r, peers) in [
@@ -9871,7 +9873,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     }
     a.wait_pat(
         kill_a,
-        pat("link-stream-connected", &[kv("daemon", "ospf")]),
+        pat("link-stream-connected", &[kv("daemon", "\"ospf\"")]),
         20,
     )
     .await?;
