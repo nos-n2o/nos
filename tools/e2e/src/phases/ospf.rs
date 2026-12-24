@@ -9881,7 +9881,7 @@ pub async fn ospf_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     }
     a.wait_pat(
         kill_a,
-        pat("link-stream-connected", &[kv("daemon", "ospf")]),
+        pat("link-stream-connected", &[kv("daemon", "\"ospf\"")]),
         20,
     )
     .await?;
