@@ -337,6 +337,8 @@ pub struct RouteQ {
     /// `key_name`, one count per key line that holds every needle.
     pub key_name: Option<String>,
     pub needles: Vec<String>,
+    /// Only events whose emitting process (`nos-restd[..]`) starts with this.
+    pub emitter: Option<String>,
 }
 
 impl RouteQ {
@@ -357,7 +359,12 @@ impl RouteQ {
                 let EventKind::Milestone { name: got, fields } = &e.kind else {
                     return 0;
                 };
-                if got != name {
+                if got != name
+                    || self
+                        .emitter
+                        .as_ref()
+                        .is_some_and(|x| !e.source.starts_with(x))
+                {
                     return 0;
                 }
                 fields
@@ -370,6 +377,12 @@ impl RouteQ {
                     })
             }
         }
+    }
+
+    /// Counts only what the process `emitter` (a source prefix) sent.
+    pub fn emitted_by(mut self, emitter: &str) -> Self {
+        self.emitter = Some(emitter.to_string());
+        self
     }
 
     pub fn new(prefix: &str, installed: bool) -> Self {
