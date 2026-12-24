@@ -10167,14 +10167,17 @@ async fn bfd_scenario(w: &mut World, s: BfdScenario) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    // nos-bfdd applies the shutdown on its 10 s tick: its AdminDown frame is the marker,
+    // nos-bfdd applies the shutdown on its 10 s tick: `bfd-profile-applied` is the marker,
     // then 3 Hellos of router-a's clock show nothing was killed or torn.
-    a.wait_ms(shut0, "bfd-session-admin-down-sent", &[], 60)
-        .await?;
+    a.wait_ms(shut0, "bfd-profile-applied", &[], 60).await?;
     a.quiet_over_hellos(daemon, shut0, 3, 120, |e| {
         killing.weight_of(e) > 0 || torn(e)
     })
     .await?;
+    // The session must be Up again before router-b signals AdminDown.
+    let unshut0 = a.events.cursor();
+    super::bfd::set_shutdown(a, false).await?;
+    a.wait_pat(unshut0, &up, 60).await?;
     let sig = pat(
         "bfd-session-down",
         &[
