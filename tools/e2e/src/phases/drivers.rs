@@ -2021,6 +2021,19 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         .await?;
     }
 
+    // The summary shows the wanted set at once; the push trails by up to the 1 s coalescing
+    // window and is skipped when the set equals the last push. Wait until the daemon pushed
+    // the split, so the next push (the empty set) is owed (#2051).
+    crate::poll::until(90, "router-a pushed the 2048/2048 split", || async {
+        Ok((a.events.last_field(
+            "lacp-conversations-pushed",
+            &[("aggregate".to_string(), LACP_AGGREGATE.to_string())],
+            "links",
+        ) == Some("2".to_string()))
+        .then_some(()))
+    })
+    .await?;
+
     log(
         "unspecified algorithm: v2 stays on the wire, agreement is not requested, no conversations",
     );
