@@ -122,6 +122,28 @@ impl Events {
         Ok(Cursor(at))
     }
 
+    /// The milestones after `from` whose name starts with `prefix`, oldest first, with their
+    /// fields and seconds since `from`'s first event, for a failure message.
+    pub fn trace(&self, from: Cursor, prefixes: &[&str]) -> String {
+        let s = self.store.lock().unwrap();
+        let v = s.events.get(from.0..).unwrap_or_default();
+        let t0 = v.first().map(|e| e.rx);
+        v.iter()
+            .filter_map(|e| match &e.ev.kind {
+                EventKind::Milestone { name, fields }
+                    if prefixes.iter().any(|p| name.starts_with(p)) =>
+                {
+                    Some(format!(
+                        "+{:.2}s {name} {fields:?}",
+                        t0.map_or(0.0, |t| e.rx.duration_since(t).as_secs_f64())
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
     pub fn tail(&self, from: Cursor, n: usize) -> String {
         let s = self.store.lock().unwrap();

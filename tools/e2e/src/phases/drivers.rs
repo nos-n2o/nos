@@ -1564,9 +1564,10 @@ async fn quiet_over_lacpdus(
     let name = &bad.0;
     anyhow::ensure!(
         seen <= allowed,
-        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed}); newest first: {}",
+        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed}):\n{}",
         r.name(),
-        r.events.tail(from, 40)
+        r.events
+            .trace(from, &["lacp-members", "lacp-min", "enslaved"])
     );
     Ok(())
 }
@@ -1660,6 +1661,29 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     // set is no min-links effect, only an emptied bond is.
     lacp_settled(b).await?;
     lacp_settled(a).await?;
+    // REST shows Distributing while the daemon may still hold a push back (the coalescing
+    // window, 1 s) or a link just cycled by an enslavement: hold until 3 LACPDUs of its own
+    // clock (3 s, over the window) pass with no push and no emptied bond.
+    let pushing = |e: &nos_proto::TelemetryEvent| {
+        ["lacp-members-reconciled", "lacp-min-links-emptied"]
+            .iter()
+            .any(|n| crate::events::milestone_matches(e, n, &[]))
+    };
+    loop {
+        let from = a.events.cursor();
+        quiet_over_lacpdus(
+            a,
+            from,
+            3,
+            60,
+            &pat("lacp-members-reconciled", &[]),
+            usize::MAX,
+        )
+        .await?;
+        if a.events.count_since(from, pushing) == 0 {
+            break;
+        }
+    }
     log("min-links 2 with both members Distributing changes nothing");
     let cur = a.events.cursor();
     a.provision(&min_links("2")).await?;
