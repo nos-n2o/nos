@@ -544,23 +544,19 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
-    let c_mesh = [a.events.cursor(), b.events.cursor(), c.events.cursor()];
     a.provision_flags(&mesh_flags(A, L3_RD_A, "pg-c", ASN_C, IP_C.s()))
         .await?;
     b.provision_flags(&mesh_flags(B, L3_RD_B, "pg-c", ASN_C, IP_C.s()))
         .await?;
     c.provision_flags(&mesh_flags(C, RD_C, "pg-b", ASN_B, IP_B.s()))
         .await?;
-    for ((r, peers), cur) in [
+    for (r, peers) in [
         (a, [IP_B.s(), IP_C.s()]),
         (b, [IP_A.s(), IP_C.s()]),
         (c, [IP_A.s(), IP_B.s()]),
-    ]
-    .into_iter()
-    .zip(c_mesh)
-    {
+    ] {
         for peer in peers {
-            r.wait_peer_established(cur, peer, 90).await?;
+            r.wait_peer_up(peer, 90).await?;
         }
     }
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;

@@ -173,6 +173,17 @@ impl Events {
             .cloned()
     }
 
+    /// The pid of the last event whose source starts with `source`: the process a kill is about
+    /// to replace, so a wait can tell the new process's events from the old one's.
+    pub fn last_pid(&self, source: &str) -> Option<u32> {
+        let s = self.store.lock().unwrap();
+        s.events
+            .iter()
+            .rev()
+            .find(|e| e.ev.source.starts_with(source))
+            .map(|e| e.ev.pid)
+    }
+
     /// How many events after `from` `pred` accepts (a read of what was received so far).
     /// Sum of `q.weight` over the events after `from`.
     pub fn count_q(&self, from: Cursor, q: &RouteQ) -> usize {

@@ -102,7 +102,7 @@ pub async fn ntp(w: &mut World) -> anyhow::Result<()> {
     // start-ok: nos-ntpd logs the probe once, at its start, before the phase begins
     a.wait_pat(
         crate::events::Cursor::START,
-        pat("ntp-clock-probe-ok", &[kv("clock", "noop")]),
+        pat("ntp-clock-probe-ok", &[kv("clock", "\"noop\"")]),
         10,
     )
     .await?;

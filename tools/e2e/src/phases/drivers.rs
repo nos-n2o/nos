@@ -8502,11 +8502,17 @@ pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// Waits for the respawned `nos-interfaced` of `a` to apply the config once (`config-applied`
-/// after `from`).
-async fn w_a_applied(a: &Router, from: crate::events::Cursor) -> anyhow::Result<()> {
+/// after `from`). `old` is the killed process's pid: its own last `config-applied` (a drift tick
+/// just before the kill) is not the restart's.
+async fn w_a_applied(
+    a: &Router,
+    from: crate::events::Cursor,
+    old: Option<u32>,
+) -> anyhow::Result<()> {
     a.events
         .next(from, "nos-interfaced config-applied", 90, |e| {
             e.source.starts_with("nos-interfaced")
+                && Some(e.pid) != old
                 && crate::events::milestone_matches(e, "config-applied", &[])
         })
         .await
@@ -8660,8 +8666,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
     w.a()?.wait_pat(base, &want, 60).await?;
     let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    w_a_applied(w.a()?, killed).await?;
+    w_a_applied(w.a()?, killed, old).await?;
     // Already right after the restart: nothing is written.
     absent_through_resync(w.a()?, killed, &[&want]).await?;
     let left = pat(
@@ -8731,8 +8738,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
         .await?;
     w.a()?.wait_pat(base, &want, 60).await?;
     let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    w_a_applied(w.a()?, killed).await?;
+    w_a_applied(w.a()?, killed, old).await?;
     let left = pat(
         "left-sysctl",
         &[

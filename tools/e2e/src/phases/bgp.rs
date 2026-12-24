@@ -2825,12 +2825,8 @@ async fn as_set_export_policy(w: &mut World) -> anyhow::Result<()> {
     );
     let marker_base = b.count_route(&marker_q);
     let mut with_marker = flags("set-flat-match", &negative);
-    with_marker.extend([
-        "--static-route",
-        &marker,
-        "--static-gateway",
-        REDISTRIBUTE_GATEWAY.s(),
-    ]);
+    // One `--static-gateway` serves every `--static-route` (the flag is single).
+    with_marker.extend(["--static-route", &marker]);
     a.provision(&with_marker).await?;
     // #629: the export policy is swapped in place and the aggregate withdrawn.
     a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
@@ -14372,9 +14368,9 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
         pat(
             "sent-initial-snapshot-to-nos-bgpd",
             &[
-                kv("what", "vpn"),
                 kv("table", VPN_TABLE),
                 kv("bgp_instance", "r1"),
+                kv("kind", "vpn"),
             ],
         ),
         60,

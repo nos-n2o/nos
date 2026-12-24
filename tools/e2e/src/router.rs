@@ -1505,6 +1505,20 @@ impl Router {
             .map(drop)
     }
 
+    /// Waits until `/v1/bgp/summary` shows the session with `peer` Established: state, for a
+    /// session that may have come up before any cursor (an old pair a new peer joins).
+    pub async fn wait_peer_up(&self, peer: &str, secs: u64) -> anyhow::Result<()> {
+        self.wait_state("/v1/bgp/summary", secs, |v| {
+            v.as_array().into_iter().flatten().any(|i| {
+                i["result"].as_array().into_iter().flatten().any(|p| {
+                    p["remote_address"].as_str() == Some(peer) && p["state"] == "Established"
+                })
+            })
+        })
+        .await
+        .map(drop)
+    }
+
     /// How many events of the [`crate::events::Pat`] came after `from`.
     #[allow(
         clippy::needless_pass_by_value,
