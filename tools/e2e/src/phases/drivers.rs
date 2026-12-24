@@ -1564,8 +1564,9 @@ async fn quiet_over_lacpdus(
     let name = &bad.0;
     anyhow::ensure!(
         seen <= allowed,
-        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed})",
-        r.name()
+        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed}); newest first: {}",
+        r.name(),
+        r.events.tail(from, 40)
     );
     Ok(())
 }
@@ -2442,7 +2443,15 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
             &[kv("interface", "eth1"), kv("receive_state", st)],
         )
     };
-    let any_lacpdu = pat("lacp-lacpdu-received", &[]);
+    // eth1's own LACPDUs only: eth2's receive machine runs its own clock, and its last
+    // LACPDU may still be in flight when eth1 expires. The milestone is batched: the key
+    // line names the interface.
+    let any_lacpdu = |e: &nos_proto::TelemetryEvent| {
+        matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+            if name == "lacp-lacpdu-received"
+                && fields.iter().any(|(k, v)| k == "keys"
+                    && v.lines().any(|l| l.contains("interface=eth1 "))))
+    };
     // Both routers at once: each one's window starts at its own Expired.
     let silent = async |r: &Router, from: crate::events::Cursor| {
         let expired = eth1_rx("Expired");
@@ -2452,13 +2461,7 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
             .await?;
         let defaulted = eth1_rx("Defaulted");
         r.events
-            .none_before(
-                quiet_from,
-                "eth1 Defaulted",
-                60,
-                is(&any_lacpdu),
-                is(&defaulted),
-            )
+            .none_before(quiet_from, "eth1 Defaulted", 60, any_lacpdu, is(&defaulted))
             .await
     };
     tokio::try_join!(silent(a, none_a), silent(b, none_b))?;

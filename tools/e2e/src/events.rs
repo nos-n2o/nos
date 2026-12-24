@@ -123,7 +123,7 @@ impl Events {
     }
 
     /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
-    fn tail(&self, from: Cursor, n: usize) -> String {
+    pub fn tail(&self, from: Cursor, n: usize) -> String {
         let s = self.store.lock().unwrap();
         let v = s.events.get(from.0..).unwrap_or_default();
         v.iter()

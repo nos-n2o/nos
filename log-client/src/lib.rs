@@ -90,7 +90,9 @@ struct EventState {
     next_seq: u64,
     dropped: u64,
     /// Keys of per-item milestones (`evt` plus `evt_key`) not yet sent, per name.
-    batches: std::collections::BTreeMap<String, Vec<String>>,
+    /// Per name: the arrival number of its oldest pending key, and the keys.
+    batches: std::collections::BTreeMap<String, (u64, Vec<String>)>,
+    batch_seq: u64,
     /// Route changes not yet sent (`emit_route_change`), oldest first.
     routes: Vec<nos_proto::RouteChange>,
     /// When the oldest pending key or route change arrived: it is flushed [`BATCH_IDLE`] later.
@@ -166,7 +168,12 @@ impl EventQueue {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.pending_since.get_or_insert_with(std::time::Instant::now);
-            let v = st.batches.entry(name.to_string()).or_default();
+            st.batch_seq += 1;
+            let n = st.batch_seq;
+            let (first, v) = st.batches.entry(name.to_string()).or_default();
+            if v.is_empty() {
+                *first = n;
+            }
             v.push(key);
             (v.len() >= BATCH_KEYS).then(|| std::mem::take(v))
         };
@@ -185,11 +192,15 @@ impl EventQueue {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             st.pending_since = None;
+            let mut all: Vec<_> = std::mem::take(&mut st.batches)
+                .into_iter()
+                .filter(|(_, (_, v))| !v.is_empty())
+                .map(|(name, (first, v))| (first, name, v))
+                .collect();
+            // Oldest pending key first, so two names keep the order their first keys came in.
+            all.sort_by_key(|(first, ..)| *first);
             (
-                std::mem::take(&mut st.batches)
-                    .into_iter()
-                    .filter(|(_, v)| !v.is_empty())
-                    .collect(),
+                all.into_iter().map(|(_, name, v)| (name, v)).collect(),
                 std::mem::take(&mut st.routes),
             )
         };
@@ -228,7 +239,7 @@ impl EventQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .batches
             .values()
-            .any(|v| !v.is_empty())
+            .any(|(_, v)| !v.is_empty())
     }
 
     fn pop(&self) -> Option<TelemetryEvent> {
@@ -674,6 +685,21 @@ mod batch_tests {
         assert_eq!(all[299], "10.0.1.43/32");
         assert!(!q.has_batches());
         assert_eq!(first.source_seq + 1, rest.source_seq, "gap-free numbering");
+    }
+
+    /// Two pending names go out in the order their first keys came in, not by name.
+    #[test]
+    fn pending_names_keep_their_arrival_order() {
+        let q = EventQueue::default();
+        q.batch("zz-first", "1".into());
+        q.batch("aa-second", "2".into());
+        q.flush_batches();
+        let name = |e: TelemetryEvent| match e.kind {
+            EventKind::Milestone { name, .. } => name,
+            k => panic!("{k:?}"),
+        };
+        assert_eq!(name(q.pop().unwrap()), "zz-first");
+        assert_eq!(name(q.pop().unwrap()), "aa-second");
     }
 
     /// A burst that a fast writer keeps up with is one event, not one per key: the partial
