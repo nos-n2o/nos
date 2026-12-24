@@ -1486,24 +1486,20 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     a.provision(&on).await?;
     a.wait_pat(active_cur, &active, 40).await?;
     a.wait_pat(active_cur, &single, 15).await?;
-    let (e1, e2) = (lacp_port(a, "eth1").await?, lacp_port(a, "eth2").await?);
     // Which of the two carries it can move (enslaving flaps the link and
-    // restarts the dwell), but there is exactly one.
-    anyhow::ensure!(
-        [&e1, &e2]
-            .iter()
-            .filter(|p| p["fallback"] == "Active")
-            .map(|_| 1_usize)
-            .sum::<usize>()
-            == 1
-            && [&e1, &e2]
-                .iter()
-                .filter(|p| p["fallback"] == "Armed")
-                .map(|_| 1_usize)
-                .sum::<usize>()
-                == 1,
-        "expected one Active and one Armed port: {e1} {e2}"
-    );
+    // restarts the dwell), so the check is one read of both ports, polled:
+    // exactly one Active and one Armed.
+    a.wait_state("/v1/lacp", 40, |sum| {
+        let fb = |want: &str| {
+            sum.as_array()
+                .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+                .and_then(|s| s["ports"].as_array())
+                .map(|p| p.iter().filter(|p| p["fallback"] == want).count())
+        };
+        fb("Active") == Some(1) && fb("Armed") == Some(1)
+    })
+    .await
+    .context("expected one Active and one Armed port")?;
 
     let ended = pat(
         "lacp-fallback-ended",
@@ -6789,17 +6785,23 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
     log("router-a: 41 requests shared one post-quantum h2 connection");
 
     // Behind it, nos-restd reuses its IPC connections: a request that touches
-    // the config, the broker and nos-ribd used to cost three handshakes, so 40
-    // of them would show >=120 server-side handshakes across the daemons. The
-    // margin is wide because other daemons reconnect in the background too.
-    let ipc = crate::events::RouteQ::keys("ipc-tls-handshake-ok", ["side=server".to_string()]);
+    // the broker and nos-ribd used to cost a handshake each, so 40 of them
+    // would show >=80 handshakes. Only nos-restd's own client side counts (other
+    // daemons reconnect in the background), and the count is read after a
+    // barrier: events of an `evt_key` batch reach the harness up to 50 ms late,
+    // and a new REST connection's `rest-tls-handshake-ok` is sent after every
+    // batch nos-restd still held (events.md).
+    let ipc = crate::events::RouteQ::keys("ipc-tls-handshake-ok", ["side=client".to_string()])
+        .emitted_by("nos-restd");
     a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
         .await?;
+    rest_events_flushed(a, &identity).await?;
     let before = a.count_route(&ipc);
     for _ in 0..40 {
         a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
             .await?;
     }
+    rest_events_flushed(a, &identity).await?;
     let opened = a.count_route(&ipc) - before;
     if opened >= 30 {
         bail!("router-a: 40 sequential requests opened {opened} IPC handshakes — connections are not being reused");
@@ -6808,6 +6810,21 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
         "router-a: 40 requests opened {opened} IPC handshakes (pooled)"
     ));
     Ok(())
+}
+
+/// Barrier: once a fresh REST connection's handshake event is in, every earlier
+/// event of `nos-restd` (batched ones included) is in too.
+async fn rest_events_flushed(a: &Router, identity: &crate::rest::Identity) -> anyhow::Result<()> {
+    let cur = a.events.cursor();
+    let fresh = a.rest.with_identity(identity)?;
+    a.rest_with(&fresh, Method::GET, "/v1/interfaces", None)
+        .await?;
+    a.wait_pat(
+        cur,
+        pat("rest-tls-handshake-ok", &[kv("user", "\"e2e\"")]),
+        15,
+    )
+    .await
 }
 
 /// Dials the REST port offering only the classical X25519 key exchange.

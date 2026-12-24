@@ -6135,9 +6135,12 @@ async fn flowspec_propagation(
     b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
         .await?;
     b.wait_pat(applied, &rejected, 60).await?;
-    if b_show().await?.contains("dest 192.0.2.0/24") {
-        bail!("router-b still shows a rule its import policy rejects");
-    }
+    // The event precedes the Loc-RIB drop (`set_peer_flowspec_policies`): wait for the state.
+    b.wait_state("/v1/bgp/flowspec", 30, |v| {
+        !v.to_string().contains("dest 192.0.2.0/24")
+    })
+    .await
+    .context("router-b still shows a rule its import policy rejects")?;
     a.wait_refresh_burst(IP_B.s()).await?;
     let (base, applied) = (b.count_route(&learned), b.events.cursor());
     b.provision_flags(&b_flags(&["--flowspec-import-policy", "accept-all"]))
