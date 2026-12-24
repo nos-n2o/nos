@@ -10754,10 +10754,16 @@ async fn ospf_bridge_mtu(w: &mut World) -> anyhow::Result<()> {
         with_base(B, f)
     };
     log("bridge segment: ospf on the broadcast domain at mtu 1500");
-    let cur0 = a.events.cursor();
     a.provision_flags(&fa(&[])).await?;
     b.provision_flags(&fb(&[])).await?;
-    a.wait_pat(cur0, &full, 60).await?;
+    // State, not an event: the bridge was already Full (`ospf`) and an unchanged config
+    // forms nothing new. The cursor below starts the checks at the 1400 change.
+    a.wait_full(
+        "ospf",
+        &format!("link=broadcast-domain:{BD}"),
+        OSPF_ROUTER_ID_B,
+    )
+    .await?;
     log("eth0 mtu 1400 on router-a only: the bridge follows its port");
     let cur1 = a.events.cursor();
     a.provision_flags(&fa(&["--mtu", "1400"])).await?;
