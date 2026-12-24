@@ -122,8 +122,30 @@ impl Events {
         Ok(Cursor(at))
     }
 
+    /// The milestones after `from` whose name starts with `prefix`, oldest first, with their
+    /// fields and seconds since `from`'s first event, for a failure message.
+    pub fn trace(&self, from: Cursor, prefixes: &[&str]) -> String {
+        let s = self.store.lock().unwrap();
+        let v = s.events.get(from.0..).unwrap_or_default();
+        let t0 = v.first().map(|e| e.rx);
+        v.iter()
+            .filter_map(|e| match &e.ev.kind {
+                EventKind::Milestone { name, fields }
+                    if prefixes.iter().any(|p| name.starts_with(p)) =>
+                {
+                    Some(format!(
+                        "+{:.2}s {name} {fields:?}",
+                        t0.map_or(0.0, |t| e.rx.duration_since(t).as_secs_f64())
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
-    fn tail(&self, from: Cursor, n: usize) -> String {
+    pub fn tail(&self, from: Cursor, n: usize) -> String {
         let s = self.store.lock().unwrap();
         let v = s.events.get(from.0..).unwrap_or_default();
         v.iter()
@@ -171,6 +193,17 @@ impl Events {
             .iter()
             .find(|e| pred(&e.ev))
             .cloned()
+    }
+
+    /// The pid of the last event whose source starts with `source`: the process a kill is about
+    /// to replace, so a wait can tell the new process's events from the old one's.
+    pub fn last_pid(&self, source: &str) -> Option<u32> {
+        let s = self.store.lock().unwrap();
+        s.events
+            .iter()
+            .rev()
+            .find(|e| e.ev.source.starts_with(source))
+            .map(|e| e.ev.pid)
     }
 
     /// How many events after `from` `pred` accepts (a read of what was received so far).

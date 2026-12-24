@@ -227,7 +227,7 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
         // Packet clock: twelve frames (hello 1 s x 3 each way: several holds); L1 stays absent.
-        super::capture::clock(a, "eth1", "", 12, 60).await?;
+        super::capture::clock(a, "eth0", "", 12, 60).await?;
         let v = a.wait_state(SHOW_NEIGHBORS, 5, |v| up_at(v, "L2")).await?;
         anyhow::ensure!(!present_at(&v, "L1"), "level 1 came up across areas: {v}");
         anyhow::Ok(())

@@ -1564,8 +1564,10 @@ async fn quiet_over_lacpdus(
     let name = &bad.0;
     anyhow::ensure!(
         seen <= allowed,
-        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed})",
-        r.name()
+        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed}):\n{}",
+        r.name(),
+        r.events
+            .trace(from, &["lacp-members", "lacp-min", "enslaved"])
     );
     Ok(())
 }
@@ -1659,6 +1661,29 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     // set is no min-links effect, only an emptied bond is.
     lacp_settled(b).await?;
     lacp_settled(a).await?;
+    // REST shows Distributing while the daemon may still hold a push back (the coalescing
+    // window, 1 s) or a link just cycled by an enslavement: hold until 3 LACPDUs of its own
+    // clock (3 s, over the window) pass with no push and no emptied bond.
+    let pushing = |e: &nos_proto::TelemetryEvent| {
+        ["lacp-members-reconciled", "lacp-min-links-emptied"]
+            .iter()
+            .any(|n| crate::events::milestone_matches(e, n, &[]))
+    };
+    loop {
+        let from = a.events.cursor();
+        quiet_over_lacpdus(
+            a,
+            from,
+            3,
+            60,
+            &pat("lacp-members-reconciled", &[]),
+            usize::MAX,
+        )
+        .await?;
+        if a.events.count_since(from, pushing) == 0 {
+            break;
+        }
+    }
     log("min-links 2 with both members Distributing changes nothing");
     let cur = a.events.cursor();
     a.provision(&min_links("2")).await?;
@@ -2442,7 +2467,15 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
             &[kv("interface", "eth1"), kv("receive_state", st)],
         )
     };
-    let any_lacpdu = pat("lacp-lacpdu-received", &[]);
+    // eth1's own LACPDUs only: eth2's receive machine runs its own clock, and its last
+    // LACPDU may still be in flight when eth1 expires. The milestone is batched: the key
+    // line names the interface.
+    let any_lacpdu = |e: &nos_proto::TelemetryEvent| {
+        matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+            if name == "lacp-lacpdu-received"
+                && fields.iter().any(|(k, v)| k == "keys"
+                    && v.lines().any(|l| l.contains("interface=eth1 "))))
+    };
     // Both routers at once: each one's window starts at its own Expired.
     let silent = async |r: &Router, from: crate::events::Cursor| {
         let expired = eth1_rx("Expired");
@@ -2452,13 +2485,7 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
             .await?;
         let defaulted = eth1_rx("Defaulted");
         r.events
-            .none_before(
-                quiet_from,
-                "eth1 Defaulted",
-                60,
-                is(&any_lacpdu),
-                is(&defaulted),
-            )
+            .none_before(quiet_from, "eth1 Defaulted", 60, any_lacpdu, is(&defaulted))
             .await
     };
     tokio::try_join!(silent(a, none_a), silent(b, none_b))?;
@@ -8502,11 +8529,17 @@ pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// Waits for the respawned `nos-interfaced` of `a` to apply the config once (`config-applied`
-/// after `from`).
-async fn w_a_applied(a: &Router, from: crate::events::Cursor) -> anyhow::Result<()> {
+/// after `from`). `old` is the killed process's pid: its own last `config-applied` (a drift tick
+/// just before the kill) is not the restart's.
+async fn w_a_applied(
+    a: &Router,
+    from: crate::events::Cursor,
+    old: Option<u32>,
+) -> anyhow::Result<()> {
     a.events
         .next(from, "nos-interfaced config-applied", 90, |e| {
             e.source.starts_with("nos-interfaced")
+                && Some(e.pid) != old
                 && crate::events::milestone_matches(e, "config-applied", &[])
         })
         .await
@@ -8660,8 +8693,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
     w.a()?.wait_pat(base, &want, 60).await?;
     let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    w_a_applied(w.a()?, killed).await?;
+    w_a_applied(w.a()?, killed, old).await?;
     // Already right after the restart: nothing is written.
     absent_through_resync(w.a()?, killed, &[&want]).await?;
     let left = pat(
@@ -8731,8 +8765,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
         .await?;
     w.a()?.wait_pat(base, &want, 60).await?;
     let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    w_a_applied(w.a()?, killed).await?;
+    w_a_applied(w.a()?, killed, old).await?;
     let left = pat(
         "left-sysctl",
         &[
@@ -9306,19 +9341,24 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
         a.wait_n_route(&cover_added, cover_base, 30).await?;
-        let resolved = pat(
+        // One batched milestone per static (a burst of thousands must not overflow the queue):
+        // the key is the log line, `k=v` per field.
+        let resolved = crate::events::RouteQ::keys(
             "static-next-hop-resolved",
-            &[
-                kv("prefix", RECURSIVE_STATIC),
-                kv("gateway", RECURSIVE_GATEWAY),
-                kv("via", gw),
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+                format!("via={gw}"),
             ],
         );
-        let unresolved = pat(
+        let unresolved = crate::events::RouteQ::keys(
             "static-next-hop-unresolved",
-            &[kv("prefix", RECURSIVE_STATIC), kv("gateway", RECURSIVE_GATEWAY)],
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+            ],
         );
-        let (res_base, rec_base) = (a.events.cursor(), a.count_route(&added(RECURSIVE_STATIC, gw)));
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&[
             "--static-route",
             RECURSIVE_STATIC,
@@ -9326,18 +9366,18 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             RECURSIVE_GATEWAY,
         ])
         .await?;
-        a.wait_pat(res_base, &resolved, 30).await?;
+        a.wait_n_route(&resolved, res_base, 30).await?;
         // Installed with the covering route's gateway, not the configured one.
         a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let (unres_base, gone_base) = (a.events.cursor(), a.count_route(&removed(RECURSIVE_STATIC)));
+        let (unres_base, gone_base) = (a.count_route(&unresolved), a.count_route(&removed(RECURSIVE_STATIC)));
         a.provision(&["--remove-static-route", RECURSIVE_COVER])
             .await?;
-        a.wait_pat(unres_base, &unresolved, 30).await?;
+        a.wait_n_route(&unresolved, unres_base, 30).await?;
         a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
-        let (res_base, rec_base) = (a.events.cursor(), a.count_route(&added(RECURSIVE_STATIC, gw)));
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
-        a.wait_pat(res_base, &resolved, 30).await?;
+        a.wait_n_route(&resolved, res_base, 30).await?;
         a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
         let gone_base = a.count_route(&removed(RECURSIVE_STATIC));
         a.provision(&["--remove-static-route", RECURSIVE_STATIC])

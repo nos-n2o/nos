@@ -548,11 +548,17 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
         "router-a: {}",
         route_row(&v, &b_prefix).expect("row")
     ));
-    a.wait_ev(
+    // A labelled route is a milestone, not a `RouteChanged` (only plain and SRv6 routes are).
+    a.wait_pat(
         crate::events::Cursor::START, // start-ok: the labelled backup is installed once in this phase
-        &crate::events::RouteQ::new(&b_prefix, true)
-            .gateway(&e_addr)
-            .backup(true),
+        pat(
+            "installed-labelled-route",
+            &[
+                kv("prefix", &b_prefix),
+                kv("gateway", &e_addr),
+                kv("backup", "true"),
+            ],
+        ),
         60,
     )
     .await?;
