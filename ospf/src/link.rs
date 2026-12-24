@@ -15,7 +15,7 @@ use self::flood::{
     as_events, flood_events, flush_pending_acks, kill_bfd_neighbor, note_alive, note_flood_dest,
     retransmit_pending, sweep_dead_neighbors,
 };
-use self::grace::{exit_grace_on_topology_change, expire_grace, in_grace, send_grace_lsas};
+use self::grace::{exit_grace_on_topology_change, expire_grace, send_grace_lsas};
 use self::originate::local_subnet;
 use self::rx::{
     accept_crypto_sequence, advance_adjacencies, execute_actions, expire_oob_resync, handle_dbd,
@@ -832,17 +832,10 @@ pub async fn run(
                                             &cfg, local_router_id, &status, &hello, waiting,
                                             restart_on.load(Ordering::Relaxed),
                                         );
-                                        let was_helping = in_grace(&status, hello.router_id);
                                         let mut left_waiting = handle_hello(
                                             &cfg, local_router_id, &status, source, &hello,
                                             waiting, &mut warn_limiter,
                                         );
-                                        // #1027 for an RFC 4812 restart signal too: a change
-                                        // installed before the grace began, still waiting for
-                                        // the aging tick, must not end it (§3.2 (c)).
-                                        if !was_helping && in_grace(&status, hello.router_id) {
-                                            lsdb.lock().await.forget_topology_changes();
-                                        }
                                         if claims && !left_waiting {
                                             run_election(&cfg, local_router_id, &status);
                                             left_waiting = true;
