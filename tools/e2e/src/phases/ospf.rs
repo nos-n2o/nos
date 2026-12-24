@@ -5315,11 +5315,14 @@ pub async fn ospfv3_passive(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_pat(adv0, &advertised, 60).await?;
     b.wait_route_pat(route0, &route, 60).await?;
-    // #1212: "no link starts, no OSPF event names it": no `ospfv3-` event carries this
-    // link (the kernel's own `interface down ... reason=absent` is not an OSPF event).
+    // #1212: "no link starts, no OSPF event names it": no link-driver, neighbor or hello event carries this
+    // link (`ospfv3-link-kernel-interface-*` fires while the device is still absent).
     let names_link = |e: &nos_proto::TelemetryEvent| {
         matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
-            if name.starts_with("ospfv3-")
+            if (name == "ospfv3-link-driver-started"
+                || name == "ospfv3-link-stopped"
+                || name.starts_with("ospfv3-neighbor-")
+                || name.starts_with("ospfv3-hello-"))
                 && fields.iter().any(|(k, v)| k == "link" && *v == link))
     };
     anyhow::ensure!(

@@ -127,7 +127,7 @@ async fn scenario(w: &mut World) -> anyhow::Result<()> {
         ) && matches!(&e.kind, nos_proto::EventKind::Milestone { fields, .. }
                 if fields.iter().any(|(k, v)| k == "peer" && v.starts_with("fe80::")))
     };
-    let killing = |l: &str| pat("ospfv3-bfd-neighbor-killed", &[kv("link", l)]);
+    let killing = |l: &str| pat("ospfv3-bfd-killed-neighbor", &[kv("link", l)]);
     let c0 = a.events.cursor();
 
     a.provision_flags(&with_base(A, ospfv3(OSPFV3_ADDRESS_A, OSPFV3_ROUTER_ID)))

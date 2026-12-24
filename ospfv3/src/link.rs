@@ -1108,7 +1108,7 @@ fn handle_hello(
         && new_state == NeighborState::Init
         && old_state != NeighborState::Down
     {
-        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, "ospfv3 neighbor adjacency torn down, back to init");
+        warn!(link = %cfg.attach_point, neighbor = %hello.router_id, evt = "ospfv3-neighbor-adjacency-torn-down-back-to-init", "ospfv3 neighbor adjacency torn down, back to init");
     }
     status.send_modify(|s| {
         let entry = s
@@ -1504,7 +1504,7 @@ fn finish_neighbor_event(
     let actions = if new_state == NeighborState::ExStart && old_state != NeighborState::ExStart {
         let (fresh_adj, negotiation_dbd) = start_negotiation(cfg, local_router_id);
         adj = fresh_adj;
-        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, "ospfv3 neighbor sequence mismatch, restarting negotiation");
+        warn!(link = %cfg.attach_point, neighbor = %neighbor_id, evt = "ospfv3-neighbor-sequence-mismatch", "ospfv3 neighbor sequence mismatch, restarting negotiation");
         vec![exchange::Action::SendDbd(negotiation_dbd)]
     } else {
         for action in &actions {
@@ -1711,7 +1711,7 @@ fn execute_actions(
                 }
                 let copies = nos_ospf_common::dbd_fault::copies();
                 if copies != 1 {
-                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, "ospfv3 dbd fault injected");
+                    info!(link = %cfg.attach_point, neighbor = %neighbor_id, copies, evt = "ospfv3-dbd-fault-injected", "ospfv3 dbd fault injected");
                 }
                 ("dbd", vec![packet::encode_dbd(&pkt); copies])
             }
@@ -2042,7 +2042,7 @@ fn kill_bfd_neighbor(cfg: &LinkConfig, status: &StatusHandle, address: Ipv6Addr)
     status.send_modify(|s| {
         for (id, info) in &mut s.neighbors {
             if info.address == address && info.state != NeighborState::Down {
-                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-neighbor-killed", "bfd session down, killing ospfv3 neighbor");
+                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospfv3-bfd-killed-neighbor", "bfd session down, killing ospfv3 neighbor");
                 info.set_state(bfd::on_bfd_down(info.state));
                 info.adjacency = None;
                 clear_replay_state(info);
