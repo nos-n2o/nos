@@ -116,12 +116,19 @@ pub async fn ntp(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     // The measured offset is 3599999 or 3600000 ms (truncated nanoseconds).
-    a.wait_pat(
-        cur,
-        pat("ntp-step", &[kv("server", "s1"), kv("offset_ms", "~35999")]),
-        30,
-    )
-    .await?;
+    a.events
+        .next(cur, "ntp-step of ~3600000 ms from s1", 30, |e| {
+            let nos_proto::EventKind::Milestone { name, fields } = &e.kind else {
+                return false;
+            };
+            let field = |k: &str| fields.iter().find(|(f, _)| f == k).map(|(_, v)| v.as_str());
+            name == "ntp-step"
+                && field("server") == Some("s1")
+                && field("offset_ms")
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .is_some_and(|ms| (3_599_000..=3_601_000).contains(&ms))
+        })
+        .await?;
     // A step above 60 s: the watchdog mints every IPC leaf again; the lab
     // must stay healthy (the certificates follow the real clock).
     a.wait_pat(cur, pat("clock-stepped-rotating-certificates", &[]), 30)
