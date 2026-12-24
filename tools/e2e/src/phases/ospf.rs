@@ -8587,13 +8587,6 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
             .source("Ospf")
             .backup(false)
     };
-    let legacy_a = pat(
-        "ospfv3-lsa-installed",
-        &[
-            kv("lsa_type", &LSA_TYPE_ROUTER_V3.to_string()),
-            kv("advertising_router", OSPFV3_ROUTER_ID),
-        ],
-    );
     let ext_b = pat(
         "ospfv3-lsa-installed",
         &[
@@ -8646,9 +8639,17 @@ pub async fn ospfv3_extended_lsa_sparse(w: &mut World) -> anyhow::Result<()> {
     }
     c.provision(&lo(lo_c, "")).await?;
 
-    // Sparse mode keeps the legacy Router-LSA unchanged: an earlier phase's install counts.
-    b.wait_pat(crate::events::Cursor::START, &legacy_a, 60)
-        .await?;
+    // Sparse mode keeps the legacy Router-LSA unchanged, so no install event follows:
+    // router-b holds it in its database (state, not an event).
+    b.wait_state("/v1/ospfv3/database", 60, |j| {
+        j[0]["result"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["advertising_router"] == OSPFV3_ROUTER_ID
+                    && r["lsa_type"].as_u64() == Some(u64::from(LSA_TYPE_ROUTER_V3))
+            })
+        })
+    })
+    .await?;
     a.wait_pat(cur_a, &ext_b, 60).await?;
     let link = format!("link=broadcast-domain:{BD}");
     for (r, peers) in [
