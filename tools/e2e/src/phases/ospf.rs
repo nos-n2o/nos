@@ -1057,6 +1057,7 @@ async fn wait_instance(
 /// A third router with a lower router-id joins the broadcast segment: the
 /// incumbent DR/BDR stay put (RFC 2328 §9.4 stability) and it settles as
 /// DrOther, still forming Full adjacencies with the DR and BDR (§8).
+// start-ok: the DR and BDR joined 224.0.0.6 and picked their flood destination in `ospf`, before router-c
 pub async fn ospf_dr(w: &mut World) -> anyhow::Result<()> {
     w.start(crate::router::C, None, &[]).await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
