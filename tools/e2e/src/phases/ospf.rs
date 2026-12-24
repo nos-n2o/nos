@@ -273,9 +273,27 @@ async fn lsas_settled(proto: &str, routers: &[&Router]) -> anyhow::Result<()> {
     for _ in 0..8 {
         let mut quiet = true;
         let curs: Vec<_> = routers.iter().map(|r| r.events.cursor()).collect();
+        // 8 Hellos of ONE neighbor on ONE link: 8 s of protocol time, past the 5 s MinLSInterval
+        // hold plus the 1 s origination tick (Hellos of every link and neighbor together
+        // would pass in 3-4 s and miss a held-back origination).
         for (r, c) in routers.iter().zip(&curs) {
-            r.wait_n_pat(*c, pat(&format!("{proto}-hello-accepted"), &[]), 8, 120)
-                .await?;
+            let hello = format!("{proto}-hello-accepted");
+            r.wait_n_pat(*c, pat(&hello, &[]), 1, 120).await?;
+            let first = r.events.since(*c).into_iter().find_map(|rx| {
+                Some((
+                    ms_field(&rx.ev, &hello, "link")?.to_string(),
+                    ms_field(&rx.ev, &hello, "neighbor")?.to_string(),
+                ))
+            });
+            let (link, neighbor) =
+                first.context("an accepted Hello carries its link and neighbor")?;
+            r.wait_n_pat(
+                *c,
+                pat(&hello, &[kv("link", &link), kv("neighbor", &neighbor)]),
+                8,
+                120,
+            )
+            .await?;
         }
         for (r, c) in routers.iter().zip(&curs) {
             quiet &= r.events.count_since(*c, bad) == 0;
@@ -2731,7 +2749,7 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(extra));
         f
     };
-    let before = a.events.cursor();
+    let (before, before_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&with_base(
         A,
         flags(
@@ -2787,8 +2805,13 @@ pub async fn ospf_lls_resync(w: &mut World) -> anyhow::Result<()> {
     // still re-originates its Network-LSA when a's restart completes that adjacency, which
     // ends b's grace as a topology change (RFC 3623 §3.2 (c)) and tears the p2p one down.
     let bridge = format!("broadcast-domain:{BD}");
-    a.wait_full("ospf", &bridge, OSPF_ROUTER_ID_B).await?;
-    b.wait_full("ospf", &bridge, OSPF_ROUTER_ID).await?;
+    // `wait_full` would match the Full of before the restart: wait for the one after it.
+    a.wait_full_since(before, "ospf", &bridge, OSPF_ROUTER_ID_B, 90)
+        .await?;
+    b.wait_full_since(before_b, "ospf", &bridge, OSPF_ROUTER_ID, 90)
+        .await?;
+    b.wait_full_since(before_b, "ospf", "eth0.0", OSPF_ROUTER_ID, 90)
+        .await?;
     let signal = pat(
         "ospf-lls-restart-signal",
         &[kv("link", "eth0.0"), kv("neighbor", OSPF_ROUTER_ID)],

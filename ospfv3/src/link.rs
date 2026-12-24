@@ -2435,7 +2435,7 @@ fn run_election(
                     link = %cfg.attach_point,
                     dr = %result.dr.unwrap_or(Ipv4Addr::UNSPECIFIED),
                     bdr = %result.bdr.unwrap_or(Ipv4Addr::UNSPECIFIED),
-                    "ospfv3 interface became dr-other"
+                    evt = "ospfv3-interface-became-dr-other", "ospfv3 interface became dr-other"
                 );
                 nos_daemon::emit(nos_proto::EventKind::OspfInterfaceRole {
                     protocol: "ospfv3".into(),
