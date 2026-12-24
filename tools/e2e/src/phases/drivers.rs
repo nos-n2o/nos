@@ -9314,19 +9314,24 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
         a.wait_n_route(&cover_added, cover_base, 30).await?;
-        let resolved = pat(
+        // One batched milestone per static (a burst of thousands must not overflow the queue):
+        // the key is the log line, `k=v` per field.
+        let resolved = crate::events::RouteQ::keys(
             "static-next-hop-resolved",
-            &[
-                kv("prefix", RECURSIVE_STATIC),
-                kv("gateway", RECURSIVE_GATEWAY),
-                kv("via", gw),
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+                format!("via={gw}"),
             ],
         );
-        let unresolved = pat(
+        let unresolved = crate::events::RouteQ::keys(
             "static-next-hop-unresolved",
-            &[kv("prefix", RECURSIVE_STATIC), kv("gateway", RECURSIVE_GATEWAY)],
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+            ],
         );
-        let (res_base, rec_base) = (a.events.cursor(), a.count_route(&added(RECURSIVE_STATIC, gw)));
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&[
             "--static-route",
             RECURSIVE_STATIC,
@@ -9334,18 +9339,18 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             RECURSIVE_GATEWAY,
         ])
         .await?;
-        a.wait_pat(res_base, &resolved, 30).await?;
+        a.wait_n_route(&resolved, res_base, 30).await?;
         // Installed with the covering route's gateway, not the configured one.
         a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let (unres_base, gone_base) = (a.events.cursor(), a.count_route(&removed(RECURSIVE_STATIC)));
+        let (unres_base, gone_base) = (a.count_route(&unresolved), a.count_route(&removed(RECURSIVE_STATIC)));
         a.provision(&["--remove-static-route", RECURSIVE_COVER])
             .await?;
-        a.wait_pat(unres_base, &unresolved, 30).await?;
+        a.wait_n_route(&unresolved, unres_base, 30).await?;
         a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
-        let (res_base, rec_base) = (a.events.cursor(), a.count_route(&added(RECURSIVE_STATIC, gw)));
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
-        a.wait_pat(res_base, &resolved, 30).await?;
+        a.wait_n_route(&resolved, res_base, 30).await?;
         a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
         let gone_base = a.count_route(&removed(RECURSIVE_STATIC));
         a.provision(&["--remove-static-route", RECURSIVE_STATIC])

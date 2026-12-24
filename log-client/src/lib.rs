@@ -93,11 +93,18 @@ struct EventState {
     batches: std::collections::BTreeMap<String, Vec<String>>,
     /// Route changes not yet sent (`emit_route_change`), oldest first.
     routes: Vec<nos_proto::RouteChange>,
+    /// When the oldest pending key or route change arrived: it is flushed [`BATCH_IDLE`] later.
+    pending_since: Option<std::time::Instant>,
 }
 
 /// Keys per batch event: a batch is sent when it holds this many, or when the queue has been
 /// idle for [`BATCH_IDLE`]. Nothing is shed: thousands of per-route messages become a few events.
 const BATCH_KEYS: usize = 256;
+
+/// A partial batch waits this long for more keys before it is sent. Flushing as soon as the
+/// writer is idle turns a burst into one event per key (a fast writer keeps up), which overflows
+/// every ring and subscriber (#2051).
+const BATCH_IDLE: Duration = Duration::from_millis(50);
 
 impl EventQueue {
     fn cap(&self) -> usize {
@@ -158,6 +165,7 @@ impl EventQueue {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.pending_since.get_or_insert_with(std::time::Instant::now);
             let v = st.batches.entry(name.to_string()).or_default();
             v.push(key);
             (v.len() >= BATCH_KEYS).then(|| std::mem::take(v))
@@ -176,6 +184,7 @@ impl EventQueue {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.pending_since = None;
             (
                 std::mem::take(&mut st.batches)
                     .into_iter()
@@ -201,6 +210,7 @@ impl EventQueue {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.pending_since.get_or_insert_with(std::time::Instant::now);
             st.routes.push(change);
             (st.routes.len() >= BATCH_KEYS).then(|| std::mem::take(&mut st.routes))
         };
@@ -211,6 +221,7 @@ impl EventQueue {
         }
     }
 
+    #[cfg(test)]
     fn has_batches(&self) -> bool {
         self.state
             .lock()
@@ -218,16 +229,6 @@ impl EventQueue {
             .batches
             .values()
             .any(|v| !v.is_empty())
-    }
-
-    fn has_pending(&self) -> bool {
-        self.has_batches()
-            || !self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .routes
-                .is_empty()
     }
 
     fn pop(&self) -> Option<TelemetryEvent> {
@@ -243,13 +244,23 @@ impl EventQueue {
             if let Some(e) = self.pop() {
                 return e;
             }
-            if self.has_pending() {
-                // Nothing else queued: send what is batched now. Batches only grow while the
-                // writer is busy (a lagging link), so a quiet link adds no delay and a kill
-                // loses no more than a queued event would.
-                self.flush_batches();
-            } else {
-                self.notify.notified().await;
+            // Pending batches go out BATCH_IDLE after their first key, not at once: the deadline
+            // is absolute, so a recv dropped by a `select!` loses no wait.
+            let since = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_since;
+            match since {
+                Some(t) if t.elapsed() >= BATCH_IDLE => self.flush_batches(),
+                Some(t) => {
+                    let due = tokio::time::Instant::from_std(t + BATCH_IDLE);
+                    tokio::select! {
+                        () = tokio::time::sleep_until(due) => {}
+                        () = self.notify.notified() => {}
+                    }
+                }
+                None => self.notify.notified().await,
             }
         }
     }
@@ -663,6 +674,23 @@ mod batch_tests {
         assert_eq!(all[299], "10.0.1.43/32");
         assert!(!q.has_batches());
         assert_eq!(first.source_seq + 1, rest.source_seq, "gap-free numbering");
+    }
+
+    /// A burst that a fast writer keeps up with is one event, not one per key: the partial
+    /// batch waits `BATCH_IDLE` (#2051).
+    #[tokio::test]
+    async fn a_partial_batch_waits_for_more_keys() {
+        let q = std::sync::Arc::new(EventQueue::default());
+        let reader = tokio::spawn({
+            let q = q.clone();
+            async move { q.recv().await }
+        });
+        for i in 0..20 {
+            q.batch("route-learned", format!("10.0.0.{i}/32"));
+            tokio::task::yield_now().await;
+        }
+        let e = reader.await.unwrap();
+        assert_eq!(keys_of(&e).len(), 20);
     }
 
     /// Route changes batch in order, and another event first sends the pending batch.
