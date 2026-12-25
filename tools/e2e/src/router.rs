@@ -347,7 +347,7 @@ const REST_PER_PEER: Duration = Duration::from_millis(500);
 
 /// The limit for a start with `together` routers booting at once.
 fn rest_limit(together: usize) -> Duration {
-    REST_LIMIT + REST_PER_PEER * together.saturating_sub(1) as u32
+    REST_LIMIT + REST_PER_PEER * u32::try_from(together.saturating_sub(1)).unwrap_or(u32::MAX)
 }
 
 /// Fails a start whose REST API took longer than `rest_limit(together)`.
