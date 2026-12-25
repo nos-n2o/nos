@@ -538,3 +538,20 @@ async fn older_lsa_is_answered_with_the_database_copy() {
         .iter()
         .any(|a| matches!(a, exchange::Action::SendLsAck(_))));
 }
+
+/// A flooded LSA that empties a Loading neighbor's request list fires
+/// `LoadingDone` (RFC 2328 §10.9): the neighbor must not stay in Loading.
+#[tokio::test]
+async fn flooding_the_last_requested_lsa_completes_loading() {
+    let wire = Arc::new(wire::Wire::default());
+    let cfg = wired_link([10, 0, 0, 1], 24, NetworkType::Broadcast);
+    let status = dr_status(&[(2, false)]);
+    let lsa = foreign_type5(0);
+    status.send_modify(|s| {
+        let n = s.neighbors.get_mut(&id(2)).unwrap();
+        n.state = NeighborState::Loading;
+        n.adjacency.as_mut().unwrap().request_list = vec![lsa.header.key()];
+    });
+    flood(&wire, &cfg, &status, &[ev(lsa, None)]);
+    assert_eq!(status.borrow().neighbors[&id(2)].state, NeighborState::Full);
+}

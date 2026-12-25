@@ -2001,6 +2001,7 @@ fn flood_events(
         // Nothing here changes what origination snapshots.
         false
     });
+    finish_loading(cfg, local_router_id, status);
     for (dest, to, lsas) in merge_floods(outs) {
         let mut sent_group = dest != Dest::Unicast;
         if sent_group {
@@ -2033,6 +2034,33 @@ fn flood_events(
             s.lsas_flooded += lsas.len() as u64;
             false
         });
+    }
+}
+
+/// RFC 2328 §10.9 `LoadingDone` (mirrors `ospf::link::flood::finish_loading`):
+/// `flood_on_link` can empty a Loading neighbor's request list with no LSU from
+/// that neighbor to fire the event.
+fn finish_loading(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: &StatusHandle) {
+    let done: Vec<_> = status
+        .borrow()
+        .neighbors
+        .iter()
+        .filter(|(_, n)| n.state == NeighborState::Loading)
+        .filter_map(|(id, n)| Some((*id, n.adjacency.clone()?)))
+        .filter(|(_, adj)| adj.request_list.is_empty())
+        .collect();
+    for (id, adj) in done {
+        finish_neighbor_event(
+            cfg,
+            local_router_id,
+            status,
+            id,
+            NeighborState::Loading,
+            adj,
+            vec![exchange::Action::NeighborEvent(
+                neighbor::Event::LoadingDone,
+            )],
+        );
     }
 }
 
@@ -10458,6 +10486,32 @@ pub(crate) mod tests {
             &mut last,
         );
         assert_eq!(rxmt_len(&status, 2), 1);
+    }
+
+    /// A flooded LSA that empties a Loading neighbor's request list fires
+    /// `LoadingDone` (RFC 2328 §10.9).
+    #[tokio::test]
+    async fn flooding_the_last_requested_lsa_completes_loading() {
+        let wire = Arc::new(wire::Wire::default());
+        let cfg = wired_link(1, NetworkType::Broadcast);
+        let socket = wire.opener()(&cfg, 0).unwrap();
+        let status = dr_status(InterfaceState::Dr, &[2]);
+        let l = router_lsa(7, crate::lsa::LSA_TYPE_ROUTER);
+        status.send_modify(|s| {
+            let n = s.neighbors.get_mut(&id(2)).unwrap();
+            n.state = NeighborState::Loading;
+            n.adjacency.as_mut().unwrap().request_list = vec![l.header.key()];
+        });
+        flood_events(
+            &socket,
+            &cfg,
+            id(1),
+            5,
+            &status,
+            &[event(&l, None)],
+            &mut None,
+        );
+        assert_eq!(status.borrow().neighbors[&id(2)].state, NeighborState::Full);
     }
 
     /// An AS-scope LSA never enters a stub area's link; a Grace-LSA is never

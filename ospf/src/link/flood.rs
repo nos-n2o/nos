@@ -304,6 +304,7 @@ pub(super) fn flood_events(
         // Nothing here changes what `originate_router_lsas` snapshots.
         false
     });
+    finish_loading(cfg, local_router_id, status);
     for (dest, to, lsas) in merge_floods(outs) {
         let lsas: Vec<Lsa> = lsas.iter().map(|l| (**l).clone()).collect();
         let mut sent_group = dest != Dest::Unicast;
@@ -335,6 +336,34 @@ pub(super) fn flood_events(
             s.lsas_flooded += lsas.len() as u64;
             false
         });
+    }
+}
+
+/// RFC 2328 §10.9 `LoadingDone`: `flood_on_link` drops a flooded LSA from a
+/// Loading neighbor's request list (§13.3 step 1), which can empty it with no
+/// LSU from that neighbor to fire the event: without this the neighbor stays
+/// in Loading for good.
+fn finish_loading(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: &StatusHandle) {
+    let done: Vec<_> = status
+        .borrow()
+        .neighbors
+        .iter()
+        .filter(|(_, n)| n.state == NeighborState::Loading)
+        .filter_map(|(id, n)| Some((*id, n.adjacency.clone()?)))
+        .filter(|(_, adj)| adj.request_list.is_empty())
+        .collect();
+    for (id, adj) in done {
+        super::rx::finish_neighbor_event(
+            cfg,
+            local_router_id,
+            status,
+            id,
+            NeighborState::Loading,
+            adj,
+            vec![exchange::Action::NeighborEvent(
+                neighbor::Event::LoadingDone,
+            )],
+        );
     }
 }
 
