@@ -28,6 +28,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **LACP micro-BFD**: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it, so the peer sees no detection-time expiry (#2035).
 - A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
+- **OSPF and OSPFv3 Loading**: a neighbor in Loading whose last requested LSA arrived by flooding from another neighbor now reaches Full; before, it stayed in Loading until the adjacency restarted.
 
 ## 0.1.0 - 2026-12-16
 
