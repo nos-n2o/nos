@@ -20,6 +20,14 @@
 //!   address on each port's ingress (it runs after the tap, before the bridge)
 //!   stops the bridge flooding one NOS port's BPDUs out of the other.
 //!
+//! - The kernel bridge in `router-m` never blocks a port (`stp_state 0`, so
+//!   mstpd's states stay in user space), while NOS blocks per tree: the a-m-a
+//!   ring is a real L2 loop. A single broadcast (MLD, ND) then storms at
+//!   ~1.8 M pkt/s until the link cut, and on a small CI VM it starves both
+//!   routers' REST APIs for minutes (#2051). Every `router-m` port therefore
+//!   has egress flooding off: BPDUs (the only traffic the phase needs) are
+//!   consumed or tapped, never flooded, so nothing can circle.
+//!
 //! mstpd needs `SYS_ADMIN` too: it answers `mstpctl` with `SCM_CREDENTIALS`
 //! carrying the client's pid, which the kernel allows only with it.
 
@@ -83,6 +91,7 @@ for p in eth1 eth2; do
   ip link set $p master br0
   bridge vlan add dev $p vid 10
   bridge vlan add dev $p vid 20
+  bridge link set dev $p flood off mcast_flood off bcast_flood off
   tc qdisc add dev $p clsact
   tc filter add dev $p ingress protocol all flower dst_mac 01:80:c2:00:00:00 action drop
   ip link set $p up
