@@ -9405,6 +9405,21 @@ pub async fn ospfv3_vlan_nexthop_move(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_route_pat(p0, &primary, 60).await?;
+    // The first install may leave over VLAN 20 (its adjacency can be Full first) and
+    // move to the cheaper VLAN 10 with a replace of its own: that replace must be
+    // behind us, or it satisfies the wait for the move below (#2051).
+    let first_tag = format!("eth1.{t10}");
+    a.wait_state(&format!("/v1/routes/rt1?prefix={prefix}"), 60, |v| {
+        v["items"].as_array().into_iter().flatten().any(|p| {
+            p["prefix"] == prefix
+                && p["candidates"].as_array().into_iter().flatten().any(|c| {
+                    c["source"] == "Ospf"
+                        && c["installed"] == true
+                        && c["interfaces"] == serde_json::json!([first_tag])
+                })
+        })
+    })
+    .await?;
 
     // The move: one replace of the installed route, then quiet.
     let replaced = crate::events::RouteQ::new(prefix, true)

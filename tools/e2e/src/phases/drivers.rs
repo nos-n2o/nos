@@ -1067,6 +1067,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     let unsupported_before = lacp_port(a, "eth1").await?["unsupported_version_pdus"]
         .as_u64()
         .context("unsupported_version_pdus missing from GET /v1/lacp")?;
+    let injected_at = a.events.cursor();
     w.dock
         .in_netns(
             PYTHON_HELPER_IMAGE,
@@ -1115,9 +1116,20 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // The injector sends from router-b's eth1: it must be settled too, or the
     // send fails ENETDOWN while the bond re-enslavement still cycles the link
     // (#1332, run 4). The script also retries ENETDOWN.
-    // timer: `nos-lacpd` coalesces member pushes to one per second (`PUSH_COALESCE`), so a
-    // member change decided before the settle can still reach `nos-interfaced` up to 1 s
-    // later: hold 1.5 s before the cursor below.
+    // The injected foreign system id above took eth1 out of the active set and back: `nos-lacpd`
+    // pushes the smaller set after its micro-BFD grace (a stale one, eth1 is Distributing again
+    // by then) and the bigger one after the push coalescing, so the bond releases eth1 and
+    // enslaves it again, later than the state shows it settled. That re-enslavement is the
+    // marker that nothing of it is still on its way (#2051).
+    a.wait_pat(
+        injected_at,
+        pat(
+            "enslaved-interface-to-bond",
+            &[kv("interface", "eth1"), kv("bond", "~bond")],
+        ),
+        60,
+    )
+    .await?;
     lacp_settled(a).await?;
     lacp_settled(b).await?;
     let loop_pattern = pat(
