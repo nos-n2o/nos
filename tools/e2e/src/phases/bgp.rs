@@ -6247,9 +6247,12 @@ async fn flowspec_soft_reconfig(
     .await?;
     b.wait_pat(tightened, reeval(0), 30).await?;
     b.assert_no_flap(&flaps).await?;
-    if b_show().await?.contains("dest 192.0.2.0/24") {
-        bail!("router-b still shows a rule its import policy rejects");
-    }
+    // The re-evaluation event can precede the Loc-RIB drop: wait for the state.
+    b.wait_state("/v1/bgp/flowspec", 30, |v| {
+        !v.to_string().contains("dest 192.0.2.0/24")
+    })
+    .await
+    .context("router-b still shows a rule its import policy rejects")?;
 
     log("loosening it: the retained copy brings the rule back, no new route refresh");
     let learned = crate::events::RouteQ::keys(
