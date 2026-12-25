@@ -8077,8 +8077,10 @@ pub async fn ospfv3_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // adjacency (hello 1 does that within a second): hence 10/40, not 1/40.
     ospfv3_timers(w, 10, 40).await?;
     let result = ospfv3_graceful_restart_run(w).await;
+    let undo = ospfv3_graceful_restart_undo(w).await;
     let restore = ospfv3_timers(w, OSPF_HELLO_SECS, OSPF_DEAD_SECS).await;
     result?;
+    undo?;
     restore
 }
 
@@ -8109,6 +8111,24 @@ async fn ospfv3_timers(w: &World, hello: u16, dead: u16) -> anyhow::Result<()> {
     a.wait_pat(a0, &full_on_a, 60).await
 }
 
+/// The Link State ID `nos-ospfv3d` gives an AS-External LSA for `prefix`:
+/// FNV-1a over (legacy LS type, address, length), as `lsid_hash` in
+/// `ospfv3/src/link.rs`.
+fn ospfv3_external_lsid(prefix: &str) -> String {
+    let (addr, len) = prefix.split_once('/').expect("prefix/len");
+    let addr: std::net::Ipv6Addr = addr.parse().expect("ipv6 prefix");
+    let mut h: u32 = 0x811c_9dc5;
+    for b in LSA_TYPE_AS_EXTERNAL_V3
+        .to_be_bytes()
+        .into_iter()
+        .chain(addr.octets())
+        .chain([len.parse::<u8>().expect("length")])
+    {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    std::net::Ipv4Addr::from(h).to_string()
+}
+
 async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let full_on_b = pat(
@@ -8121,7 +8141,7 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
     );
     // #1813: four redistributed prefixes (one always gets ID 1, which a
     // counter handles); their AS-External Link State IDs must survive a restart.
-    let ext_prefix = |i: usize| format!("2001:db8:{:x}::/48", 0x200 + i);
+    let ext_prefix = ospfv3_gr_prefix;
     // Earlier phases of the group left AS-External originations behind: count from here.
     let ext_orig = lsa_either(
         "ospfv3-lsa-originated",
@@ -8204,17 +8224,19 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
             .collect()
     };
     let b_ev0 = b.events.cursor();
-    crate::poll::until(60, "4 AS-External originations", || async {
+    // The four IDs the daemon derives from the prefixes (FNV-1a, stable by
+    // design, #1813). Counting originations is racy: a prefix an earlier
+    // phase left behind also originates, so four events can arrive before
+    // the fourth of ours.
+    let want: std::collections::BTreeSet<String> = (0..4)
+        .map(|i| ospfv3_external_lsid(&ext_prefix(i)))
+        .collect();
+    crate::poll::until(60, "the 4 AS-External originations", || async {
         a.events.check()?;
-        Ok((a.events.count_since(cur_a, &ext_orig) >= 4).then_some(()))
+        Ok(want.is_subset(&ext_ids(cur_a)).then_some(()))
     })
     .await?;
-    let ext_before = ext_ids(cur_a);
-    // (A prefix left by an earlier phase may add one more ID; it must be stable too.)
-    anyhow::ensure!(
-        ext_before.len() >= 4,
-        "want 4 AS-External Link State IDs, got {ext_before:?}"
-    );
+    let ext_before = want.clone();
     let (ext_orig0, a_ev0) = (a.events.cursor(), a.events.cursor());
     log("sending SIGTERM to router-a's nos-ospfv3d; it must announce a grace period first");
     w.dock
@@ -8296,14 +8318,14 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         "router-b removed the restarter's loopback route"
     );
     // #1813 (RFC 5187 §3.1): the respawn originates the same IDs, flushes none.
-    crate::poll::until(60, "4 AS-External originations", || async {
+    crate::poll::until(60, "the 4 AS-External originations", || async {
         a.events.check()?;
-        Ok((a.events.count_since(ext_orig0, &ext_orig) >= 4).then_some(()))
+        Ok(want.is_subset(&ext_ids(ext_orig0)).then_some(()))
     })
     .await?;
     let ext_after = ext_ids(ext_orig0);
     anyhow::ensure!(
-        ext_after == ext_before,
+        ext_before.is_subset(&ext_after),
         "AS-External Link State IDs changed across the restart: {ext_after:?} vs {ext_before:?}"
     );
     anyhow::ensure!(
@@ -8408,14 +8430,24 @@ async fn ospfv3_graceful_restart_run(w: &mut World) -> anyhow::Result<()> {
         "router-b tore the restarter's adjacency down"
     );
     a.assert_no_route_pat(a1, &removed_a)?;
-    b.provision_flags(&clear).await?;
-    // Leaves router-a with no redistribute rule and none of #1813's statics.
-    let prefixes: Vec<String> = (0..4).map(ext_prefix).collect();
-    let mut undo = vec!["--clear-redistribute-to-ospfv3"];
-    for p in &prefixes {
-        undo.extend(["--remove-static-route", p]);
+    b.provision_flags(&clear).await
+}
+
+/// Leaves router-a with no redistribute rule and none of #1813's statics,
+/// also when the run failed: a leftover rule fails `ospfv3-instance-id` (its
+/// router-a flushes the instance-2 route with the rule's routes around).
+async fn ospfv3_graceful_restart_undo(w: &mut World) -> anyhow::Result<()> {
+    let mut undo = vec!["--clear-redistribute-to-ospfv3".to_string()];
+    for i in 0..4 {
+        undo.extend(["--remove-static-route".to_string(), ospfv3_gr_prefix(i)]);
     }
-    a.provision(&undo).await
+    let undo: Vec<&str> = undo.iter().map(String::as_str).collect();
+    w.a()?.provision(&undo).await
+}
+
+/// The i-th static route of `ospfv3-graceful-restart` (#1813).
+fn ospfv3_gr_prefix(i: usize) -> String {
+    format!("2001:db8:{:x}::/48", 0x200 + i)
 }
 
 /// RFC 5340 §4.5.1 (#46): every Link-LSA (legacy 8 or RFC 8362 E-Link
@@ -11644,4 +11676,20 @@ pub async fn ospfv3_cost(w: &mut World) -> anyhow::Result<()> {
         a.wait_pat(base, &changed(old, new), 60).await?;
     }
     a.established().await
+}
+
+#[cfg(test)]
+mod lsid_tests {
+    #[test]
+    fn external_lsid_matches_the_daemon() {
+        // Seen in a soak: 2001:db8:200::/48 -> 42.16.54.34, 2001:db8:77::/48 -> 175.147.136.155.
+        assert_eq!(
+            super::ospfv3_external_lsid("2001:db8:200::/48"),
+            "42.16.54.34"
+        );
+        assert_eq!(
+            super::ospfv3_external_lsid("2001:db8:77::/48"),
+            "175.147.136.155"
+        );
+    }
 }
