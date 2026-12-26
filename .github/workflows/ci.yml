@@ -102,6 +102,7 @@ jobs:
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
+          cache-generation: g2 # bump to start a fresh cache (development.md "CI cache")
           cache-key-suffix: clippy
       - run: make clippy
       - run: make fuzz-check
@@ -147,6 +148,7 @@ jobs:
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
+          cache-generation: g2 # bump to start a fresh cache (development.md "CI cache")
           cache-key-suffix: test
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -181,6 +183,7 @@ jobs:
         with:
           version: ${{ steps.mbx.outputs.version }}
           github-cache-mode: objects
+          cache-generation: g2 # bump to start a fresh cache (development.md "CI cache")
           cache-key-suffix: coverage
       - run: make coverage
       - name: Disk headroom

@@ -162,6 +162,9 @@ cargo fmt --all
 - The other jobs build without a cache: Miri and the nightly canaries (own wrapper, floating toolchain), mutants, fuzz-smoke, the release image. The fuzz corpus keeps its own `actions/cache` step.
 - A new cached job needs a reason in its PR: the entry size and the job time with and without it.
 - `verify-e2e.yml` also caches the image's dependency layers: [CI builds once per run](e2e-harness.md#ci-builds-once-per-run-1750).
+- Size: one `objects` entry of the `test` job is about 6.5 GB, so two entries do not fit in the 10 GB limit. GitHub removes the older one, usually `test`'s. Keep the entries small and do not add a cached job lightly.
+- A job with no entry of its own restores the newest entry that another job saved with the same compiler (cross-job restore). In #2069 `Test` restored an entry saved from the `Clippy`/`Coverage` jobs. It held the generated `embed.rs` of `utoipa-swagger-ui` with `include_bytes!` paths into `target/check/...`, which `Test` (`target/debug/`) does not have: `couldn't read ...swagger-ui-5.32.6/dist/...`. A failed `Test` saves nothing, so the same entry was restored on every run. Local runs (clippy, check, then a test build, with and without the CI environment) did not reproduce it; the cause is read from the CI logs. mbx 2.6.0 lists "build scripts that embed checkout paths" among its fixes for wrong cache hits.
+- New cache generation: every `jdx/mr-boxington-action` step in `ci.yml` and `verify-e2e.yml` has `cache-generation: g<N>`. Raise `N` in all of them in one commit to make CI ignore every older entry (after a poisoned or oversized entry, and after an mbx bump: the new version changes the C compiler shim paths, so jobs rebuild until a fresh entry is saved). The old entries age out; do not delete caches by hand.
 - Rollback: remove the action steps (the `make` targets fall back to cargo when `mbx` is absent) or run `make MBX=0`.
 
 ## Fuzzing
