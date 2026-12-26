@@ -8,9 +8,9 @@ use std::io;
 use nos_tc::{dump, psample, send, FilterStats, Hook, Protocol, Request};
 
 use super::{
-    chain_requests, check_log, check_police_space, counters_from, entry_delete, entry_request,
-    exit_request, flowspec_counters_from, flowspec_delete, flowspec_prios_from, flowspec_requests,
-    live_from, Counter, Direction, Driver, L2Filter, ACL_CHAIN_A, ACL_CHAIN_B,
+    chain_requests, check_log, counters_from, entry_delete, entry_request, exit_request,
+    flowspec_counters_from, flowspec_delete, flowspec_prios_from, flowspec_requests, live_from,
+    Counter, Direction, Driver, L2Filter, ACL_CHAIN_A, ACL_CHAIN_B,
 };
 use crate::compile::Compiled;
 use crate::flowspec::{Lowered, EXIT_CHAIN};
@@ -36,7 +36,6 @@ impl Driver for LinuxDriver {
         chain: u32,
         acl: &Compiled,
     ) -> io::Result<()> {
-        check_police_space(ifindex, acl)?;
         send(&Request::Clsact { ifindex }, &[EEXIST])?;
         self.flush(ifindex, dir, chain)?;
         for req in chain_requests(ifindex, dir, chain, acl) {

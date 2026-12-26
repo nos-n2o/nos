@@ -28,7 +28,7 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 - Flowspec redirect (#1984): `pbr::flow_redirects` -> `Plan.redirects`, `flowspec::lower` marks; slots 192..=255 (ACLs 1..=191): `docs/protocols/acl.md`.
 - PBR (#1790): `pbr.rs` (slots, `desired`, the 5 s task), `PbrKernel` in `driver/linux.rs`; marks are `Compiled.rule_marks`, never trailing.
 - QoS (#1804): `set-class` is `Compiled.rule_classes`: a `Classify` before the verdict.
-- Rate limit (#2064): `Compiled.rule_limits`; one shared `Police` per rule (`driver::police_index`, `check_police_space`), before mark/class/verdict; `status` reports police minus `gact` as `rate_dropped_*`.
+- Rate limit (#2064): `Compiled.rule_limits`; one shared `Police` per rule (`driver::police_index`; beyond its packing one bucket per filter, logged), before mark/class/verdict; `status`: police minus `gact` = `rate_dropped_*`.
 - sFlow (#1800): `Plan.sflow`: prio 8, ingress, `Sample` then `Gact(Unspec)`.
 - Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 8), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [l2-protect](../docs/internals/l2-protect.md).
 

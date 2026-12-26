@@ -155,7 +155,9 @@ pub struct Counter {
 pub fn counters_from(rows: &[FilterStats]) -> Vec<Counter> {
     let mut seen = std::collections::BTreeSet::new();
     rows.iter()
-        .filter(|r| r.action == "gact" || (r.action == "police" && seen.insert(r.index)))
+        .filter(|r| {
+            r.action == "gact" || (r.action == "police" && (r.index == 0 || seen.insert(r.index)))
+        })
         .filter_map(|r| {
             Some(Counter {
                 cookie: u32::from_be_bytes(<[u8; 4]>::try_from(r.cookie.as_slice()).ok()?),
@@ -193,40 +195,49 @@ pub fn police_action(rate: u64, burst: u32, unit: RateUnit, index: u32) -> Actio
     }
 }
 
-/// Highest ifindex a rate-limited chain can be installed on: it is packed
+/// Highest ifindex whose rate-limited rules share one bucket: it is packed
 /// into [`police_index`].
 pub const POLICE_MAX_IFINDEX: u32 = 0x1FFF;
-/// Highest rule index a rate-limited rule may have.
+/// Highest rule index that shares one bucket.
 pub const POLICE_MAX_RULE: u32 = 0x7FFF;
 
 /// The kernel index of the shared police of `rule` on (`ifindex`, `dir`,
-/// `chain`): bit 31 keeps clear of the auto indices (counting up from 1),
-/// then ifindex (13 bits), direction, chain parity (the idle chain never
-/// binds to the live chain's bucket) and rule (15 bits).
+/// `chain`): bit 31 keeps clear of the auto indices (the kernel hands out
+/// the lowest free one from 1, so it never reaches 2^31), then ifindex (13
+/// bits), direction, chain parity (the idle chain never binds to the live
+/// chain's bucket) and rule (15 bits). `None` when ifindex or rule do not
+/// fit: the police then takes index 0 (a kernel auto index) and each filter
+/// of the rule has its own bucket.
 // ponytail: fixed packing, not an allocator: ifindex <= 8191 and rule <=
-// 32767 are refused at install (`check_police_space`); an allocator with a
-// start sweep would lift both.
-pub fn police_index(ifindex: u32, dir: Direction, chain: u32, rule: u32) -> u32 {
-    0x8000_0000
-        | ((ifindex & POLICE_MAX_IFINDEX) << 17)
-        | (u32::from(dir == Direction::Out) << 16)
-        | ((chain & 1) << 15)
-        | (rule & POLICE_MAX_RULE)
+// 32767 share one bucket per rule; above, a bucket per filter (the install
+// logs it, `unshared_limits`). An allocator with a start sweep would lift it.
+pub fn police_index(ifindex: u32, dir: Direction, chain: u32, rule: u32) -> Option<u32> {
+    (ifindex <= POLICE_MAX_IFINDEX && rule <= POLICE_MAX_RULE).then(|| {
+        0x8000_0000
+            | (ifindex << 17)
+            | (u32::from(dir == Direction::Out) << 16)
+            | ((chain & 1) << 15)
+            | rule
+    })
 }
 
-/// Refuses a chain whose rate-limited rules cannot be given a unique police
-/// index.
-pub fn check_police_space(ifindex: u32, acl: &Compiled) -> io::Result<()> {
-    if acl.rule_limits.is_empty() {
-        return Ok(());
-    }
-    if ifindex > POLICE_MAX_IFINDEX || acl.rule_limits.keys().any(|r| *r > POLICE_MAX_RULE) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "rate-limit needs an ifindex up to 8191 and a rule index up to 32767",
-        ));
-    }
-    Ok(())
+/// The rate-limited rules of `acl` on `ifindex` that get a bucket per filter
+/// instead of one (see [`police_index`]): `(rule index, filters)`; the rule
+/// can pass up to that many times its rate.
+pub fn unshared_limits(ifindex: u32, acl: &Compiled) -> Vec<(u32, usize)> {
+    acl.rule_limits
+        .keys()
+        .filter(|r| police_index(ifindex, Direction::In, ACL_CHAIN_A, **r).is_none())
+        .map(|r| {
+            let n = acl
+                .levels
+                .iter()
+                .flat_map(|l| &l.filters)
+                .filter(|f| f.rule == *r)
+                .count();
+            (*r, n)
+        })
+        .collect()
 }
 
 fn verdict(a: AclAction) -> Verdict {
@@ -316,7 +327,7 @@ pub fn chain_requests(ifindex: u32, dir: Direction, chain: u32, acl: &Compiled) 
                     rate,
                     burst.unwrap_or_else(|| police_burst(rate, RateUnit::Bytes)),
                     RateUnit::Bytes,
-                    police_index(ifindex, dir, chain, rule_idx),
+                    police_index(ifindex, dir, chain, rule_idx).unwrap_or(0),
                 ),
                 cookie: cookie.clone(),
             }
@@ -734,7 +745,7 @@ mod tests {
             panic!()
         };
         assert_eq!((rate, burst, unit), (100_000, 100_000, RateUnit::Bytes));
-        assert_eq!(index, police_index(9, Direction::Out, ACL_CHAIN_A, 0));
+        assert_eq!(Some(index), police_index(9, Direction::Out, ACL_CHAIN_A, 0));
         assert_eq!(a[0].1, 0u32.to_be_bytes());
         assert_eq!(a[0].2, 0, "police first, before classify and verdict");
         let ActionKind::Police { index: other, .. } = polices(ACL_CHAIN_B)[0].0 else {
@@ -801,23 +812,75 @@ mod tests {
             row("police", 7, 20),
             row("gact", 0, 4),
             row("police", 9, 1),
+            // Auto-indexed polices (a rule beyond the packing): distinct
+            // actions, never merged; an index of 0 is never a duplicate.
+            row("police", 0, 2),
+            row("police", 0, 3),
         ];
         let got: Vec<_> = counters_from(&rows)
             .iter()
             .map(|c| (c.police, c.packets))
             .collect();
-        assert_eq!(got, [(true, 20), (false, 8), (false, 4), (true, 1)]);
-
-        let mut c = compile(&Acl::default()).unwrap();
-        assert!(
-            check_police_space(1 << 20, &c).is_ok(),
-            "no limit, no check"
+        assert_eq!(
+            got,
+            [
+                (true, 20),
+                (false, 8),
+                (false, 4),
+                (true, 1),
+                (true, 2),
+                (true, 3)
+            ]
         );
-        c.rule_limits.insert(0, (8, None));
-        assert!(check_police_space(8191, &c).is_ok());
-        assert!(check_police_space(8192, &c).is_err());
-        c.rule_limits.insert(POLICE_MAX_RULE + 1, (8, None));
-        assert!(check_police_space(1, &c).is_err());
+    }
+
+    /// Above the packing (ifindex 8192, rule 32768) a rated rule gets index 0
+    /// on each filter (its own bucket) and is reported; the border still shares.
+    #[test]
+    fn a_rule_beyond_the_index_packing_gets_a_bucket_per_filter() {
+        assert!(police_index(POLICE_MAX_IFINDEX, Direction::In, ACL_CHAIN_A, 0).is_some());
+        assert!(police_index(POLICE_MAX_IFINDEX + 1, Direction::In, ACL_CHAIN_A, 0).is_none());
+        assert!(police_index(1, Direction::In, ACL_CHAIN_A, POLICE_MAX_RULE).is_some());
+        assert!(police_index(1, Direction::In, ACL_CHAIN_A, POLICE_MAX_RULE + 1).is_none());
+        let acl = Acl {
+            rules: vec![AclRule {
+                name: "rl".into(),
+                action: AclAction::Permit,
+                protocol: Some(nos_proto::schema::AclProtocol::Tcp),
+                established: true,
+                rate_limit: Some(800_000),
+                ..Default::default()
+            }],
+            default_action: AclAction::Deny,
+            ..Default::default()
+        };
+        let c = compile(&acl).unwrap();
+        let indexes = |ifindex| -> Vec<u32> {
+            chain_requests(ifindex, Direction::In, ACL_CHAIN_A, &c)
+                .iter()
+                .filter_map(|r| match r {
+                    Request::AddFilter(f) => f.actions.iter().find_map(|a| match a.kind {
+                        ActionKind::Police { index, .. } => Some(index),
+                        _ => None,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        let shared = indexes(POLICE_MAX_IFINDEX);
+        assert!(shared.len() >= 2 && shared.iter().all(|i| *i == shared[0] && *i != 0));
+        let apart = indexes(POLICE_MAX_IFINDEX + 1);
+        assert_eq!(apart.len(), shared.len());
+        assert!(apart.iter().all(|i| *i == 0), "{apart:?}");
+        assert_eq!(unshared_limits(POLICE_MAX_IFINDEX, &c), []);
+        assert_eq!(
+            unshared_limits(POLICE_MAX_IFINDEX + 1, &c),
+            [(0, apart.len())]
+        );
+        assert_eq!(
+            unshared_limits(9000, &compile(&Acl::default()).unwrap()),
+            []
+        );
     }
 
     /// #1790: a PBR rule marks (`skbedit`, the PBR byte, `pipe`) right before

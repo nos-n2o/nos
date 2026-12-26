@@ -236,6 +236,30 @@ mod tests {
     }
 
     #[test]
+    fn several_polices_of_one_rule_sum_into_the_dropped_count() {
+        let mut limited = rule("l", AclAction::Permit, Some(AclProtocol::Icmp));
+        limited.rate_limit = Some(800_000);
+        let c = compile(&Acl {
+            name: "E".into(),
+            default_action: AclAction::Deny,
+            rules: vec![limited],
+        })
+        .unwrap();
+        // One rule, two buckets (beyond the index packing): matched 16,
+        // conforming 9, dropped 7.
+        let s = status(
+            "E",
+            &c,
+            &[(
+                at("eth0", AclDirection::In),
+                vec![kp(0, 10), kp(0, 6), k(0, 4), k(0, 5)],
+            )],
+        );
+        let r = &s.rules[0];
+        assert_eq!((r.packets, r.rate_dropped_packets), (9, Some(7)));
+    }
+
+    #[test]
     fn a_rate_limit_reports_police_minus_conforming_as_dropped() {
         let mut limited = rule("l", AclAction::Permit, Some(AclProtocol::Icmp));
         limited.rate_limit = Some(800_000);

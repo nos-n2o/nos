@@ -172,7 +172,7 @@ edge-1(rl)> set acl EDGE rule icmp-rl burst 20000
 - `show acl` and `GET /v1/acl/{name}`: `packets` and `bytes` of a rule are what it let through (conforming), `rate_dropped_packets` and `rate_dropped_bytes` what the limit dropped (`Limited` columns; empty without a limit). `clear acl counters` resets both.
 - A rate-limited rule is never dropped as trailing, even when it equals the default action.
 - `permit` only. The commit is refused for a `deny` rule, a `burst` without `rate-limit` and a rate under 8.
-- Limit: an interface with an ifindex above 8191, or a rule number above 32767 in an ACL with a limit, is refused at install (`acl not applied ... rate-limit needs an ifindex up to 8191`).
+- Limit: on an interface with an ifindex above 8191 (the kernel never reuses a number, so a router that creates many interfaces gets there), or for a rule number above 32767, the ACL is still applied but each kernel filter of the rated rule has its own bucket. The rule can then pass up to (filters of the rule) times its rate: IPv4 and IPv6 filters, and the two filters of `established`. `nos-acld` logs one `rate-limit is per filter on this interface` warning per interface, direction and ACL, naming each rule with its filter count. The counters stay exact.
 
 ## Not supported
 
