@@ -1957,7 +1957,78 @@ pub async fn reflector(w: &mut World) -> anyhow::Result<()> {
     b.provision_flags(&flags).await?;
     log("waiting for router-c to learn the prefix purely via the reflector");
     c.wait_n_route(&learned_pat(), learned_c, 60).await?;
-    c.wait_n_route(&loc_rib_q(), loc_c, 60).await
+    c.wait_n_route(&loc_rib_q(), loc_c, 60).await?;
+    reflector_rtc(w, &hub, &client).await
+}
+
+/// `reflector`'s RT-Constraint step (#2071, RFC 4684 section 3.2): router-b
+/// and router-c get a VRF importing and exporting `VPN_RT`, and every session
+/// RT-Constraint; router-a reflects with no VRF. Both clients must learn the
+/// membership from the reflector (rule i: a client gets its own RT back with
+/// the reflector's ORIGINATOR_ID), so each sends its VPN route and the other
+/// imports it.
+async fn reflector_rtc(
+    w: &World,
+    hub: &dyn Fn(&str) -> Vec<String>,
+    client: &dyn Fn(&str, &str) -> Vec<String>,
+) -> anyhow::Result<()> {
+    let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let pe = |rid: &str, ip: &str, rd: &str, lo: &str| {
+        let mut f = client(rid, ip);
+        f.extend(strings(&[
+            "--vpn",
+            "--rtc",
+            "--vpn-table",
+            VPN_TABLE,
+            "--vpn-rd",
+            rd,
+            "--vpn-rt-export",
+            VPN_RT,
+            "--vpn-rt-import",
+            VPN_RT,
+            "--vpn-loopback-address",
+            lo,
+        ]));
+        f
+    };
+    let learned = pat(
+        "rtc-membership-learned",
+        &[kv("peer", IP_A.s()), kv("rt", &format!("RT:{VPN_RT}"))],
+    );
+    let imported = |prefix: &str, rd: &str, pe: &str| {
+        crate::events::RouteQ::keys(
+            "vpn-route-imported",
+            [format!(
+                "vpn route imported table={VPN_TABLE} prefix={prefix} labels=[{VPN_LABEL}] rd={rd} next_hop={pe}"
+            )],
+        )
+    };
+    let (lb, lc) = (b.events.cursor(), c.events.cursor());
+    let (ib, ic) = (
+        b.count_route(&imported(VPN_EXPORT_C, VPN_RD_C, IP_C.s())),
+        c.count_route(&imported(VPN_EXPORT_B, VPN_RD_B, IP_B.s())),
+    );
+    log("rt-constraint through the reflector: both clients import vpn-rt");
+    for peer in [IP_B.s(), IP_C.s()] {
+        let mut f = hub(peer);
+        f.extend(strings(&["--vpn", "--rtc"]));
+        a.provision_flags(&f).await?;
+    }
+    b.provision_flags(&pe(RID_B, IP_B.s(), VPN_RD_B, VPN_EXPORT_B))
+        .await?;
+    c.provision_flags(&pe(RID_C, IP_C.s(), VPN_RD_C, VPN_EXPORT_C))
+        .await?;
+    for r in [a, b, c] {
+        r.established().await?;
+    }
+    for (r, cur) in [(b, lb), (c, lc)] {
+        r.wait_pat(cur, &learned, 60).await?;
+    }
+    log("each client's vpn route reaches the other through the reflector");
+    c.wait_n_route(&imported(VPN_EXPORT_B, VPN_RD_B, IP_B.s()), ic, 60)
+        .await?;
+    b.wait_n_route(&imported(VPN_EXPORT_C, VPN_RD_C, IP_C.s()), ib, 60)
+        .await
 }
 
 /// RFC 7947 route server: router-a relays between two eBGP clients in distinct
@@ -2902,9 +2973,12 @@ pub async fn redistribute_policy(w: &mut World) -> anyhow::Result<()> {
 /// between, purely off the IGP poll. First checks that nos-ribd lists
 /// router-a's own connected prefixes (its eth0 subnet and its ospf SVI's) as
 /// `Connected` — what makes a directly-connected next hop resolvable at all.
-/// The kernel side of the accepted route (a gateway that is itself only
-/// reachable via another route — Linux has no recursive next hops) is out of
-/// scope here.
+/// Kernel side (#2071): `nos-ribd` resolves the loopback next hop through the
+/// OSPF route (ECMP over eth0.0 and bd-ospf) and installs the prefix via
+/// router-b's two on-link addresses as one nexthop group; a higher bd-ospf
+/// cost moves it to eth0.0 by one group replace (no per-prefix replace); the
+/// loopback leaving OSPF removes it from the kernel.
+#[allow(clippy::too_many_lines, reason = "one feasibility story, step by step")]
 pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
 
@@ -2989,14 +3063,57 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
 
     log("putting router-b's loopback back into ospf: the next hop becomes resolvable via spf");
     let route = crate::events::RouteQ::new(OSPF_SPF_LOOPBACK_ADDRESS, true).source("Ospf");
-    let r0 = a.count_route(&route);
+    let kernel = crate::events::RouteQ::new(NHR_PREFIX, true).source("Bgp");
+    let (r0, k0) = (a.count_route(&route), a.count_route(&kernel));
     b.provision(&with_ospf).await?;
     a.wait_n_route(&route, r0, 60).await?;
     a.wait_n_route(&via_loopback, via0, 60).await?;
 
-    log("withdrawing the prefix and taking router-b's loopback out of ospf again");
-    let withdrawn =
-        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [NHR_PREFIX.to_string()]);
+    // #2071: the loopback is no on-link gateway; the kernel route goes via
+    // router-b's addresses on both OSPF links (the OSPF route's ECMP hops).
+    let b_svi = OSPF_BROADCAST_ADDRESS_B
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    log("router-a's kernel installs the prefix via router-b's on-link addresses");
+    a.wait_n_route(&kernel, k0, 60).await?;
+    nhr_kernel(w, &[IP_B.s(), b_svi, "nhid"], &[next_hop]).await?;
+
+    log("raising router-a's bd-ospf cost: one group replace moves the prefix to eth0.0");
+    let per_prefix = crate::events::RouteQ::new(NHR_PREFIX, true).replaced(true);
+    let (moved0, per0) = (a.events.cursor(), a.count_route(&per_prefix));
+    a.provision(&nhr_bd_profile("ospf-nhr-cost", Some("10")))
+        .await?;
+    a.wait_pat(
+        moved0,
+        pat("replaced-nexthop-group", &[kv("members", "1")]),
+        60,
+    )
+    .await?;
+    nhr_kernel(w, &[IP_B.s(), "nhid"], &[b_svi]).await?;
+    a.assert_count_route(&per_prefix, per0)?;
+    log("restoring the bd-ospf profile: the prefix is back on both links");
+    a.provision(&nhr_bd_profile(OSPF_PROFILE, None)).await?;
+    nhr_kernel(w, &[IP_B.s(), b_svi, "nhid"], &[]).await?;
+
+    log("taking router-b's loopback out of ospf: the kernel route goes, bgp excludes it");
+    let (gone, ex1) = (
+        crate::events::RouteQ::new(NHR_PREFIX, false),
+        a.events.cursor(),
+    );
+    let gone0 = a.count_route(&gone);
+    let mut unresolved = advertise.clone();
+    unresolved.push("--clear-ospf-loopback-profile");
+    b.provision(&unresolved).await?;
+    a.wait_n_route(&gone, gone0, 60).await?;
+    a.wait_pat(ex1, &excluded, 60).await?;
+    nhr_kernel(w, &[], &[IP_B.s(), b_svi]).await?;
+
+    log("withdrawing the prefix");
+    let withdrawn = crate::events::RouteQ::keys(
+        "adj-rib-in-withdrew-path",
+        [format!("withdrew path for {NHR_PREFIX} ")],
+    );
     let w0 = a.count_route(&withdrawn);
     b.provision(&withdraw).await?;
     a.wait_n_route(&withdrawn, w0, 60).await?;
@@ -3029,6 +3146,55 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
     // `ospf-lfa` puts the loopback back next and waits for a *new* install,
     // which never comes if the route is still up.
     a.wait_ospf_route_gone(OSPF_SPF_LOOPBACK_ADDRESS, 15).await
+}
+
+/// Router-a's bd-ospf SVI on OSPF profile `profile` (ensured, with `cost`).
+fn nhr_bd_profile(profile: &str, cost: Option<&str>) -> Vec<String> {
+    let mut f = strings(&[
+        "--ospf-instance",
+        OSPF_INSTANCE,
+        "--ospf-router-id",
+        OSPF_ROUTER_ID,
+        "--ospf-area",
+        OSPF_AREA,
+        "--ospf-profile",
+        profile,
+    ]);
+    if let Some(c) = cost {
+        f.extend(strings(&["--ospf-profile-cost", c]));
+    }
+    f.extend(super::ospf::ospf_broadcast_profile(
+        OSPF_BROADCAST_ADDRESS_A,
+        profile,
+    ));
+    f
+}
+
+/// Polls router-a's kernel route to `NHR_PREFIX` until it holds every
+/// `want` and none of `unwanted` (no `want`: the route may be absent).
+async fn nhr_kernel(w: &World, want: &[&str], unwanted: &[&str]) -> anyhow::Result<()> {
+    let table = RT1_KERNEL_TABLE.to_string();
+    let last = std::cell::RefCell::new(String::new());
+    crate::poll::until(
+        60,
+        &format!("router-a's kernel route to {NHR_PREFIX} with {want:?}, without {unwanted:?}"),
+        || async {
+            let out = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    "router-a",
+                    &["ip", "route", "show", "table", &table, NHR_PREFIX],
+                )
+                .await?;
+            let ok = want.iter().all(|x| out.contains(x))
+                && !unwanted.iter().any(|x| out.contains(&format!("via {x} ")));
+            *last.borrow_mut() = out;
+            Ok(ok.then_some(()))
+        },
+    )
+    .await
+    .with_context(|| format!("last: {}", last.borrow()))
 }
 
 /// RFC 4271 §9.2.1.1 pacing: with `mrai 30` on router-a's peer-group, the first

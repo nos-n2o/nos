@@ -105,6 +105,38 @@ fn setup() -> (BgpRib, Vec<mpsc::Receiver<OutboundUpdate>>) {
     (rib, rx)
 }
 
+/// #2071: `maximum-prefix` counts the held labeled routes per family.
+#[test]
+fn maximum_prefix_counts_the_labeled_families() {
+    let (mut rib, _rx) = setup();
+    let limit = Some(nos_proto::BgpPrefixLimit {
+        limit: 1,
+        warning_only: false,
+        restart_interval: 0,
+    });
+    rib.set_peer_max_prefix(
+        addr(SRC),
+        nos_proto::BgpMaximumPrefix {
+            ipv4_labeled: limit,
+            ..Default::default()
+        },
+    );
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    feed(&mut rib, SRC, &reach(SRC, 3002, "2001:db8::/32"));
+    assert_eq!(rib.check_max_prefix(addr(SRC)), None, "one ipv4 route");
+    feed(&mut rib, SRC, &reach(SRC, 3003, "203.0.113.0/24"));
+    let (family, _, count) = rib.check_max_prefix(addr(SRC)).expect("over");
+    assert_eq!((family, count), (AddressFamily::Ipv4LabeledUnicast, 2));
+    rib.set_peer_max_prefix(
+        addr(SRC),
+        nos_proto::BgpMaximumPrefix {
+            ipv6_labeled: limit,
+            ..Default::default()
+        },
+    );
+    assert_eq!(rib.check_max_prefix(addr(SRC)), None, "one ipv6 route");
+}
+
 #[test]
 fn a_received_route_is_pushed_with_its_label_and_withdrawn() {
     let (mut rib, _rx) = setup();

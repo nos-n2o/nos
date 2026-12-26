@@ -265,8 +265,41 @@ fn a_confederation_originates_membership_from_its_identifier() {
     );
 }
 
+/// The first `AnnounceRtc` of `rx`, or a panic with what was sent.
+fn one_rtc(rx: &mut mpsc::Receiver<OutboundUpdate>) -> AdvertisedRtcView {
+    let sent = rtcs(rx);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let OutboundUpdate::AnnounceRtc(a) = &sent[0] else {
+        panic!("{sent:?}");
+    };
+    AdvertisedRtcView {
+        originator_id: a.route.originator_id,
+        cluster_list: a.route.cluster_list.clone(),
+        next_hop: a.route.next_hop,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct AdvertisedRtcView {
+    originator_id: Option<std::net::Ipv4Addr>,
+    cluster_list: Vec<std::net::Ipv4Addr>,
+    next_hop: IpAddr,
+}
+
+/// An iBGP membership update from a peer with BGP id `id`.
+fn ibgp_rtc(rib: &mut BgpRib, peer: &str, id: &str, local_pref: u32, keys: Vec<RtcNlri>) {
+    let mut u = rtc_update(65000, "192.0.2.5", keys);
+    let a = u.attributes.as_mut().unwrap();
+    a.as_path = crate::as_path::AsPath::default();
+    a.local_pref = Some(local_pref);
+    rib.handle_update(addr(peer), true, v4(id), &u, &nos_rpl::ACCEPT_ALL);
+}
+
+/// #2071, RFC 4684 section 3.2 rule i: a client's membership goes to every
+/// peer, the sender included; toward a client the ORIGINATOR_ID is the
+/// reflector's own router id, toward a non-client the client's (RFC 4456).
 #[test]
-fn a_client_membership_is_reflected_to_non_clients_but_not_back() {
+fn a_client_membership_is_reflected_to_every_peer_and_back_to_the_sender() {
     let mut rib = new_rib_with_identity(65000, v4("1.1.1.1"), v4("1.1.1.1"));
     let (client, other, nonclient) = ("10.0.0.5", "10.0.0.6", "10.0.0.7");
     let mut rx_client = reg(&mut rib, client, true, true, rtc_afs());
@@ -277,22 +310,77 @@ fn a_client_membership_is_reflected_to_non_clients_but_not_back() {
         recv_all(&mut rx_other),
         recv_all(&mut rx_non),
     );
-    let mut u = rtc_update(65000, "192.0.2.5", vec![exact(RT)]);
-    u.attributes.as_mut().unwrap().as_path = crate::as_path::AsPath::default();
-    rib.handle_update(addr(client), true, v4("5.5.5.5"), &u, &nos_rpl::ACCEPT_ALL);
+    ibgp_rtc(&mut rib, client, "5.5.5.5", 100, vec![exact(RT)]);
+    let ours = AdvertisedRtcView {
+        originator_id: Some(v4("1.1.1.1")),
+        cluster_list: vec![v4("1.1.1.1")],
+        next_hop: addr("10.0.0.254"),
+    };
+    assert_eq!(one_rtc(&mut rx_client), ours, "back to the sender");
+    assert_eq!(one_rtc(&mut rx_other), ours);
+    assert_eq!(
+        one_rtc(&mut rx_non),
+        AdvertisedRtcView {
+            originator_id: Some(v4("5.5.5.5")),
+            ..ours
+        }
+    );
+}
 
-    assert!(rtcs(&mut rx_client).is_empty(), "never back to the sender");
-    for rx in [&mut rx_other, &mut rx_non] {
+/// #2071: two clients importing one RT both get the membership, and one
+/// client's withdrawal leaves the other's interest (nothing withdrawn).
+#[test]
+fn two_clients_with_one_rt_both_get_the_membership() {
+    let mut rib = new_rib_with_identity(65000, v4("1.1.1.1"), v4("1.1.1.1"));
+    let (c1, c2) = ("10.0.0.5", "10.0.0.6");
+    let mut rx1 = reg(&mut rib, c1, true, true, rtc_afs());
+    let mut rx2 = reg(&mut rib, c2, true, true, rtc_afs());
+    let _ = (recv_all(&mut rx1), recv_all(&mut rx2));
+    ibgp_rtc(&mut rib, c1, "5.5.5.5", 100, vec![exact(RT)]);
+    ibgp_rtc(&mut rib, c2, "6.6.6.6", 100, vec![exact(RT)]);
+    for rx in [&mut rx1, &mut rx2] {
         let sent = rtcs(rx);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        let OutboundUpdate::AnnounceRtc(a) = &sent[0] else {
-            panic!("{sent:?}");
-        };
-        // RFC 4456: the originator and our cluster id are added.
-        assert_eq!(a.route.originator_id, Some(v4("5.5.5.5")));
-        assert_eq!(a.route.cluster_list, vec![v4("1.1.1.1")]);
-        assert_eq!(a.route.next_hop, addr("10.0.0.254"));
+        assert!(
+            sent.iter()
+                .any(|u| matches!(u, OutboundUpdate::AnnounceRtc(a) if a.key == exact(RT))),
+            "{sent:?}"
+        );
     }
+    rib.handle_update(
+        addr(c1),
+        true,
+        v4("5.5.5.5"),
+        &rtc_withdraw(vec![exact(RT)]),
+        &nos_rpl::ACCEPT_ALL,
+    );
+    for rx in [&mut rx1, &mut rx2] {
+        assert_eq!(rtc_withdraws(&rtcs(rx)), 0);
+    }
+    assert!(rib.rtc_adj_rib_in[&addr(c2)].contains_key(&exact(RT)));
+}
+
+/// #2071, RFC 4684 section 3.2 rule ii: toward a non-client, when the best
+/// path is a non-client's and a client holds the key too, the client path's
+/// attributes are advertised (a non-client path is never reflected to a
+/// non-client).
+#[test]
+fn a_non_client_gets_the_client_path_when_the_best_is_a_non_clients() {
+    let mut rib = new_rib_with_identity(65000, v4("1.1.1.1"), v4("1.1.1.1"));
+    let (client, n1, n2) = ("10.0.0.5", "10.0.0.7", "10.0.0.8");
+    let mut rx_c = reg(&mut rib, client, true, true, rtc_afs());
+    let mut rx_n1 = reg(&mut rib, n1, true, false, rtc_afs());
+    let mut rx_n2 = reg(&mut rib, n2, true, false, rtc_afs());
+    let _ = (
+        recv_all(&mut rx_c),
+        recv_all(&mut rx_n1),
+        recv_all(&mut rx_n2),
+    );
+    // The non-client's path wins on LOCAL_PREF.
+    ibgp_rtc(&mut rib, n1, "7.7.7.7", 200, vec![exact(RT)]);
+    ibgp_rtc(&mut rib, client, "5.5.5.5", 100, vec![exact(RT)]);
+    let got = one_rtc(&mut rx_n2);
+    assert_eq!(got.originator_id, Some(v4("5.5.5.5")), "{got:?}");
+    assert_eq!(got.cluster_list, vec![v4("1.1.1.1")]);
 }
 
 #[test]

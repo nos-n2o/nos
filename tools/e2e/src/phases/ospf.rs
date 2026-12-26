@@ -95,7 +95,7 @@ fn ospf_broadcast(svi: &str) -> Vec<String> {
     ospf_broadcast_profile(svi, OSPF_PROFILE)
 }
 
-fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
+pub(super) fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
     strings(&[
         "--routing-table",
         "rt1",
