@@ -53,7 +53,7 @@ pub struct QosClassStatus {
     /// The `aqm-limit` in packets, if any.
     #[view(unit = count)]
     pub aqm_limit: Option<u32>,
-    /// Packets CoDel marked CE instead of dropping (`fq-codel`).
+    /// Packets `CoDel` marked CE instead of dropping (`fq-codel`).
     #[view(brief, unit = count)]
     pub ecn_marked: u64,
     /// Packets marked CE by `ecn-threshold`; can overlap `ecn_marked`.

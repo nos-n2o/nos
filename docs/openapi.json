@@ -10539,7 +10539,7 @@
             "type": "integer"
           },
           "ecn_marked": {
-            "description": "Packets CoDel marked CE instead of dropping (`fq-codel`).",
+            "description": "Packets `CoDel` marked CE instead of dropping (`fq-codel`).",
             "format": "int64",
             "minimum": 0,
             "type": "integer"

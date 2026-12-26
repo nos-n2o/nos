@@ -279,7 +279,7 @@ pub enum QdiscKind {
     },
     /// `tbf`: `rate` in bytes per second, `burst` and queue `limit` in bytes.
     Tbf { rate: u64, burst: u32, limit: u32 },
-    /// `fq_codel` (#2067): queue bound `limit` in packets, CoDel marks ECT
+    /// `fq_codel` (#2067): queue bound `limit` in packets, `CoDel` marks ECT
     /// packets (`ecn`), `ce_threshold_us` marks CE above that sojourn time.
     FqCodel {
         limit: u32,

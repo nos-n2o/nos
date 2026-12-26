@@ -31,7 +31,7 @@ pub struct QdiscStats {
     pub parent: u32,
     /// The qdisc kind (`fq_codel`, `tbf`, ...).
     pub kind: String,
-    /// `fq_codel` only: packets CoDel marked CE; 0 for any other kind.
+    /// `fq_codel` only: packets `CoDel` marked CE; 0 for any other kind.
     pub ecn_mark: u64,
     /// `fq_codel` only: packets marked by `ce_threshold`.
     pub ce_mark: u64,

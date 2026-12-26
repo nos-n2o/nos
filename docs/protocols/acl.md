@@ -6,6 +6,7 @@ An access list (`acl`) is an ordered list of permit and deny rules that you atta
 - [Common operations](#common-operations)
 - [Match keywords](#match-keywords)
 - [Attach points](#attach-points)
+- [Rate limit](#rate-limit)
 - [Flowspec on the same path](#flowspec-on-the-same-path)
 - [Show and counters](#show-and-counters)
 - [Logging](#logging)
@@ -137,7 +138,7 @@ edge-1(pbr)> set interface eth1 acl in STEER
 - At most 90 rules fit on one device (priority band 10 to 99).
 - The commit is refused for `flowspec` on a loopback, a port aggregate member, a switching-profile port, on a device and its untagged subinterface together, and on a device with no routing table or no BGP instance.
 - A rule that flower cannot express is not installed and logs `flowspec rule not applied`. Packet length, flow label and an IPv6 prefix offset are in this class. Other actions that the kernel path cannot do (for example `redirect` to an IP address) are shown as unsupported.
-- `traffic-rate` is policed on this path. An interface ACL has no rate action.
+- `traffic-rate` is policed on this path, with its own bucket per flowspec rule.
 
 ## Show and counters
 
@@ -155,6 +156,24 @@ edge-1(pbr)> set interface eth1 acl in STEER
 - `log` needs Linux 6.11 or later (the kernel must name the rule in each sample). On an older kernel the ACL is not applied: `acl not applied, keeping the previous state ... error=acl log needs a kernel passing the psample cookie`. Remove `log` to apply it.
 - A `log` rule is never dropped as trailing. A shadowed rule never logs.
 
+## Rate limit
+
+A `permit` rule can police the traffic it matches (#2064).
+
+```
+edge-1(rl)> set acl EDGE rule icmp-rl action permit protocol icmp source 192.0.2.0/24
+edge-1(rl)> set acl EDGE rule icmp-rl rate-limit 800000
+edge-1(rl)> set acl EDGE rule icmp-rl burst 20000
+```
+
+- `rate-limit <bit/s>` (at least 8) with an optional `burst <bytes>`. The default burst is one second of the rate, at least 16 KiB. There are no `pps` or unit suffixes.
+- The excess is dropped. `log` and `mirror` see every matched packet, the excess included; the excess never gets a `set-class` or a PBR mark.
+- One policer per rule, interface and direction: every kernel filter of the rule (IPv4 and IPv6, the `established` pair) shares one bucket. A rule on two interfaces has two buckets. For one limit over several ports, attach the ACL to a port aggregate (its bond is one device).
+- `show acl` and `GET /v1/acl/{name}`: `packets` and `bytes` of a rule are what it let through (conforming), `rate_dropped_packets` and `rate_dropped_bytes` what the limit dropped (`Limited` columns; empty without a limit). `clear acl counters` resets both.
+- A rate-limited rule is never dropped as trailing, even when it equals the default action.
+- `permit` only. The commit is refused for a `deny` rule, a `burst` without `rate-limit` and a rate under 8.
+- Limit: an interface with an ifindex above 8191, or a rule number above 32767 in an ACL with a limit, is refused at install (`acl not applied ... rate-limit needs an ifindex up to 8191`).
+
 ## Not supported
 
 - Hop limit 255 (GTSM) cannot be matched; flower has no such key.
@@ -162,7 +181,7 @@ edge-1(pbr)> set interface eth1 acl in STEER
 - ARP, LACP, LLDP and STP pass unless a MAC or `ethertype` rule names them.
 - A `deny` default permits IPv6 Neighbor Discovery (ICMPv6 types 133 to 136) after your rules, on `in` and `out`. An earlier rule such as `deny icmpv6 icmp-type 135` wins. `show acl` shows the line as `implicit nd permit`.
 - There is no control-plane ACL object. An ACL on an interface filters traffic to the router too.
-- An interface ACL has two actions: `permit` and `deny`. There is no rate-limit action. Flowspec `traffic-rate` is the only policer.
+- An interface ACL has two actions: `permit` and `deny`. A `permit` can carry a [rate limit](#rate-limit); there is no packet-rate (`pps`) limit and no limit shared by several interfaces.
 - No rule merging across prefixes (no prefix aggregation).
 - The compiler stops at 21844 priority levels per ACL (`MAX_LEVELS` in `acl/src/compile/mod.rs`).
 
