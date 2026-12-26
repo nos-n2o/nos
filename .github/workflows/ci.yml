@@ -16,6 +16,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: "-D warnings"
+  # mbx would build check/clippy in target/check; Test restores that build-script output with those paths (#2069).
+  MBX_TARGET_LANES: "0"
   # The toolchain fmt/clippy/test/coverage run on. Bump it on purpose (see CLAUDE.md
   # "Rust toolchain"); `clippy-canary` warns when the newest stable would break.
   # Every job runs the Makefile target, so a local `make <target>` is the same command
