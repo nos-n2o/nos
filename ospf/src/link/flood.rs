@@ -304,6 +304,7 @@ pub(super) fn flood_events(
         // Nothing here changes what `originate_router_lsas` snapshots.
         false
     });
+    finish_loading(cfg, local_router_id, status);
     for (dest, to, lsas) in merge_floods(outs) {
         let lsas: Vec<Lsa> = lsas.iter().map(|l| (**l).clone()).collect();
         let mut sent_group = dest != Dest::Unicast;
@@ -338,6 +339,34 @@ pub(super) fn flood_events(
     }
 }
 
+/// RFC 2328 §10.9 `LoadingDone`: `flood_on_link` drops a flooded LSA from a
+/// Loading neighbor's request list (§13.3 step 1), which can empty it with no
+/// LSU from that neighbor to fire the event: without this the neighbor stays
+/// in Loading for good.
+fn finish_loading(cfg: &LinkConfig, local_router_id: Ipv4Addr, status: &StatusHandle) {
+    let done: Vec<_> = status
+        .borrow()
+        .neighbors
+        .iter()
+        .filter(|(_, n)| n.state == NeighborState::Loading)
+        .filter_map(|(id, n)| Some((*id, n.adjacency.clone()?)))
+        .filter(|(_, adj)| adj.request_list.is_empty())
+        .collect();
+    for (id, adj) in done {
+        super::rx::finish_neighbor_event(
+            cfg,
+            local_router_id,
+            status,
+            id,
+            NeighborState::Loading,
+            adj,
+            vec![exchange::Action::NeighborEvent(
+                neighbor::Event::LoadingDone,
+            )],
+        );
+    }
+}
+
 /// A neighbor gone `Down` forgets its crypto sequence numbers (#612): a
 /// restarted peer may legitimately reseed below the stored value, and RFC
 /// 7474 §1 / RFC 7166 keep this state per adjacency. `Init` keeps it (a live
@@ -355,7 +384,7 @@ pub(super) fn kill_bfd_neighbor(cfg: &LinkConfig, status: &StatusHandle, address
     status.send_modify(|s| {
         for (id, info) in &mut s.neighbors {
             if info.address == address && info.state != NeighborState::Down {
-                warn!(link = %cfg.attach_point, neighbor = %id, "bfd session down, killing ospf neighbor");
+                warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-bfd-killed-neighbor", "bfd session down, killing ospf neighbor");
                 info.set_state(bfd::on_bfd_down(info.state));
                 info.adjacency = None;
                 clear_replay_state(info);
@@ -410,12 +439,12 @@ pub(super) fn sweep_dead_neighbors(cfg: &LinkConfig, status: &StatusHandle) {
         .map(|(id, _)| *id)
         .collect();
     if !expired.is_empty() {
-        for _ in &expired {
-            warn!(link = %cfg.attach_point, evt = "ospf-neighbor-state-changed-to-down", "ospf neighbor state changed to down");
+        for id in &expired {
+            warn!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-neighbor-state-changed-to-down", "ospf neighbor state changed to down");
             nos_daemon::emit(nos_proto::EventKind::OspfNeighborState {
                 protocol: "ospf".into(),
                 link: cfg.attach_point.clone(),
-                neighbor: None,
+                neighbor: Some(id.to_string()),
                 state: "down".into(),
             });
         }

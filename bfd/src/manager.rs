@@ -443,7 +443,7 @@ impl Manager {
         drop(lacp);
         let mut sorted = members.to_vec();
         sorted.sort();
-        info!(aggregate = %aggregate, members = ?sorted, "bfd micro lacp members changed");
+        info!(aggregate = %aggregate, members = ?sorted, evt = "bfd-micro-lacp-members-changed", "bfd micro lacp members changed");
         self.lacp_changed.notify_one();
     }
 
@@ -711,6 +711,7 @@ impl Manager {
             self.demux
                 .set_min_ttl(e.disc, key, effective_min_ttl(&profile));
             let _ = e.cmd.try_send((profile.clone(), self.resolve(&profile)));
+            info!(peer = %key.peer, table = %key.table, evt = "bfd-profile-applied", "bfd profile applied");
             e.profile = profile;
         }
     }

@@ -34,8 +34,27 @@ pub(super) fn redistribute() -> Vec<&'static str> {
 /// The ASN router-a's export policy prepends twice in the `communities` phase.
 const PREPEND_ASN: u32 = 64999;
 
+#[allow(
+    dead_code,
+    reason = "the second half of this file still calls it until its conversion lands (#2051)"
+)]
 fn loc_rib() -> String {
     format!("loc-rib best path for {REDISTRIBUTE_PREFIX} updated")
+}
+
+/// The typed twin of [`loc_rib`]: the best-path change of `REDISTRIBUTE_PREFIX`.
+fn loc_rib_q() -> crate::events::RouteQ {
+    loc_rib_of(REDISTRIBUTE_PREFIX)
+}
+
+/// The best-path change of `prefix` in the Loc-RIB.
+fn loc_rib_of(prefix: &str) -> crate::events::RouteQ {
+    crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{prefix} ")])
+}
+
+/// The withdrawal of `prefix` from the Loc-RIB.
+fn loc_withdrawn_of(prefix: &str) -> crate::events::RouteQ {
+    crate::events::RouteQ::keys("loc-rib-route-withdrawn", [prefix.to_string()])
 }
 
 /// The typed twin of [`learned`].
@@ -46,10 +65,6 @@ pub(super) fn learned_pat() -> crate::events::RouteQ {
             "learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in"
         )],
     )
-}
-
-pub(super) fn learned() -> String {
-    format!("learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in")
 }
 
 /// Writes an RPL source file `nos-provision` reads on the host.
@@ -71,24 +86,21 @@ async fn revision(r: &Router) -> anyhow::Result<String> {
     Ok(v["revision"].as_str().unwrap_or_default().to_string())
 }
 
-/// State-based for the session (`Router::established`), log-based for the
-/// capabilities below (only visible in logs): re-runnable after a
-/// log-flooding phase for the session part only. Callers following such a
-/// phase use `Router::established()`, not this phase.
-/// What `nos-bgpd` logs when a policy change is applied to a live session
-/// instead of restarting it (#629); `kind` is `import` or `export`.
-pub(super) fn in_place(peer: &str, kind: &str) -> String {
-    format!("policy changed in place peer={peer} kind=\"{kind}\"")
+/// The typed twin of [`in_place`].
+fn in_place_pat(peer: &str, kind: &str) -> Pat {
+    pat(
+        "policy-changed-in-place",
+        &[kv("peer", peer), kv("kind", &format!("\"{kind}\""))],
+    )
 }
 
-/// A peer drops ROUTE-REFRESH requests beyond a burst of 2 plus one per 10 s
-/// (`RefreshLimiter`, #396), so a phase that changes an import policy
-/// repeatedly spaces the changes out (#629).
-async fn refresh_gap() {
-    tokio::time::sleep(Duration::from_secs(11)).await;
+/// `nos-bgpd` sent a ROUTE-REFRESH request to its peer.
+fn refresh_sent() -> Pat {
+    pat("bgp-sent-route-refresh-request-to-peer", &[])
 }
 
 pub async fn established(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: boot facts of this lab (daemon spawn, negotiated capabilities): each happens once
     let waited = async {
         w.a()?.established().await?;
         w.b()?.established().await
@@ -107,7 +119,14 @@ pub async fn established(w: &mut World) -> anyhow::Result<()> {
         "nos-bgpd",
     ] {
         w.a()?
-            .wait(&format!("spawned process={d}.* mdwe=true"))
+            .wait_pat(
+                crate::events::Cursor::START,
+                pat(
+                    "process-spawned",
+                    &[kv("process", &format!("~{d}")), kv("mdwe", "true")],
+                ),
+                60,
+            )
             .await?;
     }
     if w.a()?
@@ -118,23 +137,29 @@ pub async fn established(w: &mut World) -> anyhow::Result<()> {
     }
     // RFC 8654: both nos-bgpd always advertise Extended Message, so each side
     // must have negotiated it with the other.
-    w.a()?
-        .wait("extended message negotiated extended_message=true")
+    for r in [w.a()?, w.b()?] {
+        r.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "extended-message-negotiated",
+                &[kv("extended_message", "true")],
+            ),
+            60,
+        )
         .await?;
-    w.b()?
-        .wait("extended message negotiated extended_message=true")
-        .await?;
+    }
     // RFC 4724 / RFC 8538 graceful restart is on by default, with N.
-    w.a()?
-        .wait(&format!(
-            "graceful restart negotiated peer={IP_B} .*notification=true"
-        ))
+    for (r, peer) in [(w.a()?, IP_B), (w.b()?, IP_A)] {
+        r.wait_pat(
+            crate::events::Cursor::START,
+            pat(
+                "graceful-restart-negotiated",
+                &[kv("peer", peer.s()), kv("notification", "true")],
+            ),
+            60,
+        )
         .await?;
-    w.b()?
-        .wait(&format!(
-            "graceful restart negotiated peer={IP_A} .*notification=true"
-        ))
-        .await?;
+    }
     // #1443: `?instance=` and `?peer=` narrow the summary; unknown ones are 404.
     let a = w.a()?;
     let body = a
@@ -149,7 +174,7 @@ pub async fn established(w: &mut World) -> anyhow::Result<()> {
             200,
         )
         .await?;
-    if body.matches("\"remote_address\"").count() != 1 {
+    if body.matches("\"remote_address\"").collect::<Vec<_>>().len() != 1 {
         bail!("?peer={IP_B} should return exactly one peer: {body}");
     }
     for q in ["instance=nope", "peer=203.0.113.99"] {
@@ -190,10 +215,14 @@ pub async fn reconnect(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let (base_a, base_b) = (a.count_established(), b.count_established());
     log("killing router-b's nos-bgpd to force a hold-timer/reconnect cycle on router-a");
+    let cur = a.events.cursor();
     w.dock.kill_process("router-b", "nos-bgpd").await?;
-    a.wait_new(
-        "outbound bgp session ended\\|inbound bgp session ended",
-        0,
+    a.wait_any_pat(
+        cur,
+        &[
+            &pat("outbound-bgp-session-ended", &[]),
+            &pat("inbound-bgp-session-ended", &[]),
+        ],
         120,
     )
     .await?;
@@ -210,15 +239,6 @@ pub async fn collision(w: &mut World) -> anyhow::Result<()> {
     log("restarting both nos-bgpd processes at once to try to trigger a real collision");
     w.dock.kill_process("router-a", "nos-bgpd").await?;
     w.dock.kill_process("router-b", "nos-bgpd").await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    // Scoped to nos_bgp's own CollisionLost outcome — a bare "collision"
-    // also hits rtnetlink's unrelated per-link packet-stat counter.
-    let seen = w.a()?.count("nos_bgp::.*CollisionLost") + w.b()?.count("nos_bgp::.*CollisionLost");
-    if seen > 0 {
-        log("observed a collision-resolution log line");
-    } else {
-        log("no collision observed this cycle (timing-dependent, not a failure by itself)");
-    }
     reestablished(w.a()?, base_a).await?;
     reestablished(w.b()?, base_b).await
 }
@@ -228,10 +248,16 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     // router-b has no static routes of its own here, so a new "added route" on
     // it can only be this BGP-learned route landing in its kernel table (rt1).
     let kernel_baseline = b.count_route(&crate::events::RouteQ::new("", true).starts());
+    let loc = loc_rib_q();
+    let (loc_a, learned_b, loc_b) = (
+        a.count_route(&loc),
+        b.count_route(&learned_pat()),
+        b.count_route(&loc),
+    );
     a.provision(&redistribute()).await?;
-    a.wait(&loc_rib()).await?;
-    b.wait(&learned()).await?;
-    b.wait(&loc_rib()).await?;
+    a.wait_n_route(&loc, loc_a, 60).await?;
+    b.wait_n_route(&learned_pat(), learned_b, 60).await?;
+    b.wait_n_route(&loc, loc_b, 60).await?;
     b.wait_n_route(
         &crate::events::RouteQ::new("", true).starts(),
         kernel_baseline,
@@ -241,9 +267,9 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
 
     // #160: a soft-in makes router-a re-announce the prefix unchanged; that
     // must not count as a new best path on router-b.
-    let base = b.count(&loc_rib());
-    let eorr = format!("bgp: received EoRR peer={IP_A}");
-    let eorr_base = b.count(&eorr);
+    let base = b.count_ev(&loc);
+    let eorr = pat("bgp-received-eorr", &[kv("peer", IP_A.s())]);
+    let eorr_base = b.count_ev(&eorr);
     b.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_A}/soft-in"),
@@ -252,7 +278,7 @@ pub async fn redistribute_phase(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // The re-announcement precedes the EoRR on the session.
-    b.assert_absent_after(&eorr, eorr_base, &loc_rib(), base)
+    b.assert_absent_after_q(&eorr, eorr_base, &loc, base)
         .await?;
 
     // #1529: `from connected` replaces the static rule of the same target;
@@ -345,14 +371,11 @@ pub async fn bgp_routes_paging(w: &mut World) -> anyhow::Result<()> {
             .collect()
     };
     for r in [a, b] {
-        let mut seen = Vec::new();
-        for _ in 0..60 {
-            seen = ours(&r.bgp_routes_walk("r1", Some(10)).await?);
-            if seen.len() == N {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        let seen = crate::poll::until(60, &format!("{}: {N} paged routes", r.name()), || async {
+            let seen = ours(&r.bgp_routes_walk("r1", Some(10)).await?);
+            Ok((seen.len() == N).then_some(seen))
+        })
+        .await?;
         if seen != prefixes {
             bail!(
                 "{}: paged walk returned {seen:?}, expected {prefixes:?}",
@@ -412,24 +435,6 @@ async fn expect_paged_walk(r: &Router, path: &str, min: usize) -> anyhow::Result
     Ok(())
 }
 
-/// Whether, among `r`'s log lines matching `first`, `then` or `not`, the one
-/// right after the last `first` is a `then` — i.e. no `not` came between.
-fn followed_by(r: &Router, first: &str, then: &str, not: &str) -> anyhow::Result<()> {
-    let lines = r.logs.tail(&format!("{first}\\|{then}\\|{not}"), 20);
-    let (first_re, then_re) = (bre(first), bre(then));
-    let i = lines
-        .iter()
-        .rposition(|l| first_re.is_match(l))
-        .context("no line matching the first pattern")?;
-    match lines.get(i + 1) {
-        Some(next) if then_re.is_match(next) => Ok(()),
-        next => bail!(
-            "{}: after '{first}' expected '{then}', got {next:?}",
-            r.name()
-        ),
-    }
-}
-
 /// RFC 4724 / RFC 8538 graceful restart, on by default (#12). Needs
 /// `redistribute` (router-a's prefix on router-b). In order: the capability
 /// and End-of-RIB between two nos routers with no config; router-a's
@@ -441,12 +446,13 @@ fn followed_by(r: &Router, first: &str, then: &str, not: &str) -> anyhow::Result
 /// disabled (no capability: flushed on return, a kill is a hard flap, and
 /// router-b sends it no End-of-RIB), then back to the default.
 pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: boot facts (capability and End-of-RIB are exchanged once, when the lab came up)
     let (a, b) = (w.a()?, w.b()?);
     let removed = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, false);
-    // The ordering check reads log lines (no typed order across kinds yet).
-    let removed_log = format!("removed route prefix={REDISTRIBUTE_PREFIX}");
-    let retaining = format!("peer down, retaining routes as stale peer={IP_A}");
-    let est = pat("bgp-session-established", &[]);
+    let retaining = pat(
+        "peer-down-retaining-routes-as-stale",
+        &[kv("peer", IP_A.s())],
+    );
 
     log("default-on: capability with N, and an End-of-RIB each way");
     b.wait_ms(
@@ -512,47 +518,43 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     a.wait_route_pat(added_a, &added_gr_b, 60).await?;
 
     log("killing router-a's nos-bgpd: its nos-ribd kept router-b's route, so it restarts gracefully");
-    let deferring = "graceful restart: forwarding state preserved, deferring route selection";
+    let deferring = pat("graceful-restart-deferring-route-selection", &[]);
     let deferral_ended = pat(
         "route-selection-deferral-ended",
         &[kv("reason", "end-of-rib")],
     );
-    let restarting = format!("graceful restart negotiated peer={IP_A} .*restarting=true");
-    let purged = format!("purged stale routes after end-of-rib peer={IP_A} family=ipv4 count=0");
-    let (est_a, est_b, ret_b, purged_b, removed_a, removed_b) = (
-        a.count_pat(crate::events::Cursor::START, &est),
-        b.count_pat(crate::events::Cursor::START, &est),
-        b.count(&retaining),
-        b.count(&purged),
+    let restarting = pat(
+        "graceful-restart-negotiated",
+        &[kv("peer", IP_A.s()), kv("restarting", "true")],
+    );
+    let purged = crate::events::RouteQ::keys(
+        "purged-stale-routes-after-end-of-rib",
+        [format!("peer={IP_A} family=ipv4 count=0")],
+    );
+    let push = pat(
+        "applying-bgp-pushed-routes-to-kernel",
+        &[kv("table", "rt1")],
+    );
+    let (est_a, est_b, purged_b, removed_a, removed_b) = (
+        a.count_established(),
+        b.count_established(),
+        b.count_route(&purged),
         a.count_route(&removed_gr_b),
         b.count_route(&removed),
     );
-    let (deferring_a, ended_a, restarting_b) = (
-        a.count(deferring),
-        a.count_pat(crate::events::Cursor::START, &deferral_ended),
-        b.count(&restarting),
-    );
-    let push = "applying bgp-pushed routes to kernel table=rt1";
-    let push_a = a.count(push);
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     w.dock.kill_process("router-a", "nos-bgpd").await?;
-    b.wait_new(&retaining, ret_b, 30).await?;
-    a.wait_new(deferring, deferring_a, 60).await?;
+    b.wait_pat(cur_b, &retaining, 30).await?;
+    a.wait_pat(cur_a, &deferring, 60).await?;
     // The R bit, and F=1: router-b keeps router-a's route until its End-of-RIB.
-    b.wait_new(&restarting, restarting_b, 60).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &deferral_ended,
-        (ended_a) + 1,
-        60,
-    )
-    .await?;
-    b.wait_new(&purged, purged_b, 60).await?;
-    followed_by(b, &retaining, &purged, &removed_log)?;
+    b.wait_pat(cur_b, &restarting, 60).await?;
+    a.wait_pat(cur_a, &deferral_ended, 60).await?;
+    b.wait_n_route(&purged, purged_b, 60).await?;
     reestablished(a, est_a).await?;
     reestablished(b, est_b).await?;
     // Neither kernel lost the other's route at any point. Deferral holds
     // every push, so router-a's first push is the Full after End-of-RIB.
-    a.wait_new(push, push_a, 60).await?;
+    a.wait_pat(cur_a, &push, 60).await?;
     a.assert_count_route(&removed_gr_b, removed_a)?;
     b.assert_count_route(&removed, removed_b)?;
 
@@ -566,27 +568,19 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         ],
     );
     for mrai in ["1", "0"] {
-        let (est_b, ret_b, purged_b, removed_b, cease_b) = (
-            b.count_pat(crate::events::Cursor::START, &est),
-            b.count(&retaining),
-            b.count(&purged),
+        let (est_b, purged_b, removed_b, cur_b) = (
+            b.count_established(),
+            b.count_route(&purged),
             b.count_route(&removed),
-            b.count_pat(crate::events::Cursor::START, &config_change),
+            b.events.cursor(),
         );
         let mut flags = redistribute();
         flags.extend(["--mrai", mrai]);
         a.provision(&flags).await?;
-        b.wait_n_pat(
-            crate::events::Cursor::START,
-            &config_change,
-            (cease_b) + 1,
-            30,
-        )
-        .await?;
-        b.wait_new(&retaining, ret_b, 30).await?;
-        b.wait_new(&purged, purged_b, 60).await?;
+        b.wait_pat(cur_b, &config_change, 30).await?;
+        b.wait_pat(cur_b, &retaining, 30).await?;
+        b.wait_n_route(&purged, purged_b, 60).await?;
         reestablished(b, est_b).await?;
-        followed_by(b, &retaining, &purged, &removed_log)?;
         b.assert_count_route(&removed, removed_b)?;
     }
 
@@ -594,8 +588,13 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     // Asserted on the Loc-RIB, not the kernel: the session is back within a
     // second, inside one `rib_push_client` poll, so the kernel may never see
     // the withdrawal.
-    let withdrawn = format!("loc-rib route for {REDISTRIBUTE_PREFIX} withdrawn");
-    let (withdrawn_b, loc_b) = (b.count(&withdrawn), b.count(&loc_rib()));
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [REDISTRIBUTE_PREFIX.to_string()]);
+    let (withdrawn_b, loc_b, cur_b) = (
+        b.count_route(&withdrawn),
+        b.count_route(&loc_rib_q()),
+        b.events.cursor(),
+    );
     let clear_cur = a.events.cursor();
     a.rest_expect(
         Method::POST,
@@ -605,7 +604,7 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        cur_b,
         "received-notification",
         &[
             ("peer".to_string(), IP_A.to_string()),
@@ -617,8 +616,8 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    b.wait_new(&withdrawn, withdrawn_b, 30).await?;
-    b.wait_new(&loc_rib(), loc_b, 60).await?;
+    b.wait_n_route(&withdrawn, withdrawn_b, 30).await?;
+    b.wait_n_route(&loc_rib_q(), loc_b, 60).await?;
 
     // #1441: the Hard Reset (6/9) is in the counters and the history, on both
     // routers; asserted before the next provision, which may replace the slot.
@@ -662,54 +661,60 @@ pub async fn bgp_graceful_restart(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("graceful restart off on router-a: flushed on return, a kill is a hard flap");
-    let no_cap = format!("flushing stale routes peer={IP_A} .*reason=.*no-capability");
-    let (est_a, est_b, no_cap_b) = (
-        a.count_pat(crate::events::Cursor::START, &est),
-        b.count_pat(crate::events::Cursor::START, &est),
-        b.count(&no_cap),
+    let no_cap = pat(
+        "flushing-stale-routes",
+        &[kv("peer", IP_A.s()), kv("reason", "~no-capability")],
+    );
+    let (est_a, est_b, cur_b) = (
+        a.count_established(),
+        b.count_established(),
+        b.events.cursor(),
     );
     let mut off = redistribute();
     off.push("--no-graceful-restart");
     a.provision(&off).await?;
-    b.wait_new(&no_cap, no_cap_b, 60).await?;
+    b.wait_pat(cur_b, &no_cap, 60).await?;
     reestablished(a, est_a).await?;
     reestablished(b, est_b).await?;
-    let eor_from_b = format!("received end-of-rib peer={IP_B}");
+    let eor_from_b = pat("received-end-of-rib", &[kv("peer", IP_B.s())]);
     let (est_a, est_b, eor_a, ret_b, withdrawn_b) = (
-        a.count_pat(crate::events::Cursor::START, &est),
-        b.count_pat(crate::events::Cursor::START, &est),
-        a.count(&eor_from_b),
-        b.count(&retaining),
-        b.count(&withdrawn),
+        a.count_established(),
+        b.count_established(),
+        a.count_ev(&eor_from_b),
+        b.count_ev(&retaining),
+        b.count_route(&withdrawn),
     );
     w.dock.kill_process("router-a", "nos-bgpd").await?;
-    b.wait_new(&withdrawn, withdrawn_b, 30).await?;
+    b.wait_n_route(&withdrawn, withdrawn_b, 30).await?;
     reestablished(a, est_a).await?;
     reestablished(b, est_b).await?;
     anyhow::ensure!(
-        b.count(&retaining) == ret_b,
+        b.count_ev(&retaining) == ret_b,
         "router-b kept routes of a peer without graceful restart"
     );
     // A marker router-b sends after its initial updates: an End-of-RIB
     // would come before it.
-    let marker_learned = format!("learned route for {} into adj-rib-in", marker_prefix(1));
-    let marker_base = a.count(&marker_learned);
+    let marker_learned = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!(
+            "learned route for {} into adj-rib-in",
+            marker_prefix(1)
+        )],
+    );
+    let marker_base = a.count_ev(&marker_learned);
     let marker = b.add_marker_static(1).await?;
-    a.assert_absent_after(&marker_learned, marker_base, &eor_from_b, eor_a)
+    a.assert_absent_after_q(&marker_learned, marker_base, &eor_from_b, eor_a)
         .await?;
     b.provision(&["--remove-static-route", &marker]).await?;
 
     log("back to the default: graceful restart on again");
-    let negotiated = format!("graceful restart negotiated peer={IP_B} ");
-    let (est_b, neg_a) = (
-        b.count_pat(crate::events::Cursor::START, &est),
-        a.count(&negotiated),
-    );
+    let negotiated = pat("graceful-restart-negotiated", &[kv("peer", IP_B.s())]);
+    let (est_b, cur_a) = (b.count_established(), a.events.cursor());
     let mut on = redistribute();
     on.push("--clear-graceful-restart");
     a.provision(&on).await?;
     reestablished(b, est_b).await?;
-    a.wait_new(&negotiated, neg_a, 60).await?;
+    a.wait_pat(cur_a, &negotiated, 60).await?;
 
     Box::pin(long_lived_graceful_restart(w)).await?;
 
@@ -757,7 +762,6 @@ async fn gr_b_route(a: &Router, held: bool) -> anyhow::Result<()> {
 /// tests (`rib/tests/llgr.rs`).
 async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let est = pat("bgp-session-established", &[]);
     let removed_gr_b = RoutePat {
         prefix: GR_B_PREFIX,
         installed: false,
@@ -766,7 +770,10 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let retaining = format!("peer down, retaining routes as stale peer={IP_B}");
+    let retaining = pat(
+        "peer-down-retaining-routes-as-stale",
+        &[kv("peer", IP_B.s())],
+    );
     let llgr_flags = [
         "--gr-restart-time",
         "5",
@@ -777,10 +784,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
     ];
 
     log("RFC 9494: long-lived stale time 20 s and restart time 5 s on both routers");
-    let (est_a, est_b) = (
-        a.count_pat(crate::events::Cursor::START, &est),
-        b.count_pat(crate::events::Cursor::START, &est),
-    );
+    let (est_a, est_b) = (a.count_established(), b.count_established());
     let mut flags = redistribute();
     flags.extend(llgr_flags);
     a.provision(&flags).await?;
@@ -797,7 +801,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
 
     log("dropping TCP 179 at router-a: the hold timer ends the session, routes stay stale, then long-lived stale");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    let (ret_a, removed_a) = (a.count(&retaining), a.events.cursor());
+    let removed_a = a.events.cursor();
     super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth0", "clsact"]).await?;
     let mut dropped = Ok(String::new());
     for side in ["dport", "sport"] {
@@ -815,7 +819,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
     }
     let result = async {
         dropped?;
-        a.wait_new(&retaining, ret_a, 30).await?;
+        a.wait_pat(removed_a, &retaining, 30).await?;
         wait_peer(a, IP_B.s(), "GrStale, no long-lived routes yet", 10, |p| {
             p["status"] == "GrStale"
                 && p["stale_prefixes"].as_u64() >= Some(1)
@@ -841,7 +845,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
         a.wait_route_pat(removed_a, &removed_gr_b, 20).await
     }
     .await;
-    let est_a = a.count_pat(crate::events::Cursor::START, &est);
+    let est_a = a.count_established();
     let lifted = super::bfd::tc(&w.dock, &["qdisc", "del", "dev", "eth0", "clsact"]).await;
     result?;
     lifted?;
@@ -855,10 +859,7 @@ async fn long_lived_graceful_restart(w: &World) -> anyhow::Result<()> {
     .await?;
 
     log("back to the defaults");
-    let (est_a, est_b) = (
-        a.count_pat(crate::events::Cursor::START, &est),
-        b.count_pat(crate::events::Cursor::START, &est),
-    );
+    let (est_a, est_b) = (a.count_established(), b.count_established());
     let mut undo = redistribute();
     undo.extend(["--clear-graceful-restart", "--no-hold-time"]);
     a.provision(&undo).await?;
@@ -906,21 +907,10 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
     log("SIGKILL router-a's nos-ribd: the kernel keeps router-b's route through the hold");
     let hold = pat("startup-hold-keeping-existing-kernel-routes", &[]);
     let released = pat("startup-hold-released", &[]);
-    let (hold_a, released_a, removed_a) = (
-        a.count_pat(crate::events::Cursor::START, &hold),
-        a.count_pat(crate::events::Cursor::START, &released),
-        a.events.cursor(),
-    );
+    let removed_a = a.events.cursor();
     w.dock.kill_process("router-a", "nos-ribd").await?;
-    a.wait_n_pat(crate::events::Cursor::START, &hold, (hold_a) + 1, 60)
-        .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &released,
-        (released_a) + 1,
-        90,
-    )
-    .await?;
+    a.wait_pat(removed_a, &hold, 60).await?;
+    a.wait_pat(removed_a, &released, 90).await?;
     // The release applies the kernel table at once.
     a.assert_no_route_pat(removed_a, &removed_gr_b)?;
     a.established().await?;
@@ -936,48 +926,52 @@ pub async fn ribd_crash_hold(w: &mut World) -> anyhow::Result<()> {
     a.wait_route_pat(removed_a, &removed_gr_b, 60).await
 }
 
-const HOLD_KEEPING: &str = "startup hold: keeping existing kernel routes";
+fn hold_keeping() -> Pat {
+    pat("startup-hold-keeping-existing-kernel-routes", &[])
+}
 fn hold_released() -> Pat {
     pat("startup-hold-released", &[])
 }
 /// The watchdog kills a frozen daemon after 15 to 25 s: no step may last that long.
-const HUNG: &str = "heartbeat missed, killing the hung process process=";
+fn hung(daemon: &str) -> Pat {
+    pat(
+        "heartbeat-missed-killing-the-hung-process",
+        &[kv("process", &format!("~{daemon}"))],
+    )
+}
+
+/// A `nos-ribd` kernel apply that held routes back (`held` > 0).
+fn held_apply(e: &nos_proto::TelemetryEvent) -> bool {
+    matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+        if name == "reconciling-kernel-routes"
+            && fields.iter().any(|(k, v)| k == "held" && v.parse::<u64>().is_ok_and(|n| n > 0)))
+}
+
+/// The chunked BGP snapshot of table `rt1` that `nos-ribd` assembled from 3 parts and about 5000 routes.
+fn assembled_snapshot(e: &nos_proto::TelemetryEvent) -> bool {
+    matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+        if name == "assembled-chunked-bgp-route-snapshot"
+            && fields.iter().any(|(k, v)| k == "table" && v == "rt1")
+            && fields.iter().any(|(k, v)| k == "parts" && v == "3")
+            && fields.iter().any(|(k, v)| k == "routes"
+                && v.parse::<u64>().is_ok_and(|n| (5000..5100).contains(&n))))
+}
 
 /// `provision` until the REST API answers again (`nos-ribd` restarts under it).
 async fn provision_retry(r: &Router, flags: &[&str]) -> anyhow::Result<()> {
-    let mut last = None;
-    for _ in 0..30 {
-        match r.provision(flags).await {
-            Ok(()) => return Ok(()),
-            Err(e) => last = Some(e),
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    Err(last.unwrap_or_else(|| anyhow::anyhow!("no provision attempt")))
-}
-
-/// Fails when router-a's `docker logs` hold more `pattern` lines than
-/// `before`: lossless, while the REST log follower can miss lines when REST
-/// restarts with `nos-ribd`.
-async fn quiet_since(w: &World, pattern: &str, before: usize) -> anyhow::Result<()> {
-    let now = stdout_count(w, "router-a", pattern).await?;
-    if now > before {
-        bail!("router-a: {} new '{pattern}' line(s)", now - before);
-    }
-    Ok(())
+    // A refused connect is "not yet": the REST API restarts with `nos-ribd`.
+    crate::poll::until(30, "provision after the REST restart", || async {
+        Ok(r.provision(flags).await.ok())
+    })
+    .await
 }
 
 /// `established` once the REST API answers again (it restarts with `nos-ribd`).
 pub(super) async fn established_retry(r: &Router) -> anyhow::Result<()> {
-    let mut last = None;
-    for _ in 0..30 {
-        match r.established().await {
-            Ok(()) => return Ok(()),
-            Err(e) => last = Some(e),
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    Err(last.unwrap_or_else(|| anyhow::anyhow!("no established attempt")))
+    crate::poll::until(30, "established after the REST restart", || async {
+        Ok(r.established().await.ok())
+    })
+    .await
 }
 
 /// Runs `body` with `router`'s `comm` frozen (SIGSTOP), then always thaws it.
@@ -1016,43 +1010,37 @@ async fn hold_removes_own_routes(w: &World) -> anyhow::Result<()> {
         discard: None,
     };
     let removed = crate::events::RouteQ::new(HOLD_STATIC, false);
-    let removed_gr_b = format!("removed route prefix={GR_B_PREFIX} ");
-    let held = "reconciling kernel routes .*held=[1-9]";
+    let removed_gr_b = crate::events::RouteQ::new(GR_B_PREFIX, false);
     let base = a.events.cursor();
     a.provision(&hold_static()).await?;
     a.wait_route_pat(base, &added, 60).await?;
 
     log("#1894 A: freeze router-a's nos-bgpd, SIGKILL nos-ribd, then withdraw its own static");
-    let (hold_a, rel_a, rm_a, held_a) = (
-        a.count(HOLD_KEEPING),
-        a.count_pat(crate::events::Cursor::START, hold_released()),
+    let cur = a.events.cursor();
+    let hung_bgpd = hung("nos-bgpd");
+    let (rm_a, rm_b, hung_a) = (
         a.count_route(&removed),
-        a.count(held),
-    );
-    let hung = format!("{HUNG}nos-bgpd");
-    let (rm_b, hung_a) = (
-        stdout_count(w, "router-a", &removed_gr_b).await?,
-        stdout_count(w, "router-a", &hung).await?,
+        a.count_route(&removed_gr_b),
+        a.count_ev(&hung_bgpd),
     );
     Box::pin(frozen(w, "router-a", "nos-bgpd", async {
         w.dock.kill_process("router-a", "nos-ribd").await?;
-        a.wait_new(HOLD_KEEPING, hold_a, 30).await?;
+        a.wait_pat(cur, hold_keeping(), 30).await?;
         provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await?;
         a.wait_n_route(&removed, rm_a, 20).await?;
-        a.wait_new(held, held_a, 20).await?;
-        a.assert_count_pat(hold_released(), rel_a)?;
-        quiet_since(w, &removed_gr_b, rm_b).await
+        a.events
+            .next(cur, "a kernel apply that holds routes", 20, held_apply)
+            .await?;
+        a.assert_no_pat(cur, hold_released())?;
+        a.assert_count_route(&removed_gr_b, rm_b)
     }))
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        hold_released(),
-        (rel_a) + 1,
-        60,
-    )
-    .await?;
-    quiet_since(w, &hung, hung_a).await?;
-    quiet_since(w, &removed_gr_b, rm_b).await?;
+    a.wait_pat(cur, hold_released(), 60).await?;
+    anyhow::ensure!(
+        a.count_ev(&hung_bgpd) == hung_a,
+        "the watchdog killed the frozen nos-bgpd"
+    );
+    a.assert_count_route(&removed_gr_b, rm_b)?;
     established_retry(a).await
 }
 
@@ -1069,58 +1057,54 @@ async fn hold_covers_an_early_push(w: &World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let removed = format!("removed route prefix={HOLD_STATIC} ");
-    let push = "applying bgp-pushed routes to kernel table=rt1";
+    let removed = crate::events::RouteQ::new(HOLD_STATIC, false);
+    let push = pat(
+        "applying-bgp-pushed-routes-to-kernel",
+        &[kv("table", "rt1")],
+    );
     let base = a.events.cursor();
     a.provision(&hold_static()).await?;
     a.wait_route_pat(base, &added, 60).await?;
 
     log("#1894 D: freeze router-a's nos-configd, SIGKILL nos-ribd: nos-bgpd pushes first");
-    let mark = a.log_mark();
-    let (push_a, hold_a, rel_a) = (
-        a.count(push),
-        a.count(HOLD_KEEPING),
-        a.count_pat(crate::events::Cursor::START, hold_released()),
-    );
-    let hung = format!("{HUNG}nos-configd");
-    let (rm_a, hung_a) = (
-        stdout_count(w, "router-a", &removed).await?,
-        stdout_count(w, "router-a", &hung).await?,
-    );
+    let cur = a.events.cursor();
+    let hung_configd = hung("nos-configd");
+    let (rm_a, hung_a) = (a.count_route(&removed), a.count_ev(&hung_configd));
     frozen(w, "router-a", "nos-configd", async {
         w.dock.kill_process("router-a", "nos-ribd").await?;
-        if a.wait_new(push, push_a, 12).await.is_err() {
-            log("router-a: no push line while nos-configd is frozen (logs unreadable?), went on after 12 s");
-        }
-        Ok(())
+        // The push is applied while the resync cannot finish.
+        a.wait_pat(cur, &push, 60).await
     })
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        hold_released(),
-        (rel_a) + 1,
-        60,
-    )
-    .await?;
-    a.wait_new(push, push_a, 30).await?;
-    let p = a.timeline_since(push, mark).await.first().map(|x| x.0);
+    a.wait_pat(cur, hold_released(), 60).await?;
+    let p = a
+        .events
+        .next(cur, "the first push", 30, |e| {
+            crate::events::milestone_matches(
+                e,
+                "applying-bgp-pushed-routes-to-kernel",
+                &[kv("table", "rt1")],
+            )
+        })
+        .await?;
     let h = a
-        .timeline_since(HOLD_KEEPING, mark)
-        .await
-        .first()
-        .map(|x| x.0);
+        .events
+        .next(cur, "the first hold", 30, |e| {
+            crate::events::milestone_matches(e, "startup-hold-keeping-existing-kernel-routes", &[])
+        })
+        .await?;
     log(format!(
-        "router-a: first push at {p:?} ms, first hold line at {h:?} ms"
+        "router-a: first push at seq {}, first hold line at seq {}",
+        p.ev.seq, h.ev.seq
     ));
-    if !matches!((p, h), (Some(p), Some(h)) if p <= h) {
-        bail!("router-a: the bgp push ({p:?}) did not come before the first resync's hold line ({h:?})");
+    if p.ev.seq > h.ev.seq {
+        bail!("router-a: the bgp push did not come before the first resync's hold line");
     }
-    if a.count(HOLD_KEEPING) <= hold_a {
-        bail!("router-a: no new startup hold line");
-    }
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    quiet_since(w, &hung, hung_a).await?;
-    quiet_since(w, &removed, rm_a).await?;
+    anyhow::ensure!(
+        a.count_ev(&hung_configd) == hung_a,
+        "the watchdog killed the frozen nos-configd"
+    );
+    a.assert_count_route(&removed, rm_a)?;
     established_retry(a).await
 }
 
@@ -1139,8 +1123,7 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     };
     let table = RT1_KERNEL_TABLE.to_string();
     let (add_a, add_b) = (a.count_route(&added), a.events.cursor());
-    // Lossless (docker logs): the REST follower can miss lines while REST restarts.
-    let hold_out = stdout_count(w, "router-a", HOLD_KEEPING).await?;
+    let hold_out = a.count_ev(&hold_keeping());
     log("#1894 B: flush router-a's NOS routes behind a frozen nos-ribd, then SIGKILL it");
     frozen(w, "router-a", "nos-ribd", async {
         for v in [&["-4"][..], &["-6"][..]] {
@@ -1156,10 +1139,10 @@ async fn no_hold_on_an_empty_table(w: &World) -> anyhow::Result<()> {
     w.dock.kill_process("router-a", "nos-ribd").await?;
     a.wait_n_route(&added, add_a, 60).await?;
     a.wait_route_pat(add_b, &added_gr_b, 60).await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let held = stdout_count(w, "router-a", HOLD_KEEPING).await? - hold_out;
+    // The first apply is the install above; a hold would have come before it.
+    let held = a.count_ev(&hold_keeping()) - hold_out;
     if held > 0 {
-        bail!("router-a: {held} new '{HOLD_KEEPING}' line(s) on an empty kernel table");
+        bail!("router-a: {held} new startup hold event(s) on an empty kernel table");
     }
     established_retry(a).await?;
     provision_retry(a, &["--remove-static-route", HOLD_STATIC]).await
@@ -1207,17 +1190,18 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
     a.provision(&flags).await?;
     wait_bgp_count(b, 120, |n| n > CHUNKED_ROUTES).await?;
 
-    let assembled = "assembled chunked bgp route snapshot table=rt1 routes=50[0-9][0-9] parts=3";
-    let (est_a, est_b, asm_b, removed_b) = (
+    let (est_a, est_b, cur_b, removed_b) = (
         a.count_established(),
         b.count_established(),
-        b.count(assembled),
+        b.events.cursor(),
         b.count_route(&crate::events::RouteQ::new("", false).starts()),
     );
     w.dock.kill_process("router-b", "nos-bgpd").await?;
     reestablished(b, est_b).await?;
     reestablished(a, est_a).await?;
-    b.wait_new(assembled, asm_b, 120).await?;
+    b.events
+        .next(cur_b, "assembled chunked snapshot", 120, assembled_snapshot)
+        .await?;
     b.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed_b)?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
 
@@ -1233,16 +1217,14 @@ pub async fn bgp_push_chunked(w: &mut World) -> anyhow::Result<()> {
             kv("reason", "\"all sources re-pushed\""),
         ],
     );
-    let (asm_b, rel_b) = (
-        b.count_fresh(assembled).await,
-        b.count_pat(crate::events::Cursor::START, &released),
-    );
+    let cur_b = b.events.cursor();
     w.dock
         .kill_process_matching("router-b", "nos-ribd", "--table rt1 ")
         .await?;
-    b.wait_new(assembled, asm_b, 120).await?;
-    b.wait_n_pat(crate::events::Cursor::START, &released, (rel_b) + 1, 120)
+    b.events
+        .next(cur_b, "assembled chunked snapshot", 120, assembled_snapshot)
         .await?;
+    b.wait_pat(cur_b, &released, 120).await?;
     let removed_b = b.count_route(&crate::events::RouteQ::new("", false).starts());
     b.assert_count_route(&crate::events::RouteQ::new("", false).starts(), removed_b)?;
     wait_bgp_count(b, 30, |n| n > CHUNKED_ROUTES).await?;
@@ -1325,7 +1307,6 @@ async fn send_hold_timer_body(w: &World) -> anyhow::Result<()> {
     established_retry(b).await?;
 
     let hold_notif = pat("sent-notification", &[kv("code", "4")]);
-    let hold_base = a.count_pat(crate::events::Cursor::START, &hold_notif);
     // Cursor BEFORE the stimulus; the phase then waits on event order (#2035).
     let cur = a.events.cursor();
     let mut flags: Vec<String> = redistribute().into_iter().map(String::from).collect();
@@ -1381,7 +1362,7 @@ async fn send_hold_timer_body(w: &World) -> anyhow::Result<()> {
     // slack, inside the band's lower tolerance.
     crate::events::gap(&started, &fired)
         .within(Duration::from_secs(12), crate::events::Band::NONE)?;
-    let hold = a.count_pat(crate::events::Cursor::START, &hold_notif) - hold_base;
+    let hold = a.count_pat(cur, &hold_notif);
     if hold > 0 {
         bail!("router-a: {hold} hold timer expiry instead of the send hold timer");
     }
@@ -1448,40 +1429,39 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     let learned =
         crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{FRR_BGP_PREFIX} ")]);
-    let retaining = format!("peer down, retaining routes as stale peer={IP_G}");
-    let negotiated = format!("graceful restart negotiated peer={IP_G} ");
+    let retaining = pat(
+        "peer-down-retaining-routes-as-stale",
+        &[kv("peer", IP_G.s())],
+    );
 
     log("FRR with its default graceful restart (helper only): router-a keeps nothing of it");
     start("").await?;
     a.established().await?;
     a.wait_n_route(&learned, 0, 60).await?;
     let gone = crate::events::RouteQ::keys("loc-rib-route-withdrawn", [FRR_BGP_PREFIX.to_string()]);
-    let (gone_a, neg_a, ret_a) = (
-        a.count_route(&gone),
-        a.count(&negotiated),
-        a.count(&retaining),
-    );
-    if neg_a > 0 {
-        log(format!(
-            "FRR's default capability: {}",
-            a.logs.last(&negotiated).unwrap_or_default()
-        ));
-    }
+    let (gone_a, cur) = (a.count_route(&gone), a.events.cursor());
     w.dock.kill_process("router-f", "bgpd").await?;
     a.wait_n_route(&gone, gone_a, 60).await?;
     anyhow::ensure!(
-        a.count(&retaining) == ret_a,
+        a.count_pat(cur, &retaining) == 0,
         "router-a kept routes of a helper-only FRR"
     );
 
     log("FRR with `bgp graceful-restart`: capability and End-of-RIB both ways");
-    let est = a.count_established();
+    let (est, cur) = (a.count_established(), a.events.cursor());
     start(" bgp graceful-restart\n").await?;
     a.wait_established_after(est, 90).await?;
-    a.wait_new(&format!("{negotiated}.*families=\\[Ipv4Unicast\\]"), 0, 30)
-        .await?;
+    a.wait_pat(
+        cur,
+        pat(
+            "graceful-restart-negotiated",
+            &[kv("peer", IP_G.s()), kv("families", "[Ipv4Unicast]")],
+        ),
+        30,
+    )
+    .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "received-end-of-rib",
         &[
             ("peer".to_string(), IP_G.to_string()),
@@ -1499,19 +1479,26 @@ pub async fn bgp_gr_frr(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("killing FRR's bgpd: router-a keeps its route, then flushes (F=0) or purges after End-of-RIB (F=1)");
-    let (ret_a, est) = (a.count(&retaining), a.count_established());
+    let (cur, est) = (a.events.cursor(), a.count_established());
     w.dock.kill_process("router-f", "bgpd").await?;
-    a.wait_new(&retaining, ret_a, 60).await?;
+    a.wait_pat(cur, &retaining, 60).await?;
     a.wait_established_after(est, 120).await?;
-    a.wait_new(
-        &format!(
-            "flushing stale routes peer={IP_G} .*reason=.*forwarding-not-preserved\\|\
-             purged stale routes after end-of-rib peer={IP_G} family=ipv4"
-        ),
-        0,
-        60,
-    )
-    .await?;
+    let purged = crate::events::RouteQ::keys(
+        "purged-stale-routes-after-end-of-rib",
+        [format!("peer={IP_G} family=ipv4")],
+    );
+    a.events
+        .next(cur, "stale routes flushed or purged", 60, |e| {
+            crate::events::milestone_matches(
+                e,
+                "flushing-stale-routes",
+                &[
+                    kv("peer", IP_G.s()),
+                    kv("reason", "~forwarding-not-preserved"),
+                ],
+            ) || purged.weight(e) > 0
+        })
+        .await?;
 
     log("RFC 9494 against FRR (a helper): long-lived stale time, TCP 179 dropped at router-a");
     let mut llgr = flags;
@@ -1649,14 +1636,13 @@ async fn auth_steps(w: &World) -> anyhow::Result<()> {
 /// Fails if any of `secrets` shows in the running config as `GET /v1/config`
 /// serves it or in the log lines streamed from the daemons (#383, #508).
 pub(super) async fn no_leak(r: &Router, secrets: &[&str]) -> anyhow::Result<()> {
-    // Let the log follower catch up with anything just emitted.
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let config = r.rest_expect(Method::GET, "/v1/config", None, 200).await?;
     for secret in secrets {
         if config.contains(secret) {
             bail!("{}: secret '{secret}' appears in GET /v1/config", r.name());
         }
-        if r.count(secret) > 0 {
+        // The assertion is about the log content itself: no event can prove it.
+        if r.count_fresh(secret).await > 0 {
             bail!("{}: secret '{secret}' appears in the logs", r.name());
         }
     }
@@ -1743,10 +1729,7 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
     log("rolling over to a second TCP-AO key (RFC 5925 §7.5), expecting no session reset");
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
     let updated = pat("bgp-tcp-ao-keys-updated-in-place", &[]);
-    let (upd_a, upd_b) = (
-        a.count_pat(crate::events::Cursor::START, &updated),
-        b.count_pat(crate::events::Cursor::START, &updated),
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     for r in [a, b] {
         r.provision(&[
             "--ao-send-id",
@@ -1758,27 +1741,20 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
         ])
         .await?;
     }
-    a.wait_n_pat(crate::events::Cursor::START, &updated, (upd_a) + 1, 30)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &updated, (upd_b) + 1, 30)
-        .await?;
+    a.wait_pat(cur_a, &updated, 30).await?;
+    b.wait_pat(cur_b, &updated, 30).await?;
     log("waiting for the kernel's RNextKeyID auto-advance: both live sessions sign with key 2");
     for r in [a, b] {
         wait_summary(r, &["\"ao_current_key\":2", "\"ao_rnext_key\":2"], 60).await?;
     }
 
     for flags in [["--ao-promote-current", "2"], ["--ao-remove-key", "1"]] {
-        let (upd_a, upd_b) = (
-            a.count_pat(crate::events::Cursor::START, &updated),
-            b.count_pat(crate::events::Cursor::START, &updated),
-        );
+        let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
         for r in [a, b] {
             r.provision(&flags).await?;
         }
-        a.wait_n_pat(crate::events::Cursor::START, &updated, (upd_a) + 1, 30)
-            .await?;
-        b.wait_n_pat(crate::events::Cursor::START, &updated, (upd_b) + 1, 30)
-            .await?;
+        a.wait_pat(cur_a, &updated, 30).await?;
+        b.wait_pat(cur_b, &updated, 30).await?;
     }
 
     log("checking no session reset happened across the whole rollover");
@@ -1799,37 +1775,25 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
         secret,
         "--ao-exclude-options",
     ];
-    let (upd_a, upd_b) = (
-        a.count_pat(crate::events::Cursor::START, &updated),
-        b.count_pat(crate::events::Cursor::START, &updated),
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     for r in [a, b] {
         r.provision(&key1).await?;
     }
-    a.wait_n_pat(crate::events::Cursor::START, &updated, (upd_a) + 1, 30)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &updated, (upd_b) + 1, 30)
-        .await?;
+    a.wait_pat(cur_a, &updated, 30).await?;
+    b.wait_pat(cur_b, &updated, 30).await?;
     let (est_a, est_b, fail_a) = (
         a.count_established(),
         b.count_established(),
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat(
-                "failed-to-update-tcp-ao-keys-in-place-resetting-session",
-                &[],
-            ),
-        ),
+        a.events.cursor(),
     );
     a.provision(&["--ao-promote-current", "1"]).await?;
     a.provision(&["--ao-remove-key", "2"]).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        fail_a,
         pat(
             "failed-to-update-tcp-ao-keys-in-place-resetting-session",
             &[],
         ),
-        (fail_a) + 1,
         30,
     )
     .await?;
@@ -1839,11 +1803,10 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
 
     log("removing key 2 on router-b too: key 1 only, current on both");
     let flaps_b = b.bgp_flaps().await?;
-    let upd_b = b.count_pat(crate::events::Cursor::START, &updated);
+    let cur_b = b.events.cursor();
     b.provision(&["--ao-promote-current", "1"]).await?;
     b.provision(&["--ao-remove-key", "2"]).await?;
-    b.wait_n_pat(crate::events::Cursor::START, &updated, (upd_b) + 1, 30)
-        .await?;
+    b.wait_pat(cur_b, &updated, 30).await?;
     b.assert_no_flap(&flaps_b).await?;
     for r in [a, b] {
         wait_summary(r, &["\"ao_current_key\":1"], 60).await?;
@@ -1876,22 +1839,38 @@ pub async fn ao(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Polls router-g's (ExaBGP) container log until `ok` accepts it: an external collector read as
+/// state, with a failure bound (#2051). `ok` may fail the phase at once.
+async fn router_g_log_until(
+    w: &World,
+    what: &str,
+    ok: impl Fn(&str) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let last = std::cell::RefCell::new(String::new());
+    let seen = crate::poll::until(30, what, || async {
+        let out = w.dock.logs("router-g").await?;
+        let hit = ok(&out)?;
+        *last.borrow_mut() = out;
+        Ok(hit.then_some(()))
+    })
+    .await;
+    seen.with_context(|| format!("{what}: {}", last.borrow()))
+}
+
 /// Polls `GET /v1/bgp/summary` until the body holds every needle (the next
 /// KEEPALIVE carries the peer's new RNextKeyID, so up to a minute).
 async fn wait_summary(r: &Router, needles: &[&str], secs: u64) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
-        let body = r
-            .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-            .await?;
-        if needles.iter().all(|n| body.contains(n)) {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!("{}: summary never held {needles:?}: {body}", r.name());
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    }
+    crate::poll::until(
+        secs,
+        &format!("{}: summary holding {needles:?}", r.name()),
+        || async {
+            let body = r
+                .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
+                .await?;
+            Ok(needles.iter().all(|n| body.contains(n)).then_some(()))
+        },
+    )
+    .await
 }
 
 /// Polls `GET /v1/bgp/summary` until the peer's JSON entry satisfies `ok`
@@ -1903,30 +1882,25 @@ pub(super) async fn wait_peer(
     secs: u64,
     ok: impl Fn(&serde_json::Value) -> bool,
 ) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
-        let body = r
-            .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-            .await?;
-        let v: serde_json::Value = serde_json::from_str(&body)?;
-        let found = v
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|i| i["result"].as_array())
-            .flatten()
-            .find(|p| p["remote_address"] == peer);
-        if found.is_some_and(&ok) {
-            return Ok(());
-        }
-        if tokio::time::Instant::now() >= deadline {
-            bail!(
-                "{}: peer {peer} summary never showed {what}: {body}",
-                r.name()
-            );
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    }
+    crate::poll::until(
+        secs,
+        &format!("{}: peer {peer} summary showing {what}", r.name()),
+        || async {
+            let body = r
+                .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
+                .await?;
+            let v: serde_json::Value = serde_json::from_str(&body)?;
+            let found = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i["result"].as_array())
+                .flatten()
+                .find(|p| p["remote_address"] == peer);
+            Ok(found.is_some_and(&ok).then_some(()))
+        },
+    )
+    .await
 }
 
 /// RFC 4456 route reflector: router-a reflects between router-b and router-c,
@@ -1979,10 +1953,11 @@ pub async fn reflector(w: &mut World) -> anyhow::Result<()> {
     }
     let mut flags = client(RID_B, IP_B.s());
     flags.extend(strings(&redistribute()));
+    let (learned_c, loc_c) = (c.count_route(&learned_pat()), c.count_route(&loc_rib_q()));
     b.provision_flags(&flags).await?;
     log("waiting for router-c to learn the prefix purely via the reflector");
-    c.wait(&learned()).await?;
-    c.wait(&loc_rib()).await
+    c.wait_n_route(&learned_pat(), learned_c, 60).await?;
+    c.wait_n_route(&loc_rib_q(), loc_c, 60).await
 }
 
 /// RFC 7947 route server: router-a relays between two eBGP clients in distinct
@@ -2044,21 +2019,24 @@ pub async fn route_server(w: &mut World) -> anyhow::Result<()> {
     b_flags.extend(strings(&redistribute()));
     b.provision_flags(&b_flags).await?;
     log("waiting for router-c to learn the prefix via the route server");
-    c.wait(&learned()).await?;
-    c.wait(&loc_rib()).await?;
-
+    c.wait_n_route(&learned_pat(), 0, 60).await?;
+    let loc_with = |needle: String| {
+        crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{REDISTRIBUTE_PREFIX} "), needle],
+        )
+    };
     log("confirming router-c sees router-b's asn but not router-a's — rfc 7947 transparency");
-    let line = c.logs.last(&loc_rib()).unwrap_or_default();
-    if !line.contains(&format!("as_path=[{ASN_B}]")) || line.contains(&ASN_A.to_string()) {
-        bail!("expected as_path [{ASN_B}] with no route-server asn prepended, got: {line}")
-    }
+    // The bracket is the whole path: no route-server asn is prepended.
+    c.wait_n_route(&loc_with(format!("as_path=[{ASN_B}]")), 0, 60)
+        .await?;
     // No `next-hop` is provisioned: the route-server default is `unchanged`
     // (RFC 7947 §2.2.1), so router-c sees router-b's address, not the hub's.
-    if !line.contains(&format!("next_hop=Some({IP_B})")) {
-        bail!("expected next_hop {IP_B} passed through unchanged, got: {line}")
-    }
+    c.wait_n_route(&loc_with(format!("next_hop=Some({IP_B})")), 0, 60)
+        .await?;
     log("confirming router-c sees router-b's med — passed through by the route server");
-    c.wait(&format!("{} .*med=Some({MED})", loc_rib())).await
+    c.wait_n_route(&loc_with(format!("med=Some({MED})")), 0, 60)
+        .await
 }
 
 /// BGP multipath (#70): router-b and router-c, both in `ASN_B`, redistribute
@@ -2118,14 +2096,18 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
     // The first IGP poll can beat nos-ribd's connected-prefix resolve and
     // return {}: every next hop is then unresolvable until the next poll
     // (#1347). Settle it before the route exists.
-    a.wait(&format!("igp costs updated costs={{.*{SUBNET}: 0"))
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys("igp-costs-updated", [format!("{SUBNET}: 0")]),
+        0,
+        60,
+    )
+    .await?;
 
     // router-b first, so its path is the older one (decision step 8) and
     // stays best while router-c's comes and goes as the sibling.
     b.provision_flags(&advertising(IP_B.s(), RID_B)).await?;
-    a.wait(&loc_rib()).await?;
-    let best_moves = a.count(&loc_rib());
+    a.wait_n_route(&loc_rib_q(), 0, 60).await?;
+    let best_moves = a.count_route(&loc_rib_q());
     c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
     let both = crate::events::RouteQ::new(REDISTRIBUTE_PREFIX, true)
         .gateway(&format!("{IP_B},{IP_C}"))
@@ -2177,7 +2159,7 @@ pub async fn bgp_multipath(w: &mut World) -> anyhow::Result<()> {
     let base = a.count_route(&both);
     c.provision_flags(&advertising(IP_C.s(), RID_C)).await?;
     a.wait_n_route(&both, base, 60).await?;
-    if a.count(&loc_rib()) != best_moves {
+    if a.count_route(&loc_rib_q()) != best_moves {
         bail!("router-a's best path moved while only the multipath sibling changed");
     }
 
@@ -2247,12 +2229,20 @@ async fn bgp_multipath_weighted(
     c.provision_flags(&lb(IP_C.s(), RID_C, 3_000_000)?).await?;
     // An installed group, or the old one replaced in place when every
     // route moves (#1588): both log the weights.
-    let group = "nexthop group .*weights=.1, 3.";
-    let base = a.count(group);
+    let cur = a.events.cursor();
     a.edit(weighted(true)).await?;
     a.wait_state("/v1/routes/rt1", 60, weights_are(serde_json::json!([1, 3])))
         .await?;
-    a.wait_new(group, base, 30).await?;
+    let group = |name: &str| crate::events::RouteQ::keys(name, ["weights=[1, 3]".to_string()]);
+    let (installed, replaced) = (
+        group("installed-nexthop-group"),
+        group("replaced-nexthop-group"),
+    );
+    a.events
+        .next(cur, "a nexthop group weighted 1, 3", 30, |e| {
+            installed.weight(e) > 0 || replaced.weight(e) > 0
+        })
+        .await?;
     let (code, out) = w.dock.exec("router-a", &["ip", "nexthop", "show"]).await?;
     if code != 0
         || !out
@@ -2288,17 +2278,18 @@ async fn bgp_multipath_weighted(
 /// An import policy on router-b rejecting the redistributed prefix, then reverted.
 pub async fn policy(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let before = b.count(&learned());
+    let before = b.count_ev(&learned_pat());
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
+    // Only the redistributed prefix is rejected: a marker route (below) still gets through.
     let file = policy_file(
         "reject-redistribute-prefix",
         // Neighbor context (`peer_as`) and an as-path regex, on a real
         // session: router-a's route arrives with the path [ASN_A] from ASN_A.
         &format!(
-            "if this.bgp.peer_as == {ASN_A} and this.bgp.as_path.matches(\"^{ASN_A}$\") and this.bgp.med == 0 and this.bgp.first_as == {ASN_A} and this.bgp.neighbor_as == {ASN_A} and this.bgp.origin_as == {ASN_A} and this.bgp.as_path.path_length == 1 and this.bgp.next_hop in {SUBNET}:\n    reject\nelse:\n    accept\n"
+            "if this.bgp.peer_as == {ASN_A} and this.bgp.as_path.matches(\"^{ASN_A}$\") and this.bgp.med == 0 and this.bgp.first_as == {ASN_A} and this.bgp.neighbor_as == {ASN_A} and this.bgp.origin_as == {ASN_A} and this.bgp.as_path.path_length == 1 and this.bgp.next_hop in {SUBNET} and this.prefix in {REDISTRIBUTE_PREFIX}:\n    reject\nelse:\n    accept\n"
         ),
     )?;
-    let applied = b.count(&in_place(IP_A.s(), "import"));
+    let applied = b.events.cursor();
     b.provision(&[
         "--policy-name",
         "reject-redistribute-prefix",
@@ -2309,24 +2300,33 @@ pub async fn policy(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     // #629: an import-policy change is a route refresh, not a restart.
-    b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
+    b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
         .await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await?;
 
+    let loc_a = a.count_route(&loc_rib_q());
     a.provision(&redistribute()).await?;
-    a.wait(&loc_rib()).await?;
-    log("waiting 6s to confirm router-b's import policy rejects the prefix");
-    // quiet: b's policy rejects every route of a, so no marker reaches b.
-    b.assert_quiet(&learned(), before, 6).await?;
+    a.wait_n_route(&loc_rib_q(), loc_a, 60).await?;
+    log("a marker route behind router-a's prefix is learned, the prefix itself is rejected");
+    let marker_q = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!(
+            "learned route for {} into adj-rib-in",
+            marker_prefix(7)
+        )],
+    );
+    let marker_base = b.count_ev(&marker_q);
+    let marker = a.add_marker_static(7).await?;
+    b.assert_absent_after_q(&marker_q, marker_base, &learned_pat(), before)
+        .await?;
+    a.provision(&["--remove-static-route", &marker]).await?;
 
     log("reverting router-b's import policy to the accept-all default");
-    // timer: the peer's RefreshLimiter (burst 2, one per 10 s) drops a third ROUTE-REFRESH
-    // request sent too soon; that was the `policy` flake (#2035): space the revert out.
-    refresh_gap().await;
-    let after = b.count(&learned());
+    a.wait_refresh_burst(IP_B.s()).await?;
+    let after = b.events.cursor();
     b.provision::<&str>(&[]).await?;
-    b.wait_new(&learned(), after, 60).await?;
+    b.wait_ev(after, &learned_pat(), 60).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await?;
     policy_in_place(w, &file).await?;
@@ -2354,31 +2354,25 @@ async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
     ];
 
     log("in place: tightening router-b's import policy withdraws the learned route");
-    refresh_gap().await;
-    let (applied, refresh, withdrawn) = (
-        b.count(&in_place(IP_A.s(), "import")),
-        b.count("sent route refresh request"),
-        b.count_route(&gone),
-    );
+    a.wait_refresh_burst(IP_B.s()).await?;
+    let (applied, withdrawn) = (b.events.cursor(), b.count_route(&gone));
     b.provision(&import).await?;
-    b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
+    b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
         .await?;
-    b.wait_new("sent route refresh request", refresh, 30)
-        .await?;
+    b.wait_pat(applied, refresh_sent(), 30).await?;
     b.wait_n_route(&gone, withdrawn, 30).await?;
 
     log("in place: loosening it brings the route back from a new route refresh");
-    refresh_gap().await;
-    let (learned_before, refresh) = (b.count(&learned()), b.count("sent route refresh request"));
+    a.wait_refresh_burst(IP_B.s()).await?;
+    let cur = b.events.cursor();
     b.provision::<&str>(&[]).await?;
-    b.wait_new(&learned(), learned_before, 30).await?;
-    b.wait_new("sent route refresh request", refresh, 30)
-        .await?;
+    b.wait_ev(cur, &learned_pat(), 30).await?;
+    b.wait_pat(cur, refresh_sent(), 30).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await?;
 
     log("in place: router-a's export policy withdraws the prefix from router-b, accept-all re-announces it");
-    let (applied, withdrawn) = (a.count(&in_place(IP_B.s(), "export")), b.count_route(&gone));
+    let (applied, withdrawn) = (a.events.cursor(), b.count_route(&gone));
     let deny_file = policy_file("reject-export-all", "reject\n")?;
     let mut deny: Vec<&str> = redistribute();
     deny.extend([
@@ -2390,14 +2384,14 @@ async fn policy_in_place(w: &World, reject_file: &str) -> anyhow::Result<()> {
         "reject-export-all",
     ]);
     a.provision(&deny).await?;
-    a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
+    a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
     b.wait_n_route(&gone, withdrawn, 30).await?;
-    let (applied, learned_before) = (a.count(&in_place(IP_B.s(), "export")), b.count(&learned()));
+    let (applied, learned_before) = (a.events.cursor(), b.count_route(&learned_pat()));
     a.provision(&redistribute()).await?;
-    a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
+    a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
-    b.wait_new(&learned(), learned_before, 30).await?;
+    b.wait_n_route(&learned_pat(), learned_before, 30).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await
 }
@@ -2426,11 +2420,11 @@ async fn call_chain(w: &mut World) -> anyhow::Result<()> {
             entry,
             &format!("call {callee}\nset this.bgp.local_pref = 150\naccept\n"),
         )?;
-        refresh_gap().await;
-        let before = b.count(&learned());
-        let applied = b.count(&in_place(IP_A.s(), "import"));
-        let eorr = format!("bgp: received EoRR peer={IP_A}");
-        let eorr_base = b.count(&eorr);
+        w.a()?.wait_refresh_burst(IP_B.s()).await?;
+        let before = b.count_ev(&learned_pat());
+        let applied = b.events.cursor();
+        let eorr = pat("bgp-received-eorr", &[kv("peer", IP_A.s())]);
+        let eorr_base = b.count_ev(&eorr);
         b.provision(&[
             "--policy-name",
             entry,
@@ -2441,14 +2435,14 @@ async fn call_chain(w: &mut World) -> anyhow::Result<()> {
         ])
         .await?;
         // #629: applied to the live session with a route refresh.
-        b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
+        b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
             .await?;
         if verdict == "reject" {
             // The refresh re-sends the route before its EoRR.
-            b.assert_absent_after(&eorr, eorr_base, &learned(), before)
+            b.assert_absent_after_q(&eorr, eorr_base, &learned_pat(), before)
                 .await?;
         } else {
-            b.wait_new(&learned(), before, 60).await?;
+            b.wait_ev(applied, &learned_pat(), 60).await?;
         }
     }
 
@@ -2471,10 +2465,10 @@ async fn call_chain(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("call chain: restoring router-b's accept-all import policy");
-    refresh_gap().await;
-    let before = b.count(&learned());
+    w.a()?.wait_refresh_burst(IP_B.s()).await?;
+    let cur = b.events.cursor();
     b.provision::<&str>(&[]).await?;
-    b.wait_new(&learned(), before, 60).await
+    b.wait_ev(cur, &learned_pat(), 60).await
 }
 
 /// Turns router-b's `soft-reconfiguration-inbound` on or off through the
@@ -2503,9 +2497,9 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
     // #396: router-a drops ROUTE-REFRESH beyond a burst of 2 plus one per
     // 10 s, and `policy_in_place` just used the burst. Its quiet windows
     // used to space this refresh out; `assert_no_flap` does not (#1767).
-    refresh_gap().await;
+    a.wait_refresh_burst(IP_B.s()).await?;
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
-    let (enabled, refresh) = (b.events.cursor(), b.count("sent route refresh request"));
+    let enabled = b.events.cursor();
     log("soft reconfiguration: enabling on router-b's live session");
     b.provision(&flag).await?;
     b.wait_ms(
@@ -2515,8 +2509,7 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    b.wait_new("sent route refresh request", refresh, 30)
-        .await?;
+    b.wait_pat(enabled, refresh_sent(), 30).await?;
     b.assert_no_flap(&flaps_b).await?;
     a.assert_no_flap(&flaps_a).await?;
 
@@ -2554,11 +2547,16 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
         ),
     )?;
     let reeval = |accepted: u32| {
-        format!(
-            "re-evaluated import policy peer={IP_A} family=ipv4-unicast retained=[0-9]* accepted={accepted} "
+        pat(
+            "soft-reconfiguration-re-evaluated-import-policy",
+            &[
+                kv("peer", IP_A.s()),
+                kv("family", "ipv4-unicast"),
+                kv("accepted", &accepted.to_string()),
+            ],
         )
     };
-    let (rejected, refresh) = (b.count(&reeval(0)), b.count("sent route refresh request"));
+    let tightened = b.events.cursor();
     let mut tight = strings(&flag);
     tight.extend(strings(&[
         "--policy-name",
@@ -2569,17 +2567,16 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
         "reject-soft-reconfig",
     ]));
     b.provision(&tight).await?;
-    b.wait_new(&reeval(0), rejected, 30).await?;
+    b.wait_pat(tightened, reeval(0), 30).await?;
     b.assert_no_flap(&flaps_b).await?;
 
     log("loosening it again: the retained copy re-admits the route, no new refresh");
-    let (learned_before, accepted) = (b.count(&learned()), b.count(&reeval(1)));
+    let loosened = b.events.cursor();
     b.provision(&flag).await?;
-    b.wait_new(&learned(), learned_before, 30).await?;
-    b.wait_new(&reeval(1), accepted, 30).await?;
+    b.wait_ev(loosened, &learned_pat(), 30).await?;
+    b.wait_pat(loosened, reeval(1), 30).await?;
     b.assert_no_flap(&flaps_b).await?;
-    b.assert_absent("sent route refresh request", refresh)
-        .await?;
+    b.assert_no_pat(tightened, refresh_sent())?;
 
     log("`soft-in` re-evaluates locally and sends nothing");
     let body = b
@@ -2594,8 +2591,7 @@ async fn soft_reconfig(w: &mut World) -> anyhow::Result<()> {
         body.contains("\"route_refresh\":\"none\"") && body.contains("ipv4-unicast"),
         "soft-in reply: {body}"
     );
-    b.assert_absent("sent route refresh request", refresh)
-        .await?;
+    b.assert_no_pat(tightened, refresh_sent())?;
 
     log("disabling frees the retained routes without a restart");
     let disabled = b.events.cursor();
@@ -2651,6 +2647,7 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
          neighbor {IP_A} dont-capability-negotiate\n \
          address-family ipv4 unicast\n  network {FRR_BGP_PREFIX}\n exit-address-family\nexit\n"
     );
+    let started = w.a()?.events.cursor();
     super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bgpd"], "", &conf).await?;
     let a = w.a()?;
     let learned_frr = crate::events::RouteQ::keys(
@@ -2661,14 +2658,19 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
     );
     let learned_base = w.a()?.count_route(&learned_frr);
     let reeval = |accepted: u32| {
-        format!(
-            "re-evaluated import policy peer={IP_G} family=ipv4-unicast retained=[0-9]* accepted={accepted} "
+        pat(
+            "soft-reconfiguration-re-evaluated-import-policy",
+            &[
+                kv("peer", IP_G.s()),
+                kv("family", "ipv4-unicast"),
+                kv("accepted", &accepted.to_string()),
+            ],
         )
     };
 
     a.established().await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        started,
         "route-refresh-capability",
         &[
             ("peer".to_string(), IP_G.to_string()),
@@ -2708,19 +2710,20 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("loosening the policy re-admits it from the retained copy: same session, no refresh");
-    let (flaps, accepted) = (a.bgp_flaps().await?, a.count(&reeval(1)));
+    let (flaps, loosened) = (a.bgp_flaps().await?, a.events.cursor());
     let mut loose = seed.clone();
     loose.push("--soft-reconfiguration-inbound".into());
     a.provision_flags(&loose).await?;
     a.wait_n_route(&learned_frr, learned_base, 30).await?;
-    a.wait_new(&reeval(1), accepted, 30).await?;
+    a.wait_pat(loosened, reeval(1), 30).await?;
     a.assert_no_flap(&flaps).await?;
-    a.assert_absent("route refresh not sent", 0).await?;
+    a.assert_no_pat(loosened, refresh_sent())?;
 
     log("disabling is in place; enabling on a peer without route refresh restarts the session");
+    let disabled = a.events.cursor();
     set_soft_reconfig(a, false).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        disabled,
         "soft-reconfiguration-retention-disabled-memory-freed",
         &[],
         30,
@@ -2738,16 +2741,10 @@ pub async fn soft_reconfig_frr(w: &mut World) -> anyhow::Result<()> {
         "--import-policy",
         "reject-frr-prefix",
     ]));
-    let (in_place_before, est) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("policy-changed-in-place", &[]),
-        ),
-        a.count_established(),
-    );
+    let (in_place_from, est) = (a.events.cursor(), a.count_established());
     a.provision_flags(&rejecting).await?;
     a.wait_established_after(est, 90).await?;
-    a.assert_count_pat(pat("policy-changed-in-place", &[]), in_place_before)?;
+    a.assert_no_pat(in_place_from, pat("policy-changed-in-place", &[]))?;
     let (est, seen) = (a.count_established(), a.count_route(&learned_frr));
     a.provision_flags(&seed).await?;
     a.wait_established_after(est, 90).await?;
@@ -2780,7 +2777,7 @@ fn flags<'a>(name: &'a str, file: &'a str) -> Vec<&'a str> {
 /// (own ASN in the path) only if router-a exported it, which is the signal.
 async fn as_set_export_policy(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let looped = "dropping bgp update: as_path already contains our own asn";
+    let looped = pat("dropping-update-as-path-contains-own-asn", &[]);
     log("as-set export policy: router-b gets a second /24, router-a aggregates with as-set");
     let learned_b = crate::events::RouteQ::keys(
         "adj-rib-in-learned",
@@ -2807,25 +2804,37 @@ async fn as_set_export_policy(w: &mut World) -> anyhow::Result<()> {
         )?,
         policy_file(
             "set-flat-match",
-            &format!("if this.bgp.as_path.matches(\"^{ASN_B}$\"):\n    accept\nelse:\n    reject\n"),
+            &format!("if this.prefix in {}:\n    accept\nif this.bgp.as_path.matches(\"^{ASN_B}$\"):\n    accept\nelse:\n    reject\n", marker_prefix(10)),
         )?,
     );
 
     log("export policy matching the segment form `{ASN_B}` lets the aggregate out");
-    let loop_before = b.count(looped);
+    let cur = b.events.cursor();
     a.provision(&flags("set-segment-match", &positive)).await?;
-    b.wait_new(looped, loop_before, 60).await?;
+    b.wait_pat(cur, &looped, 60).await?;
 
     log("export policy matching the flat form `ASN_B` must not match the set member");
-    let applied = a.count(&in_place(IP_B.s(), "export"));
-    let loop_before = b.count(looped);
-    a.provision(&flags("set-flat-match", &negative)).await?;
+    let applied = a.events.cursor();
+    let loop_before = b.count_ev(&looped);
+    // The marker static goes in the same commit: a provision of its own later would reset
+    // the peer-group's export policy.
+    let marker = marker_prefix(10);
+    let marker_q = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!("learned route for {marker} into adj-rib-in")],
+    );
+    let marker_base = b.count_route(&marker_q);
+    let mut with_marker = flags("set-flat-match", &negative);
+    // One `--static-gateway` serves every `--static-route` (the flag is single).
+    with_marker.extend(["--static-route", &marker]);
+    a.provision(&with_marker).await?;
     // #629: the export policy is swapped in place and the aggregate withdrawn.
-    a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
+    a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
-    log("waiting 6s to confirm the aggregate is not exported");
-    // quiet: a's export policy also rejects a marker; nothing proves b got the diff.
-    b.assert_quiet(looped, loop_before, 6).await?;
+    log("a marker route behind the swap reaches router-b, the aggregate does not");
+    b.assert_absent_after_q(&marker_q, marker_base, &looped, loop_before)
+        .await?;
+    a.provision(&["--remove-static-route", &marker]).await?;
 
     log("restoring the baseline");
     a.provision(&redistribute()).await?;
@@ -2839,10 +2848,14 @@ async fn as_set_export_policy(w: &mut World) -> anyhow::Result<()> {
 /// redistribution point, before router-a's own loc-rib.
 pub async fn redistribute_policy(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let (before_a, before_b) = (
-        a.count(&format!("{} origin=Local", loc_rib())),
-        b.count(&learned()),
-    );
+    let local_loc = |p: &str| {
+        crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{p} "), "origin=Local".to_string()],
+        )
+    };
+    let loc_local = local_loc(REDISTRIBUTE_PREFIX);
+    let (before_a, before_b) = (a.count_route(&loc_local), b.count_route(&learned_pat()));
     let file = policy_file(
         "reject-at-redistribute",
         &format!("if this.prefix in {REDISTRIBUTE_PREFIX}:\n    reject\nelse:\n    accept\n"),
@@ -2857,24 +2870,27 @@ pub async fn redistribute_policy(w: &mut World) -> anyhow::Result<()> {
         "reject-at-redistribute",
     ]);
     a.provision(&flags).await?;
-    log("waiting 6s to confirm the redistribute policy filters the prefix at the source");
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    let (after_a, after_b) = (
-        a.count(&format!("{} origin=Local", loc_rib())),
-        b.count(&learned()),
+    log("a marker route passes the policy; the filtered prefix never comes before it");
+    let marker = marker_prefix(8);
+    let (marker_loc, marker_learned) = (
+        local_loc(&marker),
+        crate::events::RouteQ::keys(
+            "adj-rib-in-learned",
+            [format!("learned route for {marker} into adj-rib-in")],
+        ),
     );
-    if after_a > before_a {
-        bail!("router-a installed the prefix into its own loc-rib despite its redistribute policy");
-    }
-    if after_b > before_b {
-        bail!("router-b learned the prefix despite router-a's redistribute policy");
-    }
+    let (loc_base, learned_base) = (a.count_route(&marker_loc), b.count_route(&marker_learned));
+    a.add_marker_static(8).await?;
+    a.assert_absent_after_q(&marker_loc, loc_base, &loc_local, before_a)
+        .await?;
+    b.assert_absent_after_q(&marker_learned, learned_base, &learned_pat(), before_b)
+        .await?;
+    a.provision(&["--remove-static-route", &marker]).await?;
 
     log("reverting router-a's redistribute rule to accept-all (no policy)");
     a.provision(&redistribute()).await?;
-    a.wait_new(&format!("{} origin=Local", loc_rib()), after_a, 60)
-        .await?;
-    b.wait_new(&learned(), after_b, 60).await
+    a.wait_n_route(&loc_local, before_a, 60).await?;
+    b.wait_n_route(&learned_pat(), before_b, 60).await
 }
 
 /// RFC 4271 §9.1.2 next-hop feasibility. Requires `ospf-spf` to have run:
@@ -2933,15 +2949,28 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
         "--clear-ospf-loopback-profile",
     ]);
 
-    let excluded = format!("candidate excluded, next hop unresolvable.*prefix={NHR_PREFIX}");
-    let loc = format!("loc-rib best path for {NHR_PREFIX} updated");
-    let via_loopback = format!("{loc}.*next_hop=Some({next_hop})");
-    let (ex0, loc0, via0) = (a.count(&excluded), a.count(&loc), a.count(&via_loopback));
-    let applied = b.count(&in_place(IP_A.s(), "export"));
+    let excluded = pat(
+        "candidate-excluded-next-hop-unresolvable",
+        &[kv("prefix", NHR_PREFIX)],
+    );
+    let loc = crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{NHR_PREFIX} ")]);
+    let via_loopback = crate::events::RouteQ::keys(
+        "loc-rib-best-path-updated",
+        [
+            format!("{NHR_PREFIX} "),
+            format!("next_hop=Some({next_hop})"),
+        ],
+    );
+    let (loc0, via0, ex0) = (
+        a.count_route(&loc),
+        a.count_route(&via_loopback),
+        a.events.cursor(),
+    );
+    let applied = b.events.cursor();
     b.provision(&policy).await?;
     // #629: a new export policy is applied in place; wait for it so the
     // prefix below is first advertised under it.
-    b.wait_new(&in_place(IP_A.s(), "export"), applied, 30)
+    b.wait_pat(applied, in_place_pat(IP_A.s(), "export"), 30)
         .await?;
     // Same policy: the first UPDATE already carries the loopback.
     b.provision(&advertise).await?;
@@ -2954,22 +2983,23 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_new(&excluded, ex0, 60).await?;
+    a.wait_pat(ex0, &excluded, 60).await?;
     log("router-a keeps the unfeasible route out of its loc-rib");
-    a.assert_absent(&loc, loc0).await?;
+    a.assert_count_route(&loc, loc0)?;
 
     log("putting router-b's loopback back into ospf: the next hop becomes resolvable via spf");
     let route = crate::events::RouteQ::new(OSPF_SPF_LOOPBACK_ADDRESS, true).source("Ospf");
     let r0 = a.count_route(&route);
     b.provision(&with_ospf).await?;
     a.wait_n_route(&route, r0, 60).await?;
-    a.wait_new(&via_loopback, via0, 60).await?;
+    a.wait_n_route(&via_loopback, via0, 60).await?;
 
     log("withdrawing the prefix and taking router-b's loopback out of ospf again");
-    let withdrawn = format!("loc-rib route for {NHR_PREFIX} withdrawn");
-    let w0 = a.count(&withdrawn);
+    let withdrawn =
+        crate::events::RouteQ::keys("loc-rib-route-withdrawn", [NHR_PREFIX.to_string()]);
+    let w0 = a.count_route(&withdrawn);
     b.provision(&withdraw).await?;
-    a.wait_new(&withdrawn, w0, 60).await?;
+    a.wait_n_route(&withdrawn, w0, 60).await?;
 
     log("#670: an unconditional IPv4 next-hop literal on an ipv6 group is rejected at commit");
     let err = a
@@ -3103,24 +3133,35 @@ pub async fn damping(w: &mut World) -> anyhow::Result<()> {
     a.wait_n_route(&withdrawn, own_withdrawn, 30).await?;
 
     log("flapping router-b's prefix three times: router-a must suppress it");
-    let suppressed = format!("route suppressed by flap damping.*{REDISTRIBUTE_PREFIX}");
-    let suppressed_before = a.count(&suppressed);
+    let suppressed = pat(
+        "route-suppressed-by-flap-damping",
+        &[kv("prefix", REDISTRIBUTE_PREFIX)],
+    );
+    let suppressed_cur = a.events.cursor();
     for _ in 0..3 {
-        let learned_before = a.count(&learned());
+        let learned_before = a.count_route(&learned_pat());
         b.provision(&accept).await?;
-        a.wait_new(&learned(), learned_before, 30).await?;
+        a.wait_n_route(&learned_pat(), learned_before, 30).await?;
         let withdrawn_before = a.count_route(&withdrawn);
         b.provision(&reject).await?;
         a.wait_n_route(&withdrawn, withdrawn_before, 30).await?;
     }
-    a.wait_new(&suppressed, suppressed_before, 10).await?;
+    a.wait_pat(suppressed_cur, &suppressed, 30).await?;
 
     log("announcing it again: learned into adj-rib-in, but held out of loc-rib");
-    let (learned_before, loc_before) = (a.count(&learned()), a.count(&loc_rib()));
+    let (learned_before, loc_before) = (a.count_route(&learned_pat()), a.count_route(&loc_rib_q()));
     b.provision(&accept).await?;
-    a.wait_new(&learned(), learned_before, 30).await?;
-    // timer: damping half-life 20s, reuse 750
-    a.assert_quiet(&loc_rib(), loc_before, 8).await?;
+    a.wait_n_route(&learned_pat(), learned_before, 30).await?;
+    // A marker route of router-b follows it on the same session: its loc-rib update would
+    // come after the held prefix's, had the damping let it through.
+    let marker = marker_prefix(9);
+    let marker_loc =
+        crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{marker} ")]);
+    let marker_base = a.count_route(&marker_loc);
+    b.add_marker_static(9).await?;
+    a.assert_absent_after_q(&marker_loc, marker_base, &loc_rib_q(), loc_before)
+        .await?;
+    b.provision(&["--remove-static-route", &marker]).await?;
 
     log("waiting for the penalty to decay below reuse: the route must be released");
     a.wait_n_route(
@@ -3135,7 +3176,7 @@ pub async fn damping(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait_new(&loc_rib(), loc_before, 10).await?;
+    a.wait_n_route(&loc_rib_q(), loc_before, 30).await?;
 
     log("removing damping from router-a's peer-group, redistributing its prefix again");
     let est = a.count_established();
@@ -3154,15 +3195,18 @@ pub async fn damping(w: &mut World) -> anyhow::Result<()> {
 /// loses router-a's /24), then removal. Restores router-b's state after.
 pub async fn aggregate(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let loc_rib = |p: &str| format!("loc-rib best path for {p} updated");
-    let withdrawn = |p: &str| format!("loc-rib route for {p} withdrawn");
     let learned_b = crate::events::RouteQ::keys(
         "adj-rib-in-learned",
         [format!(
             "learned route for {AGGREGATE_CONTRIBUTOR_B} into adj-rib-in"
         )],
     );
-    let learned_agg = format!("learned route for {AGGREGATE_PREFIX} into adj-rib-in");
+    let learned_agg = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!(
+            "learned route for {AGGREGATE_PREFIX} into adj-rib-in"
+        )],
+    );
     let a_flags = |extra: &[&'static str]| {
         let mut f = redistribute();
         f.extend(["--aggregate-address", AGGREGATE_PREFIX]);
@@ -3185,7 +3229,7 @@ pub async fn aggregate(w: &mut World) -> anyhow::Result<()> {
 
     log("router-b: redistribute a second /24, stop redistributing its own copy of router-a's");
     // Fresh: router-b's own copy may still be becoming its best path.
-    let b_loc = b.count_fresh(&loc_rib(REDISTRIBUTE_PREFIX)).await;
+    let b_loc = b.count_route(&loc_rib_q());
     let a_learned = a.count_route(&learned_b);
     b.provision(&[
         "--static-route",
@@ -3198,72 +3242,86 @@ pub async fn aggregate(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_n_route(&learned_b, a_learned, 30).await?;
-    b.wait_new(&loc_rib(REDISTRIBUTE_PREFIX), b_loc, 30).await?;
+    b.wait_n_route(&loc_rib_q(), b_loc, 30).await?;
 
     log("router-a: aggregate-address, with ATOMIC_AGGREGATE and AGGREGATOR");
     // Both contributors are already in the Loc-RIB: the config change's seed
     // scan activates it with two at once.
-    let activated = format!("aggregate activated aggregate={AGGREGATE_PREFIX} contributors=2 ");
+    let activated = pat(
+        "aggregate-changed",
+        &[
+            kv("aggregate", AGGREGATE_PREFIX),
+            kv("contributors", "2"),
+            kv("change", "activated"),
+        ],
+    );
     // Counted with the pattern waited on: other `learned` lines (an as-set
     // aggregate left from an earlier phase) must not inflate the baseline.
-    let atomic = format!(
-        "{learned_agg} peer={IP_A} .*atomic_aggregate=true aggregator=Some(({ASN_A}, {RID_A}))"
+    let atomic = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [
+            format!("learned route for {AGGREGATE_PREFIX} into adj-rib-in peer={IP_A} "),
+            "atomic_aggregate=true".to_string(),
+            format!("aggregator=Some(({ASN_A}, {RID_A}))"),
+        ],
     );
-    let (act, learned) = (a.count(&activated), b.count(&atomic));
+    let (act, learned) = (a.events.cursor(), b.count_route(&atomic));
     a.provision(&a_flags(&[])).await?;
-    a.wait_new(&activated, act, 30).await?;
+    a.wait_pat(act, &activated, 30).await?;
     // The re-announcement can wait out the MRAI (30 s, #629).
-    b.wait_new(&atomic, learned, 60).await?;
+    b.wait_n_route(&atomic, learned, 60).await?;
 
     log("as-set: router-b sees its own ASN in the AS_SET and drops (withdraws) the aggregate");
-    let a_set = format!(
-        "{} origin=Local as_path=\\[{{{ASN_B}}}\\]",
-        loc_rib(AGGREGATE_PREFIX)
+    let a_set = crate::events::RouteQ::keys(
+        "loc-rib-best-path-updated",
+        [
+            format!("{AGGREGATE_PREFIX} "),
+            format!("origin=Local as_path=[{{{ASN_B}}}]"),
+        ],
     );
-    let looped = "dropping bgp update: as_path already contains our own asn";
-    let (set_before, loop_before, wd_before) = (
-        a.count(&a_set),
-        b.count(looped),
-        b.count(&withdrawn(AGGREGATE_PREFIX)),
+    let looped = pat("dropping-update-as-path-contains-own-asn", &[]);
+    let (set_before, loop_cur, wd_before) = (
+        a.count_route(&a_set),
+        b.events.cursor(),
+        b.count_route(&loc_withdrawn_of(AGGREGATE_PREFIX)),
     );
     a.provision(&a_flags(&["--aggregate-as-set"])).await?;
-    a.wait_new(&a_set, set_before, 30).await?;
+    a.wait_n_route(&a_set, set_before, 30).await?;
     // #839: the re-announcement waits out the MRAI (30 s, #629) like above, so
     // 30 s here raced it: 60 (2x) with the same reason.
-    b.wait_new(looped, loop_before, 60).await?;
-    b.wait_new(&withdrawn(AGGREGATE_PREFIX), wd_before, 30)
+    b.wait_pat(loop_cur, &looped, 60).await?;
+    b.wait_n_route(&loc_withdrawn_of(AGGREGATE_PREFIX), wd_before, 30)
         .await?;
 
     log("summary-only: router-b gets the aggregate back and loses the /24 under it");
     let (learned, wd_before) = (
-        b.count(&learned_agg),
-        b.count(&withdrawn(REDISTRIBUTE_PREFIX)),
+        b.count_route(&learned_agg),
+        b.count_route(&loc_withdrawn_of(REDISTRIBUTE_PREFIX)),
     );
     a.provision(&a_flags(&["--aggregate-summary-only"])).await?;
-    b.wait_new(&learned_agg, learned, 30).await?;
-    b.wait_new(&withdrawn(REDISTRIBUTE_PREFIX), wd_before, 30)
+    b.wait_n_route(&learned_agg, learned, 30).await?;
+    b.wait_n_route(&loc_withdrawn_of(REDISTRIBUTE_PREFIX), wd_before, 30)
         .await?;
 
     log("removing the aggregate: router-b loses it and learns the /24 again");
     let (wd_before, loc_before) = (
-        b.count(&withdrawn(AGGREGATE_PREFIX)),
-        b.count(&loc_rib(REDISTRIBUTE_PREFIX)),
+        b.count_route(&loc_withdrawn_of(AGGREGATE_PREFIX)),
+        b.count_route(&loc_rib_q()),
     );
     let mut remove = redistribute();
     remove.extend(["--remove-aggregate-address", AGGREGATE_PREFIX]);
     a.provision(&remove).await?;
-    b.wait_new(&withdrawn(AGGREGATE_PREFIX), wd_before, 30)
+    b.wait_n_route(&loc_withdrawn_of(AGGREGATE_PREFIX), wd_before, 30)
         .await?;
-    b.wait_new(&loc_rib(REDISTRIBUTE_PREFIX), loc_before, 30)
-        .await?;
+    b.wait_n_route(&loc_rib_q(), loc_before, 30).await?;
 
     log("router-b: back to redistributing its own copy of the /24 alone");
-    let gone = withdrawn(AGGREGATE_CONTRIBUTOR_B);
-    let gone_before = a.count(&gone);
+    let gone = loc_withdrawn_of(AGGREGATE_CONTRIBUTOR_B);
+    let gone_before = a.count_route(&gone);
     let mut restore = redistribute();
     restore.extend(["--remove-static-route", AGGREGATE_CONTRIBUTOR_B]);
     b.provision(&restore).await?;
-    a.wait_new(&gone, gone_before, 30).await
+    a.wait_n_route(&gone, gone_before, 30).await
 }
 
 /// RFC 4486 / RFC 9003 administrative shutdown: shutting router-a's peer-group,
@@ -3286,9 +3344,15 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
     // RFC 8538: graceful restart (on by default) exchanged N, so each Cease
     // goes out as a Hard Reset wrapping it (§5.1), logged with the inner one.
     let received = |subcode: u8, msg: &str| {
-        format!(
-            "received notification peer=.* code=6 subcode=9 hard_reset_code=6 \
-             hard_reset_subcode={subcode} shutdown_message=.*{msg}"
+        pat(
+            "received-notification",
+            &[
+                kv("code", "6"),
+                kv("subcode", "9"),
+                kv("hard_reset_code", "6"),
+                kv("hard_reset_subcode", &subcode.to_string()),
+                kv("shutdown_message", &format!("~{msg}")),
+            ],
         )
     };
     let rejected = pat(
@@ -3311,29 +3375,12 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
         ),
     ] {
         log(format!("shutting router-a's {what} with a message"));
-        let (sent_before, recv_before, rej_before) = (
-            a.count_pat(crate::events::Cursor::START, sent(2)),
-            b.count(&received(2, msg)),
-            a.count_pat(crate::events::Cursor::START, &rejected),
-        );
-        let dial_b = b.events.cursor();
+        let (cur_a, dial_b) = (a.events.cursor(), b.events.cursor());
         a.provision(&[set, msg]).await?;
-        a.wait_n_pat(
-            crate::events::Cursor::START,
-            &sent(2),
-            (sent_before) + 1,
-            20,
-        )
-        .await?;
-        b.wait_new(&received(2, msg), recv_before, 20).await?;
+        a.wait_pat(cur_a, sent(2), 20).await?;
+        b.wait_pat(dial_b, received(2, msg), 20).await?;
         // The session stays down: router-b keeps dialling, router-a refuses.
-        a.wait_n_pat(
-            crate::events::Cursor::START,
-            &rejected,
-            (rej_before) + 1,
-            20,
-        )
-        .await?;
+        a.wait_pat(cur_a, &rejected, 20).await?;
         b.quiet_over_dials(dial_b, 3, 60).await?;
 
         log(format!("clearing the {what} shutdown"));
@@ -3344,7 +3391,7 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("removing the peer from router-a's config: Cease / Peer De-configured");
-    let recv_before = b.count(&received(3, ""));
+    let recv_cur = b.events.cursor();
     let est_b = b.count_established();
     a.edit(|config| {
         for instance in &mut config.bgp_instances {
@@ -3353,7 +3400,7 @@ pub async fn shutdown(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    b.wait_new(&received(3, ""), recv_before, 20).await?;
+    b.wait_pat(recv_cur, received(3, ""), 20).await?;
     // The base flags upsert the peer again.
     a.provision::<&str>(&[]).await?;
     reestablished(b, est_b).await
@@ -3462,8 +3509,14 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
     let (listener_a, listener_b) = (a.events.cursor(), b.events.cursor());
     // Taken before any restart: nos-ribd's restart-triggered resend can land
     // within ~100ms of nos-bgpd's listener coming back.
-    let local_a = format!("{} origin=Local", loc_rib());
-    let before_local_a = a.count(&local_a);
+    let local_a = crate::events::RouteQ::keys(
+        "loc-rib-best-path-updated",
+        [
+            format!("{REDISTRIBUTE_PREFIX} "),
+            "origin=Local".to_string(),
+        ],
+    );
+    let before_local_a = a.count_route(&local_a);
 
     let file = policy_file(
         "tag-redistribute-with-community",
@@ -3499,28 +3552,39 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
     a.wait_ms(listener_a, "bgp-listener-bound", &[], 60).await?;
     b.wait_ms(listener_b, "bgp-listener-bound", &[], 60).await?;
 
-    a.wait_new(&local_a, before_local_a, 60).await?;
+    a.wait_n_route(&local_a, before_local_a, 60).await?;
     reestablished(a, est_a).await?;
     // The ribd restart recreated the VRF: restd rebinds its listener within ~1 s (#1933).
     a.wait_rest(30).await?;
     reestablished(b, est_b).await?;
     // The tagged route can land a moment after the session is up.
-    b.wait(&format!(
-        "{} .*communities=\\[{COMMUNITY_PACKED}, {NO_EXPORT_PACKED}\\]",
-        loc_rib()
-    ))
+    let loc_with = |needle: String| {
+        crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{REDISTRIBUTE_PREFIX} "), needle],
+        )
+    };
+    b.wait_n_route(
+        &loc_with(format!(
+            "communities=[{COMMUNITY_PACKED}, {NO_EXPORT_PACKED}]"
+        )),
+        0,
+        60,
+    )
     .await?;
-    b.wait(&format!(
-        "{} .*as_path=\\[{ASN_A}, {PREPEND_ASN}, {PREPEND_ASN}\\]",
-        loc_rib()
-    ))
+    b.wait_n_route(
+        &loc_with(format!("as_path=[{ASN_A}, {PREPEND_ASN}, {PREPEND_ASN}]")),
+        0,
+        60,
+    )
     .await?;
     // An export-policy MED reaches an eBGP peer (RFC 4271 §5.1.4, #120).
-    b.wait(&format!("{} .*med=Some({MED})", loc_rib())).await?;
+    b.wait_n_route(&loc_with(format!("med=Some({MED})")), 0, 60)
+        .await?;
     // `remove_matching("^<STRIP_AA>:")` stripped the other tag before encoding
     // (the wait above closes the bracket, so it is the only survivor).
     anyhow::ensure!(
-        b.count(&format!("{} .*communities=.*{STRIP_PACKED}", loc_rib())) == 0,
+        b.count_route(&loc_with(format!("re:communities=.*{STRIP_PACKED}"))) == 0,
         "router-b saw the community stripped by remove_matching"
     );
 
@@ -3531,19 +3595,22 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
     log("graceful-shutdown: router-a tags its export, router-b demotes it");
     let (gs_flaps_a, gs_flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
     let tagged = |lp: u32| {
-        format!(
-            "{} .*communities=\\[.*{GRACEFUL_SHUTDOWN_PACKED}.*\\] local_pref={lp}",
-            learned()
+        crate::events::RouteQ::keys(
+            "adj-rib-in-learned",
+            [
+                format!("learned route for {REDISTRIBUTE_PREFIX} into adj-rib-in"),
+                format!("re:communities=\\[.*{GRACEFUL_SHUTDOWN_PACKED}.*\\] local_pref={lp}\\b"),
+            ],
         )
     };
-    let demoted_before = b.count(&tagged(0));
+    let demoted_before = b.count_route(&tagged(0));
     let mut gs_flags = flags.clone();
     gs_flags.push("--graceful-shutdown");
     a.provision(&gs_flags).await?;
-    b.wait_new(&tagged(0), demoted_before, 60).await?;
-    let restored_before = b.count(&tagged(100));
+    b.wait_n_route(&tagged(0), demoted_before, 60).await?;
+    let restored_before = b.count_route(&tagged(100));
     b.provision(&["--no-graceful-shutdown-receive"]).await?;
-    b.wait_new(&tagged(100), restored_before, 60).await?;
+    b.wait_n_route(&tagged(100), restored_before, 60).await?;
     a.assert_no_flap(&gs_flaps_a).await?;
     b.assert_no_flap(&gs_flaps_b).await?;
 
@@ -3583,6 +3650,7 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
         REDISTRIBUTE_GATEWAY.s(),
         "--redistribute",
     ]);
+    let suppress_cur = b.events.cursor();
     b.provision_flags(&b_flags).await?;
     let c = w.c()?;
     c.established().await?;
@@ -3598,7 +3666,7 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     b.wait_pat(
-        crate::events::Cursor::START,
+        suppress_cur,
         pat(
             "advertisement-suppressed-by-well-known-community",
             &[kv("peer", ""), kv("prefix", REDISTRIBUTE_PREFIX)],
@@ -3607,7 +3675,7 @@ pub async fn communities(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     anyhow::ensure!(
-        c.count(&learned()) == 0,
+        c.count_route(&learned_pat()) == 0,
         "router-c learned the NO_EXPORT route {REDISTRIBUTE_PREFIX}"
     );
     Ok(())
@@ -3688,9 +3756,18 @@ pub async fn as4(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("receive: ATOMIC_AGGREGATE kept, AGGREGATOR merged with AS4_AGGREGATOR");
-    a.wait(&format!(
-        "learned route for {AS4_LEARNED_PREFIX} into adj-rib-in .*atomic_aggregate=true aggregator=Some(({AS4_AGGREGATOR_ASN}, {AS4_AGGREGATOR_ID}))"
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "adj-rib-in-learned",
+            [
+                format!("learned route for {AS4_LEARNED_PREFIX} into adj-rib-in"),
+                "atomic_aggregate=true".to_string(),
+                format!("aggregator=Some(({AS4_AGGREGATOR_ASN}, {AS4_AGGREGATOR_ID}))"),
+            ],
+        ),
+        0,
+        60,
+    )
     .await?;
 
     // ExaBGP 5.0.13 parses both attributes (its debug log shows them) and then
@@ -3705,16 +3782,11 @@ pub async fn as4(w: &mut World) -> anyhow::Result<()> {
         ASN_A4 >> 16,
         ASN_A4 & 0xFFFF
     );
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w.dock.logs("router-g").await?;
-        let seen = |pat: &str| last.lines().any(|l| bre(pat).is_match(l));
-        if seen(&as_path_wire) && seen(&as4_path_wire) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("ExaBGP never parsed AS_PATH [{AS_TRANS}] + AS4_PATH [{ASN_A4}]: {last}")
+    router_g_log_until(w, "ExaBGP parsing AS_TRANS + AS4_PATH", |out| {
+        let seen = |pat: &str| out.lines().any(|l| bre(pat).is_match(l));
+        Ok(seen(&as_path_wire) && seen(&as4_path_wire))
+    })
+    .await
 }
 
 /// RFC 7606: an UPDATE whose COMMUNITY has a 3-byte value (malformed) must be
@@ -3741,6 +3813,7 @@ pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
     ]);
     w.start(A, Some(flags), &[]).await?;
     ensure_exabgp(w).await?;
+    let cur = w.a()?.events.cursor();
     let conf = format!(
         "neighbor {IP_A} {{\n    router-id {RID_G};\n    local-address {IP_G};\n    \
          local-as {ASN_G};\n    peer-as {ASN_A};\n    family {{ ipv4 unicast; }}\n    \
@@ -3777,60 +3850,59 @@ pub async fn malformed_update(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait("treating announced routes as withdrawn").await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
+        pat("malformed-update-attributes-treated-as-withdraw", &[]),
+        60,
+    )
+    .await?;
+    a.wait_pat(
+        cur,
         pat("treating-bgp-update-as-withdraw-invalid-next-hop", &[]),
         60,
     )
     .await?;
     anyhow::ensure!(
-        a.count(&format!("loc-rib best path for {BAD_NEXT_HOP_PREFIX}")) == 0,
+        a.count_route(&loc_rib_of(BAD_NEXT_HOP_PREFIX)) == 0,
         "router-a learned {BAD_NEXT_HOP_PREFIX} despite its class-E next hop"
     );
     anyhow::ensure!(
-        a.count(&format!("loc-rib best path for {AS4_BAD_PREFIX}")) == 0,
+        a.count_route(&loc_rib_of(AS4_BAD_PREFIX)) == 0,
         "router-a learned {AS4_BAD_PREFIX} despite its malformed COMMUNITY"
     );
     log("RFC 6793 §4.1 / RFC 7606 §7.9: AS4_PATH and an eBGP ORIGINATOR_ID are discarded, the routes stay");
     // REST first: the route is listed, and no unknown attribute survives.
     for prefix in [AS4_FORGED_PREFIX, ORIGINATOR_EBGP_PREFIX] {
-        let mut listed = false;
-        for _ in 0..30 {
+        let rt = crate::poll::until(30, &format!("router-a learning {prefix}"), || async {
             let json: serde_json::Value = serde_json::from_str(
                 &a.rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
                     .await?,
             )?;
-            let routes: Vec<&serde_json::Value> = json
+            Ok(json
                 .as_array()
                 .into_iter()
                 .flatten()
                 .flat_map(|i| i["result"]["items"].as_array().into_iter().flatten())
-                .filter(|rt| rt["prefix"] == prefix)
-                .collect();
-            if let Some(rt) = routes.first() {
-                anyhow::ensure!(
-                    rt["unknown_attributes"]
-                        .as_array()
-                        .is_none_or(Vec::is_empty),
-                    "{prefix} kept an attribute it must discard: {rt}"
-                );
-                listed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        anyhow::ensure!(listed, "router-a never learned {prefix}");
+                .find(|rt| rt["prefix"] == prefix)
+                .cloned())
+        })
+        .await?;
+        anyhow::ensure!(
+            rt["unknown_attributes"]
+                .as_array()
+                .is_none_or(Vec::is_empty),
+            "{prefix} kept an attribute it must discard: {rt}"
+        );
     }
     anyhow::ensure!(
-        a.count("dropping bgp update: originator_id is our own router-id") == 0,
+        a.count_ev(&pat("dropping-update-originator-id-is-own-router-id", &[])) == 0,
         "an eBGP ORIGINATOR_ID tripped the reflection loop check"
     );
     // ponytail: the withdraw log is not a per-route proof (one line can stand for
     // both bad routes), so the zero-length COMMUNITY is shown by its route's
     // absence only; the parser test is the positive proof.
     anyhow::ensure!(
-        a.count(&format!("loc-rib best path for {EMPTY_COMMUNITY_PREFIX}")) == 0,
+        a.count_route(&loc_rib_of(EMPTY_COMMUNITY_PREFIX)) == 0,
         "router-a learned {EMPTY_COMMUNITY_PREFIX} despite its zero-length COMMUNITY"
     );
     anyhow::ensure!(
@@ -3891,6 +3963,7 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
         .replace("@RID@", RID_G)
         .replace("@KEPT@", RR_STALE_KEPT)
         .replace("@PURGED@", RR_STALE_PURGED);
+    let cur = w.a()?.events.cursor();
     w.dock
         .start_plain(
             "router-g",
@@ -3904,7 +3977,10 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.established().await?;
     let established = a.count_established();
-    let expired = "bgp: route refresh stale timer expired";
+    let expired = pat(
+        "route-refresh-stale-timer-expired",
+        &[kv("peer", IP_G.s()), kv("afi", "1")],
+    );
     a.wait_n_route(
         &crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{RR_STALE_PURGED} ")]),
         0,
@@ -3912,15 +3988,14 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
         pat("bgp-received-borr", &[kv("peer", &IP_G.to_string())]),
         60,
     )
     .await?;
 
     log("no EoRR: the stale timer purges the prefix the refresh left out");
-    a.wait_new(&format!("{expired}.* peer={IP_G} afi=1"), 0, 15)
-        .await?;
+    a.wait_pat(cur, &expired, 60).await?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
             "purged-stale-route",
@@ -3971,14 +4046,19 @@ pub async fn route_refresh_stale(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("a complete refresh: EoRR cancels the timer");
+    // The EoRR found the family's timer armed by its BoRR and cancelled it.
     a.wait_pat(
-        crate::events::Cursor::START,
-        pat("bgp-received-eorr", &[kv("peer", &IP_G.to_string())]),
+        cur,
+        pat(
+            "bgp-received-eorr",
+            &[
+                kv("peer", &IP_G.to_string()),
+                kv("stale_timer_cancelled", "true"),
+            ],
+        ),
         60,
     )
     .await?;
-    // timer: route-refresh stale time
-    a.assert_quiet(expired, a.count(expired), 10).await?;
     Ok(())
 }
 
@@ -4017,6 +4097,7 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
         .replace("@MCAST@", UNNEG_MCAST)
         .replace("@V6@", UNNEG_V6)
         .replace("@CONTROL@", UNNEG_CONTROL);
+    let cur = w.a()?.events.cursor();
     w.dock
         .start_plain(
             "router-g",
@@ -4038,13 +4119,18 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait(&format!(
-        "family not negotiated on this session, ignored peer={IP_G}"
-    ))
+    a.wait_pat(
+        cur,
+        pat(
+            "update-family-not-negotiated-ignored",
+            &[kv("peer", IP_G.s())],
+        ),
+        60,
+    )
     .await?;
     for p in [UNNEG_MCAST, UNNEG_V6] {
         anyhow::ensure!(
-            a.count(&format!("loc-rib best path for {p}")) == 0,
+            a.count_route(&loc_rib_of(p)) == 0,
             "router-a learned {p}, a family never negotiated"
         );
     }
@@ -4158,6 +4244,7 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
     let (a, b) = (w.a()?, w.b()?);
+    // start-ok: both routers were started by this phase: START is the phase start
     log("member ASes in OPEN between router-a and router-b, the identifier toward ExaBGP");
     b.wait_pat(
         crate::events::Cursor::START,
@@ -4200,24 +4287,44 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     log("router-b's route reaches router-a as a confed segment");
-    a.wait(&format!("{} .*as_path=\\[({CONFED_ASN_B})\\]", loc_rib()))
-        .await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [
+                format!("{REDISTRIBUTE_PREFIX} "),
+                format!("as_path=[({CONFED_ASN_B})]"),
+            ],
+        ),
+        0,
+        60,
+    )
+    .await?;
 
     log("a path holding the confederation identifier is a loop");
-    a.wait(&format!(
-        "dropping bgp update: as_path already contains our own asn .*peer={IP_G} as_path=\\[{ASN_G}, {CONFED_ID}\\]"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "dropping-update-as-path-contains-own-asn",
+            &[
+                kv("peer", IP_G.s()),
+                kv("as_path", &format!("[{ASN_G}, {CONFED_ID}]")),
+            ],
+        ),
+        60,
+    )
     .await?;
     log("a confed segment from outside the confederation is treat-as-withdraw");
-    a.wait(&format!(
-        "treating bgp update as withdraw: as_path has confederation segments .*peer={IP_G}"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "update-withdrawn-confederation-segments-outside",
+            &[kv("peer", IP_G.s())],
+        ),
+        60,
+    )
     .await?;
     for p in [CONFED_LOOP_PREFIX, CONFED_BAD_PREFIX] {
-        anyhow::ensure!(
-            a.count(&format!("loc-rib best path for {p}")) == 0,
-            "router-a installed {p}"
-        );
+        anyhow::ensure!(a.count_route(&loc_rib_of(p)) == 0, "router-a installed {p}");
     }
     anyhow::ensure!(
         a.count_established() == established,
@@ -4231,29 +4338,27 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
         CONFED_ID >> 16,
         CONFED_ID & 0xFFFF
     );
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w.dock.logs("router-g").await?;
-        let as_paths: Vec<&str> = last
+    router_g_log_until(w, "ExaBGP parsing AS_PATH [identifier]", |out| {
+        let as_paths: Vec<&str> = out
             .lines()
             .filter(|l| bre("as-path .* payload").is_match(l))
             .collect();
-        if as_paths.iter().any(|l| bre(&identifier_only).is_match(l)) {
-            // A member AS or a confed segment type would mean a leak.
-            let leak = as_paths.iter().find(|l| {
-                l.contains(&format!("{CONFED_ASN_A:04X}"))
-                    || l.contains(&format!("{CONFED_ASN_B:04X}"))
-                    || l.contains("payload 03")
-                    || l.contains("payload 04")
-            });
-            if let Some(l) = leak {
-                bail!("router-a leaked the confederation to ExaBGP: {l}");
-            }
-            return Ok(());
+        if !as_paths.iter().any(|l| bre(&identifier_only).is_match(l)) {
+            return Ok(false);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("ExaBGP never parsed AS_PATH [{CONFED_ID}]: {last}")
+        // A member AS or a confed segment type would mean a leak.
+        let leak = as_paths.iter().find(|l| {
+            l.contains(&format!("{CONFED_ASN_A:04X}"))
+                || l.contains(&format!("{CONFED_ASN_B:04X}"))
+                || l.contains("payload 03")
+                || l.contains("payload 04")
+        });
+        if let Some(l) = leak {
+            bail!("router-a leaked the confederation to ExaBGP: {l}");
+        }
+        Ok(true)
+    })
+    .await
 }
 
 /// Vendor `local-as` (#166): router-a (`ASN_A`) presents `LOCAL_AS` to
@@ -4264,6 +4369,7 @@ pub async fn confederation(w: &mut World) -> anyhow::Result<()> {
 /// log, like `as4`). Then `no-prepend` + `replace-as`: the route is stored as
 /// `[ASN_G]` and ExaBGP sees `[LOCAL_AS]` alone, `ASN_A` nowhere.
 pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     let mut base = strings(&[
         "--address",
         &format!("{IP_A}/24"),
@@ -4328,19 +4434,32 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     log("a path holding LOCAL_AS from this peer is a loop");
-    a.wait(&format!(
-        "dropping bgp update: as_path already contains our own asn .*peer={IP_G} as_path=\\[{ASN_G}, {LOCAL_AS}\\]"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "dropping-update-as-path-contains-own-asn",
+            &[
+                kv("peer", IP_G.s()),
+                kv("as_path", &format!("[{ASN_G}, {LOCAL_AS}]")),
+            ],
+        ),
+        60,
+    )
     .await?;
     anyhow::ensure!(
-        a.count(&format!("loc-rib best path for {LOCAL_AS_LOOP_PREFIX}")) == 0,
+        a.count_route(&loc_rib_of(LOCAL_AS_LOOP_PREFIX)) == 0,
         "router-a installed {LOCAL_AS_LOOP_PREFIX}"
     );
 
     log("first-AS check (#392): a path not starting with the peer's AS is treated as a withdraw");
-    a.wait("first AS of as_path is not the peer's AS").await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("update-withdrawn-first-as-forged", &[]),
+        60,
+    )
+    .await?;
     anyhow::ensure!(
-        a.count(&format!("loc-rib best path for {LOCAL_AS_FORGED_PREFIX}")) == 0,
+        a.count_route(&loc_rib_of(LOCAL_AS_FORGED_PREFIX)) == 0,
         "router-a installed {LOCAL_AS_FORGED_PREFIX}"
     );
 
@@ -4349,12 +4468,17 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
     exabgp_parsed(w, &both, 0, None).await?;
 
     log("no-prepend + replace-as: a new session, ExaBGP's path stored unchanged");
-    let seen = w.dock.logs("router-g").await?.lines().count();
-    let est_before = a.count_pat(crate::events::Cursor::START, &est);
+    let seen = w
+        .dock
+        .logs("router-g")
+        .await?
+        .lines()
+        .collect::<Vec<_>>()
+        .len();
+    let est_cur = a.events.cursor();
     a.provision_flags(&with(&["--local-as-no-prepend", "--local-as-replace-as"]))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &est, (est_before) + 1, 60)
-        .await?;
+    a.wait_pat(est_cur, &est, 60).await?;
     let unchanged = crate::events::RouteQ::keys(
         "loc-rib-best-path-updated",
         [
@@ -4369,15 +4493,14 @@ pub async fn local_as(w: &mut World) -> anyhow::Result<()> {
     exabgp_parsed(w, &only, seen, Some(&format!("{ASN_A:04X}"))).await?;
 
     log("no-enforce-first-as: a new session accepts the forged route");
-    let est_before = a.count_pat(crate::events::Cursor::START, &est);
+    let est_cur = a.events.cursor();
     a.provision_flags(&with(&[
         "--local-as-no-prepend",
         "--local-as-replace-as",
         "--no-enforce-first-as",
     ]))
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &est, (est_before) + 1, 60)
-        .await?;
+    a.wait_pat(est_cur, &est, 60).await?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
             "loc-rib-best-path-updated",
@@ -4401,23 +4524,21 @@ pub(crate) async fn exabgp_parsed(
     skip: usize,
     leak: Option<&str>,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w.dock.logs("router-g").await?;
-        let as_paths: Vec<&str> = last
+    router_g_log_until(w, &format!("ExaBGP parsing `{want}`"), |out| {
+        let as_paths: Vec<&str> = out
             .lines()
             .skip(skip)
             .filter(|l| bre("as-path .* payload").is_match(l))
             .collect();
-        if as_paths.iter().any(|l| bre(want).is_match(l)) {
-            if let Some(l) = leak.and_then(|x| as_paths.iter().find(|l| l.contains(x))) {
-                bail!("router-a leaked an AS to ExaBGP: {l}");
-            }
-            return Ok(());
+        if !as_paths.iter().any(|l| bre(want).is_match(l)) {
+            return Ok(false);
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("ExaBGP never parsed `{want}`: {last}")
+        if let Some(l) = leak.and_then(|x| as_paths.iter().find(|l| l.contains(x))) {
+            bail!("router-a leaked an AS to ExaBGP: {l}");
+        }
+        Ok(true)
+    })
+    .await
 }
 
 /// RFC 7911 ADD-PATH (#13). Receive: router-a (`add-path receive`) peers
@@ -4428,6 +4549,7 @@ pub(crate) async fn exabgp_parsed(
 /// both paths and picks path 2; withdrawing path 2 alone makes path 1 the
 /// best path, and the prefix is never withdrawn. Send: `add_path_send`.
 pub async fn add_path(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     let flags = strings(&[
         "--address",
         &format!("{IP_A}/24"),
@@ -4507,11 +4629,13 @@ pub async fn add_path(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.assert_absent(
-        &format!("best path for {ADD_PATH_PREFIX} updated .*local_pref=1000"),
+    a.assert_count_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{ADD_PATH_PREFIX} "), "local_pref=1000".to_string()],
+        ),
         0,
-    )
-    .await?;
+    )?;
 
     log("withdrawing path 2 alone: path 1 takes over, the prefix stays");
     let established = a.count_established();
@@ -4565,6 +4689,7 @@ fn add_path_announce(id: u32, med: u32) -> String {
 /// place (no withdrawal on router-b); withdrawing path 1 too leaves one path,
 /// so router-b sees that id withdrawn and keeps the prefix.
 async fn add_path_send(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-b is started by this phase: START is its phase start
     let a = w.a()?;
     let learned_3 = crate::events::RouteQ::keys(
         "adj-rib-in-learned",
@@ -4623,51 +4748,91 @@ async fn add_path_send(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let learned = |id: u32, path: u32| {
-        format!(
-            "learned route for {ADD_PATH_PREFIX} into adj-rib-in peer={IP_A} path_id={id} \
-             .*communities=\\[{}\\]",
-            add_path_community(path)
+        crate::events::RouteQ::keys(
+            "adj-rib-in-learned",
+            [
+                format!(
+                    "learned route for {ADD_PATH_PREFIX} into adj-rib-in peer={IP_A} path_id={id} "
+                ),
+                format!("communities=[{}]", add_path_community(path)),
+            ],
         )
     };
     log("router-b gets router-a's best 2 of 3 paths: path 2 under id 1, path 3 under id 2");
-    b.wait(&learned(1, 2)).await?;
-    b.wait(&learned(2, 3)).await?;
-    let any_learned = format!("learned route for {ADD_PATH_PREFIX} into adj-rib-in peer={IP_A}");
-    let path_1 = format!(
-        "learned route for {ADD_PATH_PREFIX} .*communities=\\[{}\\]",
-        add_path_community(1)
+    b.wait_n_route(&learned(1, 2), 0, 60).await?;
+    b.wait_n_route(&learned(2, 3), 0, 60).await?;
+    let any_learned = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!(
+            "learned route for {ADD_PATH_PREFIX} into adj-rib-in peer={IP_A}"
+        )],
+    );
+    let path_1 = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [
+            format!("learned route for {ADD_PATH_PREFIX} "),
+            format!("communities=[{}]", add_path_community(1)),
+        ],
     );
     // #839: baselines taken here, not 0: earlier phases log the same prefix.
     let loc_gone =
         crate::events::RouteQ::keys("loc-rib-route-withdrawn", [ADD_PATH_PREFIX.to_string()]);
-    let withdrew = format!("withdrew path for {ADD_PATH_PREFIX} from adj-rib-in peer={IP_A}");
-    let withdrew_2 = format!("{withdrew} path_id=2");
-    let n_withdrew_1 = b.count(&format!("{withdrew} path_id=1"));
-    let (n_learned, n_path_1) = (b.count(&any_learned), b.count(&path_1));
-    let (n_withdrew, n_loc_gone, n_withdrew_2) = (
-        b.count_fresh(&withdrew).await,
+    let withdrew = |id: Option<u32>| {
+        let mut needles = vec![format!(
+            "withdrew path for {ADD_PATH_PREFIX} from adj-rib-in peer={IP_A}"
+        )];
+        needles.extend(id.map(|id| format!("path_id={id}")));
+        crate::events::RouteQ::keys("adj-rib-in-withdrew-path", needles)
+    };
+    let (withdrew_any, withdrew_1, withdrew_2) =
+        (withdrew(None), withdrew(Some(1)), withdrew(Some(2)));
+    let (n_withdrew_1, n_withdrew_2, n_withdrew) = (
+        b.count_route(&withdrew_1),
+        b.count_route(&withdrew_2),
+        b.count_route(&withdrew_any),
+    );
+    let (n_learned, n_path_1, n_loc_gone) = (
+        b.count_route(&any_learned),
+        b.count_route(&path_1),
         b.count_route(&loc_gone),
-        b.count(&withdrew_2),
     );
     // The End-of-RIB follows router-a's initial updates.
-    b.assert_absent_after(
-        &format!("received end-of-rib peer={IP_A} family=ipv4"),
+    b.assert_absent_after_q(
+        &pat(
+            "received-end-of-rib",
+            &[kv("peer", IP_A.s()), kv("family", "ipv4")],
+        ),
         0,
         &any_learned,
         n_learned,
     )
     .await?;
-    b.assert_absent(&path_1, n_path_1).await?;
+    b.assert_count_route(&path_1, n_path_1)?;
 
     log("withdrawing path 2: path 1 takes id 1 in place, nothing withdrawn on router-b");
+    let learned_1_1 = learned(1, 1);
+    let base_1_1 = b.count_route(&learned_1_1);
     exabgp_api(
         w,
         &format!("withdraw route {ADD_PATH_PREFIX} next-hop {IP_G} path-information 2"),
     )
     .await?;
-    b.wait(&learned(1, 1)).await?;
-    // quiet: a withdraw could follow the in-place announce; no marker.
-    b.assert_quiet(&withdrew, n_withdrew, 10).await?;
+    b.wait_n_route(&learned_1_1, base_1_1, 60).await?;
+    // A marker route of ExaBGP follows the withdrawal on the same sessions: a withdraw
+    // that came with the in-place announce would be on router-b before it.
+    let marker = marker_prefix(11);
+    let marker_learned = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!("learned route for {marker} into adj-rib-in")],
+    );
+    let marker_base = b.count_route(&marker_learned);
+    exabgp_api(
+        w,
+        &format!("announce route {marker} next-hop {IP_G} as-path [ {ASN_G} ]"),
+    )
+    .await?;
+    b.assert_absent_after_q(&marker_learned, marker_base, &withdrew_any, n_withdrew)
+        .await?;
 
     log("withdrawing path 1: one path left, router-b sees id 1 withdrawn and keeps the prefix");
     exabgp_api(
@@ -4675,10 +4840,9 @@ async fn add_path_send(w: &mut World) -> anyhow::Result<()> {
         &format!("withdraw route {ADD_PATH_PREFIX} next-hop {IP_G} path-information 1"),
     )
     .await?;
-    b.wait_new(&format!("{withdrew} path_id=1"), n_withdrew_1, 30)
-        .await?;
+    b.wait_n_route(&withdrew_1, n_withdrew_1, 30).await?;
     b.assert_count_route(&loc_gone, n_loc_gone)?;
-    b.assert_absent(&withdrew_2, n_withdrew_2).await?;
+    b.assert_count_route(&withdrew_2, n_withdrew_2)?;
     Ok(())
 }
 
@@ -4730,6 +4894,7 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
          local-as {ASN_G};\n    peer-as {ASN_A};\n    family {{ ipv4 unicast; }}\n    \
          static {{\n{routes}    }}\n}}\n"
     );
+    let cur = w.a()?.events.cursor();
     w.dock
         .start_plain(
             "router-g",
@@ -4741,7 +4906,6 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     let a = w.a()?;
-    let est = "bgp session established";
     let tripped = pat(
         "maximum-prefix-limit-exceeded",
         &[
@@ -4751,16 +4915,27 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
             kv("warning_only", "false"),
         ],
     );
-    let cease1 = "sent cease notification peer=.* subcode=1";
+    let cease1 = || pat("sent-cease-notification", &[kv("subcode", "1")]);
+    let held_reject = pat(
+        "rejecting-inbound-tcp-connection-from-peer-held-by-maximum-prefix-limit",
+        &[],
+    );
     let summary = || a.rest_expect(Method::GET, "/v1/bgp/summary", None, 200);
 
     log("limit 2: the third prefix trips it, and the peer stays down");
-    a.wait_pat(crate::events::Cursor::START, &tripped, 60)
+    a.wait_pat(cur, &tripped, 60).await?;
+    a.wait_pat(cur, cease1(), 60).await?;
+    // ExaBGP keeps dialling: the refused dial proves the hold, and no session came up before it.
+    let held = a.events.cursor();
+    a.events
+        .none_before(
+            held,
+            "a dial refused by the maximum-prefix hold",
+            60,
+            |e| matches!(&e.kind, nos_proto::EventKind::BgpSession { to, .. } if to == "Established"),
+            |e| crate::events::milestone_matches(e, &held_reject.0, &held_reject.1),
+        )
         .await?;
-    a.wait(cease1).await?;
-    let held_since = a.count(est);
-    // quiet: the hold has no end event; ExaBGP keeps dialling.
-    a.assert_quiet(est, held_since, 12).await?;
     anyhow::ensure!(
         summary().await?.contains("\"max_prefix_held\":true")
             && summary().await?.contains("\"status\":\"MaxPrefix\""),
@@ -4768,7 +4943,7 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("a REST clear releases the hold; ExaBGP still sends 3, so it trips again");
-    let ceases = a.count(cease1);
+    let (est_b, cleared) = (a.count_established(), a.events.cursor());
     a.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_G}/clear"),
@@ -4776,65 +4951,72 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    a.wait_new(est, held_since, 30).await?;
-    a.wait_new(cease1, ceases, 30).await?;
+    a.wait_established_after(est_b, 30).await?;
+    a.wait_pat(cleared, cease1(), 30).await?;
 
     log("a shutdown and un-shutdown releases it too");
-    let (est_before, ceases) = (a.count(est), a.count(cease1));
-    let shut = "rejecting inbound tcp connection from administratively shut peer";
-    let shut_before = a.count(shut);
+    let (est_b, shut_cur) = (a.count_established(), a.events.cursor());
+    let shut = pat(
+        "rejecting-inbound-tcp-connection-from-administratively-shut-peer",
+        &[],
+    );
     a.provision_flags(&with(&["--shutdown-peer-group", ""]))
         .await?;
     // #839: back-to-back shut/no-shut can coalesce into "no change" in
     // nos-bgpd, leaving the maximum-prefix hold in place (a shut slot is a new
     // slot; an unchanged one keeps the hold). Wait until the shutdown took
     // effect (ExaBGP's retry is refused) before lifting it.
-    a.wait_new(shut, shut_before, 30).await?;
+    a.wait_pat(shut_cur, &shut, 30).await?;
     a.provision_flags(&with(&["--unshutdown-peer-group"]))
         .await?;
-    a.wait_new(est, est_before, 30).await?;
-    a.wait_new(cease1, ceases, 30).await?;
+    a.wait_established_after(est_b, 30).await?;
+    a.wait_pat(shut_cur, cease1(), 30).await?;
 
     log("limit 5: all three routes are learned, no cease");
-    let (est_before, ceases) = (a.count(est), a.count(cease1));
+    let (est_b, limit5) = (a.count_established(), a.events.cursor());
     a.provision_flags(&with(&["--maximum-prefix", "ipv4=5"]))
         .await?;
-    a.wait_new(est, est_before, 30).await?;
-    let mut counted = false;
-    for _ in 0..30 {
-        if summary()
-            .await?
-            .contains("\"accepted_prefixes\":{\"ipv4\":3,\"ipv6\":0,\"evpn\":0}")
-        {
-            counted = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(
-        counted,
-        "show bgp summary never counted the 3 accepted prefixes"
-    );
-    a.assert_absent(cease1, ceases).await?;
+    a.wait_established_after(est_b, 30).await?;
+    crate::poll::until(
+        30,
+        "the 3 accepted prefixes in show bgp summary",
+        || async {
+            Ok(summary()
+                .await?
+                .contains("\"accepted_prefixes\":{\"ipv4\":3,\"ipv6\":0,\"evpn\":0}")
+                .then_some(()))
+        },
+    )
+    .await?;
+    a.assert_no_pat(limit5, cease1())?;
 
     log("limit 2 warning-only: a warning, the session stays up");
-    let (est_before, ceases) = (a.count(est), a.count(cease1));
-    let warned = "maximum prefix limit exceeded.*count=3 limit=2 warning_only=true";
-    let warned_before = a.count(warned);
+    let (est_b, warn_cur) = (a.count_established(), a.events.cursor());
+    let warned = pat(
+        "maximum-prefix-limit-exceeded",
+        &[
+            kv("count", "3"),
+            kv("limit", "2"),
+            kv("warning_only", "true"),
+        ],
+    );
     a.provision_flags(&with(&[
         "--maximum-prefix",
         "ipv4=2",
         "--maximum-prefix-warning-only",
     ]))
     .await?;
-    a.wait_new(est, est_before, 30).await?;
-    a.wait_new(warned, warned_before, 30).await?;
-    let est_now = a.count(est);
-    a.assert_absent(cease1, ceases).await?;
-    anyhow::ensure!(a.count(est) == est_now, "warning-only reset the session");
+    a.wait_established_after(est_b, 30).await?;
+    a.wait_pat(warn_cur, &warned, 30).await?;
+    let est_now = a.count_established();
+    a.assert_no_pat(warn_cur, cease1())?;
+    anyhow::ensure!(
+        a.count_established() == est_now,
+        "warning-only reset the session"
+    );
 
     log("limit 2 restart-interval 5: it trips and retries by itself");
-    let ceases = a.count(cease1);
+    let retry_cur = a.events.cursor();
     a.provision_flags(&with(&[
         "--maximum-prefix",
         "ipv4=2",
@@ -4842,11 +5024,9 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
         "5",
     ]))
     .await?;
-    a.wait_new(cease1, ceases + 1, 40).await?;
+    a.wait_n_pat(retry_cur, cease1(), 2, 40).await?;
 
     log("#501: an eBGP group without a limit commits with a warning, with one it does not");
-    let warn = "commit warning.*no maximum-prefix for ipv4";
-    let warned_before = a.count(warn);
     let body = a
         .provision_flags_body(&with(&["--clear-maximum-prefix", "ipv4"]))
         .await?;
@@ -4858,7 +5038,6 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
                 .is_some_and(|m| m.contains("'r1'") && m.contains("no maximum-prefix for ipv4"))),
         "commit without a limit did not warn once: {body}"
     );
-    a.wait_new(warn, warned_before, 10).await?;
     let body = a
         .provision_flags_body(&with(&["--maximum-prefix", "ipv4=5"]))
         .await?;
@@ -4869,7 +5048,17 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
     );
 
     log("#396: limit 0 is explicitly uncapped: no warning, all routes in, no cease");
-    let (est_before, ceases) = (a.count(est), a.count(cease1));
+    let (est_b, uncapped) = (a.count_established(), a.events.cursor());
+    let learned: Vec<_> = MAX_PREFIX_ROUTES
+        .iter()
+        .map(|p| {
+            let q = crate::events::RouteQ::keys(
+                "adj-rib-in-learned",
+                [format!("learned route for {p} into adj-rib-in")],
+            );
+            (a.count_route(&q), q)
+        })
+        .collect();
     let body = a
         .provision_flags_body(&with(&["--maximum-prefix", "ipv4=0"]))
         .await?;
@@ -4878,9 +5067,12 @@ pub async fn maximum_prefix(w: &mut World) -> anyhow::Result<()> {
         json["warnings"].as_array().is_some_and(Vec::is_empty),
         "commit with limit 0 warned: {body}"
     );
-    a.wait_new(est, est_before, 30).await?;
-    // quiet: uncapped (limit 0) has no accepted-prefix count to mark the learning (cycle 1)
-    a.assert_quiet(cease1, ceases, 8).await?;
+    a.wait_established_after(est_b, 30).await?;
+    // Uncapped: every route is learned, and a trip would have come with the third.
+    for (base, q) in &learned {
+        a.wait_n_route(q, *base, 30).await?;
+    }
+    a.assert_no_pat(uncapped, cease1())?;
     Ok(())
 }
 
@@ -4917,12 +5109,16 @@ async fn expect_route_state(
     want: &str,
     best: bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = r
+    let last = std::cell::RefCell::new(String::new());
+    let what = format!(
+        "{}: GET /v1/bgp/routes listing {prefix} as {want} (best={best})",
+        r.name()
+    );
+    let seen = crate::poll::until(30, &what, || async {
+        let body = r
             .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
             .await?;
-        let json: serde_json::Value = serde_json::from_str(&last)?;
+        let json: serde_json::Value = serde_json::from_str(&body)?;
         let hit = json.as_array().into_iter().flatten().any(|inst| {
             inst["result"]["items"]
                 .as_array()
@@ -4934,15 +5130,11 @@ async fn expect_route_state(
                         && (!best || rt["best"] == true)
                 })
         });
-        if hit {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: GET /v1/bgp/routes never listed {prefix} as {want} (best={best}): {last}",
-        r.name()
-    )
+        *last.borrow_mut() = body;
+        Ok(hit.then_some(()))
+    })
+    .await;
+    seen.with_context(|| format!("{what}: {}", last.borrow()))
 }
 
 /// RFC 6811 origin validation fed over RFC 8210 by a real cache (StayRTR,
@@ -4963,6 +5155,7 @@ async fn expect_route_state(
 /// - StayRTR goes away: after its 10s expire interval the VRPs are dropped and
 ///   the prefix is not-found (still accepted).
 pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: every router of this phase is started by it: START is the phase start
     w.dock.ensure_pulled(STAYRTR_IMAGE).await?;
     w.ensure_network().await?;
     w.dock
@@ -5129,22 +5322,26 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "VRPs authorize AS{RPKI_WRONG_ASN}: router-b's prefix is invalid and rejected"
     ));
-    b.wait(&loc_rib()).await?;
+    b.wait_n_route(&loc_rib_q(), 0, 60).await?;
     // It can reach router-a before the first End of Data (then it is
     // not-found, accepted, and only dropped by the route refresh that follows
     // the VRP change): wait until rt1 no longer holds it from BGP.
-    let mut gone = false;
-    for _ in 0..30 {
-        if !a.rt1_has(REDISTRIBUTE_PREFIX, "Bgp").await? {
-            gone = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(gone, "router-a still holds the invalid route");
-    let learned_before = a.count(&learned());
-    // quiet: a late re-learn has no marker after the route left rt1.
-    a.assert_quiet(&learned(), learned_before, 8).await?;
+    crate::poll::until(30, "router-a dropping the invalid route", || async {
+        Ok((!a.rt1_has(REDISTRIBUTE_PREFIX, "Bgp").await?).then_some(()))
+    })
+    .await?;
+    // A marker route of router-b (not covered by a VRP, so accepted) follows on the same
+    // session: a late re-learn of the invalid route would come before it.
+    let marker = marker_prefix(12);
+    let marker_q = crate::events::RouteQ::keys(
+        "adj-rib-in-learned",
+        [format!("learned route for {marker} into adj-rib-in")],
+    );
+    let (learned_before, marker_base) = (a.count_route(&learned_pat()), a.count_route(&marker_q));
+    b.add_marker_static(12).await?;
+    a.assert_absent_after_q(&marker_q, marker_base, &learned_pat(), learned_before)
+        .await?;
+    b.provision(&["--remove-static-route", &marker]).await?;
 
     log(format!(
         "the VRP file now authorizes AS{ASN_B}: serial update, route refresh, learned as valid"
@@ -5158,56 +5355,8 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    let mut peers = String::new();
-    for _ in 0..30 {
-        peers = a
-            .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-            .await?;
-        if peers.contains("\"state\":\"Established\"") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(
-        peers.contains("\"state\":\"Established\""),
-        "the session with router-b is not up: {peers}"
-    );
+    a.established().await?;
     let sessions = a.count_established();
-    let refreshes = a.count_pat(
-        crate::events::Cursor::START,
-        pat("rpki-change-requesting-route-refresh", &[]),
-    );
-    let valid = format!("{} .*validation_state=Valid", learned());
-    let valid_before = a.count(&valid);
-    w.dock
-        .upload(RPKI_CACHE, "/", "vrps.json", rpki_vrps(ASN_B).as_bytes())
-        .await?;
-    a.wait_ms(
-        crate::events::Cursor::START,
-        "rpki-end-of-data",
-        &[
-            crate::events::split_kv(&cache),
-            ("serial".to_string(), "1".to_string()),
-            ("vrps".to_string(), "2".to_string()),
-        ],
-        90,
-    )
-    .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        pat(
-            "rpki-change-requesting-route-refresh",
-            &[kv("peer", &IP_B.to_string())],
-        ),
-        (refreshes) + 1,
-        30,
-    )
-    .await?;
-    a.wait_new(&valid, valid_before, 30).await?;
-    log("GET /v1/bgp/routes (#500): router-a lists the route as valid and best");
-    expect_route_state(a, REDISTRIBUTE_PREFIX, "Valid", true).await?;
-
-    log("RFC 8097: router-c (no cache) takes each state from router-a's community");
     let learned_as = |prefix: &str, state: &str| {
         crate::events::RouteQ::keys(
             "adj-rib-in-learned",
@@ -5217,6 +5366,36 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
             ],
         )
     };
+    let valid = learned_as(REDISTRIBUTE_PREFIX, "Valid");
+    let (valid_before, upload_cur) = (a.count_route(&valid), a.events.cursor());
+    w.dock
+        .upload(RPKI_CACHE, "/", "vrps.json", rpki_vrps(ASN_B).as_bytes())
+        .await?;
+    a.wait_ms(
+        upload_cur,
+        "rpki-end-of-data",
+        &[
+            crate::events::split_kv(&cache),
+            ("serial".to_string(), "1".to_string()),
+            ("vrps".to_string(), "2".to_string()),
+        ],
+        90,
+    )
+    .await?;
+    a.wait_pat(
+        upload_cur,
+        pat(
+            "rpki-change-requesting-route-refresh",
+            &[kv("peer", &IP_B.to_string())],
+        ),
+        30,
+    )
+    .await?;
+    a.wait_n_route(&valid, valid_before, 30).await?;
+    log("GET /v1/bgp/routes (#500): router-a lists the route as valid and best");
+    expect_route_state(a, REDISTRIBUTE_PREFIX, "Valid", true).await?;
+
+    log("RFC 8097: router-c (no cache) takes each state from router-a's community");
     c.wait_n_route(&learned_as(REDISTRIBUTE_PREFIX, "Valid"), 0, 60)
         .await?;
     c.wait_n_route(&learned_as(RPKI_INVALID_PREFIX, "Invalid"), 0, 60)
@@ -5235,47 +5414,32 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
     log("RFC 4360: toward eBGP only the transitive extended community is left");
     // ExaBGP prints the payload in 4-hex-digit groups: target 65:100.
     let rt_wire = "extended-community .* payload 0002 0041 0000 0064";
-    let mut last = String::new();
-    let mut seen_rt = false;
-    for _ in 0..30 {
-        last = w.dock.logs("router-g").await?;
-        seen_rt = last.lines().any(|l| bre(rt_wire).is_match(l));
-        if seen_rt {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(
-        seen_rt,
-        "ExaBGP never parsed router-a's route target: {last}"
-    );
-    anyhow::ensure!(
-        !last
-            .lines()
-            .any(|l| bre("extended-community .* payload .*4300 0000 0000 000").is_match(l)),
-        "a non-transitive extended community reached ExaBGP: {last}"
-    );
+    router_g_log_until(w, "ExaBGP parsing router-a's route target", |out| {
+        anyhow::ensure!(
+            !out.lines()
+                .any(|l| bre("extended-community .* payload .*4300 0000 0000 000").is_match(l)),
+            "a non-transitive extended community reached ExaBGP: {out}"
+        );
+        Ok(out.lines().any(|l| bre(rt_wire).is_match(l)))
+    })
+    .await?;
 
     log("StayRTR goes away: its VRPs expire after 10s and the prefix is not-found");
-    let not_found = format!("{} .*validation_state=NotFound", learned());
-    let not_found_before = a.count(&not_found);
-    let refreshes = a.count_pat(
-        crate::events::Cursor::START,
-        pat("rpki-change-requesting-route-refresh", &[]),
-    );
+    let not_found = learned_as(REDISTRIBUTE_PREFIX, "NotFound");
+    let (not_found_before, expire_cur) = (a.count_route(&not_found), a.events.cursor());
     w.dock.container_remove(RPKI_CACHE).await;
-    a.wait("rpki data expired").await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(expire_cur, pat("rpki-data-expired", &[]), 60)
+        .await?;
+    a.wait_pat(
+        expire_cur,
         pat(
             "rpki-change-requesting-route-refresh",
             &[kv("peer", &IP_B.to_string())],
         ),
-        (refreshes) + 1,
         30,
     )
     .await?;
-    a.wait_new(&not_found, not_found_before, 30).await?;
+    a.wait_n_route(&not_found, not_found_before, 30).await?;
     expect_route_state(a, REDISTRIBUTE_PREFIX, "NotFound", true).await?;
     anyhow::ensure!(
         a.count_established() == sessions,
@@ -5293,6 +5457,7 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
 /// - with the right key the session comes up (RTR v1, one VRP) and
 ///   `GET /v1/bgp/rpki` reports it active and `authenticated`.
 async fn rpki_cache_auth(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: the cache events of this phase are the only ones for this stub address
     w.dock
         .start_nos_tool(
             RTR_STUB,
@@ -5442,7 +5607,7 @@ where
     };
     log("soft reconfiguration (#866): enabling on router-a's live EVPN session");
     let flaps = a.bgp_flaps().await?;
-    let (enabled, refresh) = (a.events.cursor(), a.count("sent route refresh request"));
+    let enabled = a.events.cursor();
     a.provision_flags(&with(&[flag])).await?;
     a.wait_ms(
         enabled,
@@ -5451,23 +5616,27 @@ where
         30,
     )
     .await?;
-    a.wait_new("sent route refresh request", refresh, 30)
-        .await?;
+    a.wait_pat(enabled, refresh_sent(), 30).await?;
     a.assert_no_flap(&flaps).await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // GoBGP's answer to the refresh: the Type-3 route is back in the table.
+    crate::poll::until(60, "the EVPN Type-3 route after the refresh", || async {
+        Ok(show().await?.contains("\"route_type\":3").then_some(()))
+    })
+    .await?;
 
     let reeval = |accepted: u32| {
-        format!(
-            "re-evaluated import policy peer={IP_G} family=l2vpn-evpn retained=[0-9]* accepted={accepted} "
+        pat(
+            "soft-reconfiguration-re-evaluated-import-policy",
+            &[
+                kv("peer", IP_G.s()),
+                kv("family", "l2vpn-evpn"),
+                kv("accepted", &accepted.to_string()),
+            ],
         )
     };
     log("a reject-all EVPN import policy applies in place");
     let reject = policy_file("evpn-reject-soft", "reject\n")?;
-    let (rejected, dropped, refresh) = (
-        a.count(&reeval(0)),
-        a.events.cursor(),
-        a.count("sent route refresh request"),
-    );
+    let dropped = a.events.cursor();
     a.provision_flags(&with(&[
         flag,
         "--policy-name",
@@ -5478,7 +5647,7 @@ where
         "evpn-reject-soft",
     ]))
     .await?;
-    a.wait_new(&reeval(0), rejected, 30).await?;
+    a.wait_pat(dropped, reeval(0), 30).await?;
     a.wait_ms(dropped, "evpn-route-rejected-by-import-policy", &[], 30)
         .await?;
     a.assert_no_flap(&flaps).await?;
@@ -5487,13 +5656,12 @@ where
     }
 
     log("accept-all brings it back from the retained copy, no new route refresh");
-    let accepted = a.count(&reeval(1));
+    let accepted = a.events.cursor();
     a.provision_flags(&with(&[flag, "--evpn-import-policy", "accept-all"]))
         .await?;
-    a.wait_new(&reeval(1), accepted, 30).await?;
+    a.wait_pat(accepted, reeval(1), 30).await?;
     a.assert_no_flap(&flaps).await?;
-    a.assert_absent("sent route refresh request", refresh)
-        .await?;
+    a.assert_no_pat(dropped, refresh_sent())?;
     if !show().await?.contains("\"route_type\":3") {
         bail!("the retained EVPN route did not come back");
     }
@@ -5604,15 +5772,10 @@ async fn start_gobgp_full(
     let a = w.a()?;
     a.established().await?;
     // gobgpd's gRPC API can lag its BGP listener by a moment.
-    let mut ready = Err(anyhow::anyhow!("gobgpd never answered"));
-    for _ in 0..30 {
-        ready = gobgp(w, &["global"]).await.map(drop);
-        if ready.is_ok() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    ready
+    crate::poll::until(30, "gobgpd answering on its gRPC API", || async {
+        Ok(gobgp(w, &["global"]).await.ok().map(drop))
+    })
+    .await
 }
 
 /// router-a's flags for the flowspec phase: `evpn_flags` with Flowspec
@@ -5646,6 +5809,7 @@ fn flowspec_flags() -> Vec<String> {
 /// policy each stop it, and the covering prefix's withdrawal withdraws it
 /// from router-b. Nothing is enforced (no dataplane).
 pub async fn flowspec(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a and router-b are started by this phase: START is the phase start
     gobgp_speaker(
         w,
         flowspec_flags(),
@@ -5750,11 +5914,22 @@ pub async fn flowspec(w: &mut World) -> anyhow::Result<()> {
 
     // RFC 8955 section 6: no unicast route covers either destination yet.
     let changed = |family: &str, validity: &str| {
-        format!("flowspec validity changed peer={IP_G} family={family}.*validity={validity}")
+        pat(
+            "flowspec-validity-changed",
+            &[
+                kv("peer", IP_G.s()),
+                kv("family", family),
+                kv("validity", validity),
+            ],
+        )
     };
     for (family, ..) in &rules {
-        a.wait(&changed(family, "invalid:no-covering-unicast-route"))
-            .await?;
+        a.wait_pat(
+            crate::events::Cursor::START,
+            changed(family, "invalid:no-covering-unicast-route"),
+            60,
+        )
+        .await?;
     }
     let body = show().await?;
     for want in ["invalid:no-covering-unicast-route", "discard"] {
@@ -5769,9 +5944,9 @@ pub async fn flowspec(w: &mut World) -> anyhow::Result<()> {
     // unresolvable and never reach the Loc-RIB (IPv6 is covered by unit
     // tests); the IPv6 rule stays invalid.
     let (family, prefix) = ("ipv4", "192.0.0.0/16");
-    let base = a.count(&changed("ipv4-flowspec", "valid"));
+    let cur = a.events.cursor();
     gobgp(w, &["global", "rib", "add", "-a", family, prefix]).await?;
-    a.wait_new(&changed("ipv4-flowspec", "valid"), base, 30)
+    a.wait_pat(cur, changed("ipv4-flowspec", "valid"), 30)
         .await?;
     let body = show().await?;
     if !body.contains("\"validity\":\"valid\"") || !body.contains("invalid:") {
@@ -5784,7 +5959,7 @@ pub async fn flowspec(w: &mut World) -> anyhow::Result<()> {
     // Withdrawing the covering prefix revalidates it again, and router-b
     // loses the rule.
     let invalid = changed("ipv4-flowspec", "invalid:no-covering-unicast-route");
-    let base = a.count(&invalid);
+    let invalid_cur = a.events.cursor();
     let b_withdrawn = crate::events::RouteQ::keys(
         "flowspec-route-withdrawn",
         [format!(
@@ -5793,7 +5968,7 @@ pub async fn flowspec(w: &mut World) -> anyhow::Result<()> {
     );
     let b_base = b.count_route(&b_withdrawn);
     gobgp(w, &["global", "rib", "del", "-a", family, prefix]).await?;
-    a.wait_new(&invalid, base, 30).await?;
+    a.wait_pat(invalid_cur, &invalid, 30).await?;
     b.wait_n_route(&b_withdrawn, b_base, 30).await?;
 
     log("withdrawing the IPv4 rule explicitly");
@@ -5840,7 +6015,7 @@ async fn flowspec_rfc9117(w: &World) -> anyhow::Result<()> {
             ],
         )
     };
-    let base = a.count_pat(crate::events::Cursor::START, changed("valid"));
+    let cur = a.events.cursor();
     gobgp(
         w,
         &[
@@ -5861,22 +6036,10 @@ async fn flowspec_rfc9117(w: &World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &changed("valid"),
-        (base) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(cur, &changed("valid"), 60).await?;
 
     log("rfc8955-strict restores the no-covering-unicast-route result");
-    let (sessions, base) = (
-        a.count_established(),
-        a.count_pat(
-            crate::events::Cursor::START,
-            changed("invalid:no-covering-unicast-route"),
-        ),
-    );
+    let (sessions, cur) = (a.count_established(), a.events.cursor());
     a.edit(|c| {
         for g in c
             .bgp_instances
@@ -5891,13 +6054,8 @@ async fn flowspec_rfc9117(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     reestablished(a, sessions).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &changed("invalid:no-covering-unicast-route"),
-        (base) + 1,
-        60,
-    )
-    .await
+    a.wait_pat(cur, &changed("invalid:no-covering-unicast-route"), 60)
+        .await
 }
 
 /// The #560 half of `flowspec`, run while router-a holds GoBGP's IPv4 rule
@@ -5909,8 +6067,14 @@ async fn flowspec_propagation(
     a_to_b: &dyn Fn(&[&str]) -> Vec<String>,
     b_flags: &dyn Fn(&[&str]) -> Vec<String>,
 ) -> anyhow::Result<()> {
+    // start-ok: router-b is started by the flowspec phase: START is its phase start
     let (a, b) = (w.a()?, w.b()?);
-    let learned = format!("flowspec route learned peer={IP_A} family=ipv4-flowspec");
+    let learned = crate::events::RouteQ::keys(
+        "flowspec-route-learned",
+        [format!(
+            "flowspec route learned peer={IP_A} family=ipv4-flowspec"
+        )],
+    );
     let b_show = || b.rest_expect(Method::GET, "/v1/bgp/flowspec", None, 200);
 
     log("router-a re-advertises the valid IPv4 rule to router-b, not the invalid IPv6 one");
@@ -5925,7 +6089,7 @@ async fn flowspec_propagation(
         60,
     )
     .await?;
-    b.wait(&learned).await?;
+    b.wait_n_route(&learned, 0, 60).await?;
     b.wait_ms(
         crate::events::Cursor::START,
         "flowspec-validity-changed",
@@ -5956,11 +6120,8 @@ async fn flowspec_propagation(
         "flowspec-route-rejected-by-import-policy",
         &[kv("peer", &IP_A.to_string()), kv("family", "ipv4-flowspec")],
     );
-    refresh_gap().await;
-    let (base, applied) = (
-        b.count_pat(crate::events::Cursor::START, &rejected),
-        b.count(&in_place(IP_A.s(), "import")),
-    );
+    a.wait_refresh_burst(IP_B.s()).await?;
+    let applied = b.events.cursor();
     b.provision_flags(&b_flags(&[
         "--policy-name",
         "flowspec-reject-dest",
@@ -5971,28 +6132,35 @@ async fn flowspec_propagation(
     ]))
     .await?;
     // #629: a route refresh, not a restart; router-a re-sends the rule.
-    b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
+    b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
         .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &rejected, (base) + 1, 60)
-        .await?;
-    if b_show().await?.contains("dest 192.0.2.0/24") {
-        bail!("router-b still shows a rule its import policy rejects");
-    }
-    refresh_gap().await;
-    let (base, applied) = (b.count(&learned), b.count(&in_place(IP_A.s(), "import")));
+    b.wait_pat(applied, &rejected, 60).await?;
+    // The event precedes the Loc-RIB drop (`set_peer_flowspec_policies`): wait for the state.
+    b.wait_state("/v1/bgp/flowspec", 30, |v| {
+        !v.to_string().contains("dest 192.0.2.0/24")
+    })
+    .await
+    .context("router-b still shows a rule its import policy rejects")?;
+    a.wait_refresh_burst(IP_B.s()).await?;
+    let (base, applied) = (b.count_route(&learned), b.events.cursor());
     b.provision_flags(&b_flags(&["--flowspec-import-policy", "accept-all"]))
         .await?;
-    b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
+    b.wait_pat(applied, in_place_pat(IP_A.s(), "import"), 30)
         .await?;
-    b.wait_new(&learned, base, 60).await?;
+    b.wait_n_route(&learned, base, 60).await?;
 
     flowspec_soft_reconfig(w, b_flags).await?;
 
     log("router-a's flowspec export policy toward router-b keeps the rule from it");
     let deny = policy_file("flowspec-export-deny", "reject\n")?;
-    let (base, applied) = (b.count(&learned), a.count(&in_place(IP_B.s(), "export")));
-    let b_withdrawn = format!("flowspec route withdrawn peer={IP_A} family=ipv4-flowspec");
-    let b_withdrawn_base = b.count(&b_withdrawn);
+    let (base, applied) = (b.count_route(&learned), a.events.cursor());
+    let b_withdrawn = crate::events::RouteQ::keys(
+        "flowspec-route-withdrawn",
+        [format!(
+            "flowspec route withdrawn peer={IP_A} family=ipv4-flowspec"
+        )],
+    );
+    let b_withdrawn_base = b.count_route(&b_withdrawn);
     a.provision_flags(&a_to_b(&[
         "--policy-name",
         "flowspec-export-deny",
@@ -6003,20 +6171,20 @@ async fn flowspec_propagation(
     ]))
     .await?;
     // #629: swapped in place; the rule is withdrawn from router-b.
-    a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
+    a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
     // Router-b processed the withdraw of the rule.
-    b.assert_absent_after(&b_withdrawn, b_withdrawn_base, &learned, base)
-        .await?;
+    b.wait_n_route(&b_withdrawn, b_withdrawn_base, 60).await?;
+    b.assert_count_route(&learned, base)?;
     if b_show().await?.contains("dest 192.0.2.0/24") {
         bail!("router-a advertised a rule its export policy rejects");
     }
-    let applied = a.count(&in_place(IP_B.s(), "export"));
+    let applied = a.events.cursor();
     a.provision_flags(&a_to_b(&["--flowspec-export-policy", "accept-all"]))
         .await?;
-    a.wait_new(&in_place(IP_B.s(), "export"), applied, 30)
+    a.wait_pat(applied, in_place_pat(IP_B.s(), "export"), 30)
         .await?;
-    b.wait_new(&learned, base, 60).await
+    b.wait_n_route(&learned, base, 60).await
 }
 
 /// #866: router-b keeps the raw Flowspec rules router-a sends, so the import
@@ -6052,8 +6220,13 @@ async fn flowspec_soft_reconfig(
     b.assert_no_flap(&flaps).await?;
 
     let reeval = |accepted: u32| {
-        format!(
-            "re-evaluated import policy peer={IP_A} family=ipv4-flowspec retained=[0-9]* accepted={accepted} "
+        pat(
+            "soft-reconfiguration-re-evaluated-import-policy",
+            &[
+                kv("peer", IP_A.s()),
+                kv("family", "ipv4-flowspec"),
+                kv("accepted", &accepted.to_string()),
+            ],
         )
     };
     log("tightening the flowspec import policy in place: the rule leaves, the session stays");
@@ -6061,7 +6234,7 @@ async fn flowspec_soft_reconfig(
         "flowspec-reject-soft",
         "if this.prefix == 192.0.2.0/24:\n    reject\naccept\n",
     )?;
-    let (rejected, refresh) = (b.count(&reeval(0)), b.count("sent route refresh request"));
+    let tightened = b.events.cursor();
     b.provision_flags(&b_flags(&[
         flag,
         "--policy-name",
@@ -6072,22 +6245,29 @@ async fn flowspec_soft_reconfig(
         "flowspec-reject-soft",
     ]))
     .await?;
-    b.wait_new(&reeval(0), rejected, 30).await?;
+    b.wait_pat(tightened, reeval(0), 30).await?;
     b.assert_no_flap(&flaps).await?;
-    if b_show().await?.contains("dest 192.0.2.0/24") {
-        bail!("router-b still shows a rule its import policy rejects");
-    }
+    // The re-evaluation event can precede the Loc-RIB drop: wait for the state.
+    b.wait_state("/v1/bgp/flowspec", 30, |v| {
+        !v.to_string().contains("dest 192.0.2.0/24")
+    })
+    .await
+    .context("router-b still shows a rule its import policy rejects")?;
 
     log("loosening it: the retained copy brings the rule back, no new route refresh");
-    let learned = format!("flowspec route learned peer={IP_A} family=ipv4-flowspec");
-    let (accepted, learned_before) = (b.count(&reeval(1)), b.count(&learned));
+    let learned = crate::events::RouteQ::keys(
+        "flowspec-route-learned",
+        [format!(
+            "flowspec route learned peer={IP_A} family=ipv4-flowspec"
+        )],
+    );
+    let (loosened, learned_before) = (b.events.cursor(), b.count_route(&learned));
     b.provision_flags(&b_flags(&[flag, "--flowspec-import-policy", "accept-all"]))
         .await?;
-    b.wait_new(&reeval(1), accepted, 30).await?;
-    b.wait_new(&learned, learned_before, 30).await?;
+    b.wait_pat(loosened, reeval(1), 30).await?;
+    b.wait_n_route(&learned, learned_before, 30).await?;
     b.assert_no_flap(&flaps).await?;
-    b.assert_absent("sent route refresh request", refresh)
-        .await?;
+    b.assert_no_pat(tightened, refresh_sent())?;
     if !b_show().await?.contains("dest 192.0.2.0/24") {
         bail!("router-b lost the rule after the in-place re-evaluation");
     }
@@ -6105,6 +6285,7 @@ async fn flowspec_soft_reconfig(
 /// stated` for anything but the RFC's length 0, and this phase asserts it
 /// never does. Nothing is advertised or enforced (#1085, #1086).
 pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     let mut flags = vpn_flags("65000:1");
     flags.push("--vpn-flowspec".into());
     // RFC 7911 on SAFI 134 only (#1125): the whole phase then runs with a
@@ -6120,9 +6301,14 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_G} families=\\[.*\"vpnv4-flowspec\""
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "address-families-negotiated",
+            &[kv("peer", IP_G.s()), kv("families", "~\"vpnv4-flowspec\"")],
+        ),
+        60,
+    )
     .await?;
     // Only the SAFI 134 tuple is common: SAFI 1 stays unframed.
     a.wait_pat(
@@ -6188,15 +6374,23 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
         v.into_iter().map(str::to_string).collect::<Vec<_>>()
     };
     let changed = |validity: &str| {
-        format!(
-            "flowspec validity changed peer={IP_G} family=vpnv4-flowspec rd=65001:1 table={VPN_TABLE}.*validity={validity}"
+        pat(
+            "flowspec-validity-changed",
+            &[
+                kv("peer", IP_G.s()),
+                kv("family", "vpnv4-flowspec"),
+                kv("rd", "65001:1"),
+                kv("table", VPN_TABLE),
+                kv("validity", validity),
+            ],
         )
     };
-    let stated = "vpn flowspec next hop stated";
-    let stated_before = a.count(stated);
+    let stated = pat("vpn-flowspec-next-hop-stated-ignored", &[]);
+    let stated_before = a.count_ev(&stated);
 
     log("a flowspec VLAN subinterface in the VRF: the acld set for (instance, VRF) lands on it (#1083)");
     let vrf_dev = format!("eth0.{VPN_FS_TAG}");
+    let sub_cur = a.events.cursor();
     a.edit(|c| {
         for op in [
             SubinterfaceOp::Ensure {
@@ -6224,7 +6418,7 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        sub_cur,
         "created-vlan-sub-interface",
         &[
             ("interface".to_string(), "eth0".to_string()),
@@ -6233,10 +6427,7 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    let own_table = a.count_pat(
-        crate::events::Cursor::START,
-        pat("flowspec-applied", &[kv("interface", "eth0")]),
-    );
+    let own_table = a.events.cursor();
     let received = pat(
         "flowspec-rules-received",
         &[
@@ -6280,7 +6471,8 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait(&changed("valid")).await?;
+    a.wait_pat(crate::events::Cursor::START, changed("valid"), 60)
+        .await?;
     a.wait_pat(crate::events::Cursor::START, &received, 60)
         .await?;
     a.wait_pat(crate::events::Cursor::START, &applied(1), 60)
@@ -6297,9 +6489,9 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
             bail!("GET /v1/flowspec is missing {want}: {body}");
         }
     }
-    a.assert_count_pat(
-        pat("flowspec-applied", &[kv("interface", "eth0")]),
+    a.assert_no_pat(
         own_table,
+        pat("flowspec-applied", &[kv("interface", "eth0")]),
     )?;
 
     // #1902: a /32 rule sorts ahead of the /24 one (RFC 8955 section 5.1);
@@ -6391,13 +6583,11 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
 
     log("withdrawing the covering VPN route invalidates the rule in the VRF");
     let invalid = changed("invalid:no-covering-unicast-route");
-    let base = a.count(&invalid);
-    // #839: before the trigger, or a fast `rules=0` is already in the baseline.
-    let cleared = a.count_pat(crate::events::Cursor::START, applied(0));
+    // Before the trigger, or a fast `rules=0` is already behind the cursor.
+    let cleared = a.events.cursor();
     gobgp_owned(w, route("del")).await?;
-    a.wait_new(&invalid, base, 30).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &applied(0), (cleared) + 1, 30)
-        .await?;
+    a.wait_pat(cleared, &invalid, 30).await?;
+    a.wait_pat(cleared, applied(0), 30).await?;
     let body = show(&format!("?vrf={VPN_TABLE}")).await?;
     if !body.contains("invalid:no-covering-unicast-route") {
         bail!("the VRF view must show the rule invalid: {body}");
@@ -6423,7 +6613,7 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
     flowspec_vpn_dataplane(w, &vrf_dev).await?;
     let a = w.a()?;
     log("the next hop GoBGP sends is RFC 8955's length 0");
-    a.assert_absent(stated, stated_before).await?;
+    a.assert_count_pat(stated, stated_before)?;
     a.edit(|c| {
         ConfigOp::Subinterface(SubinterfaceOp::Delete {
             interface: "eth0".into(),
@@ -6445,6 +6635,7 @@ pub async fn flowspec_vpn(w: &mut World) -> anyhow::Result<()> {
 /// /v1/bgp/vpnv4` lists one row per copy, and the withdrawal by id leaves
 /// `vrf-red`'s copy in place.
 pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     let mut flags = vpn_flags("65000:1");
     flags.extend(strings(&["--add-path", "both"]));
     w.start(A, Some(flags), &[]).await?;
@@ -6570,15 +6761,16 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
         ["vpn route unimported table=vrf-blue".to_string()],
     );
     let blue_before = a.count_route(&blue_gone);
-    let withdrawn = format!(
-        "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-withdrawn",
+        [format!(
+            "vpn route withdrawn peer={IP_G} family=vpnv4 rd=65001:1 prefix=10.10.0.0/24 path_id=2"
+        )],
     );
-    anyhow::ensure!(
-        a.count(&withdrawn) == 0,
-        "path 2 withdrawn before the release"
-    );
+    let withdrawn_before = a.count_route(&withdrawn);
+    anyhow::ensure!(withdrawn_before == 0, "path 2 withdrawn before the release");
     release_withdraw(w).await?;
-    a.wait_new(&withdrawn, 0, 10).await?;
+    a.wait_n_route(&withdrawn, withdrawn_before, 60).await?;
     a.wait_n_route(&blue_gone, blue_before, 10).await?;
     a.assert_count_route(&red_gone, red_before)?;
     Ok(())
@@ -6593,6 +6785,7 @@ pub async fn vpn_add_path(w: &mut World) -> anyhow::Result<()> {
 /// the bad ones as withdrawn without resetting the session, and the unreach
 /// removes the held route.
 pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     w.start(A, Some(evpn_flags()), &[]).await?;
     w.dock
         .ensure_image(
@@ -6672,13 +6865,17 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
 
     log("malformed routes are treated as withdrawn, the session stays up");
     let malformed = |t: u8, grp: &str| {
-        format!(
-            "evpn route malformed: treated as withdrawn peer={IP_G} route_type={t} route=\\[{t}\\].*{grp}"
+        crate::events::RouteQ::keys(
+            "evpn-route-malformed-treated-as-withdrawn",
+            [
+                format!("peer={IP_G} route_type={t} route=[{t}]"),
+                grp.to_string(),
+            ],
         )
     };
-    a.wait(&malformed(7, "232.2.2.2")).await?;
-    a.wait(&malformed(8, "232.3.3.3")).await?;
-    a.wait(&malformed(6, "ff0e::9")).await?;
+    a.wait_n_route(&malformed(7, "232.2.2.2"), 0, 60).await?;
+    a.wait_n_route(&malformed(8, "232.3.3.3"), 0, 60).await?;
+    a.wait_n_route(&malformed(6, "ff0e::9"), 0, 60).await?;
     let body = show().await?;
     for gone in ["232.2.2.2", "232.3.3.3", "ff0e::9"] {
         anyhow::ensure!(!body.contains(gone), "malformed {gone} is shown: {body}");
@@ -6884,6 +7081,7 @@ async fn vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
 /// (with its path id); after the send half the phase signals the script, which
 /// withdraws path 1, and the other copy stays.
 pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     let mut flags = vpn_flags("65000:1");
     flags.extend(strings(&["--vpn-flowspec", "--add-path", "both"]));
     w.start(A, Some(flags), &[]).await?;
@@ -6992,15 +7190,17 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
 
     log("withdrawing path 1 leaves path 2");
-    let withdrawn = format!(
-        "flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5 .*path_id=1"
+    let withdrawn = crate::events::RouteQ::keys(
+        "flowspec-route-withdrawn",
+        [
+            format!("flowspec route withdrawn peer={IP_G} family=vpnv4-flowspec rd=65001:5"),
+            "path_id=1".to_string(),
+        ],
     );
-    anyhow::ensure!(
-        a.count_fresh(&withdrawn).await == 0,
-        "path 1 withdrawn before the release"
-    );
+    let withdrawn_before = a.count_route(&withdrawn);
+    anyhow::ensure!(withdrawn_before == 0, "path 1 withdrawn before the release");
     release_withdraw(w).await?;
-    a.wait_new(&withdrawn, 0, 10).await?;
+    a.wait_n_route(&withdrawn, withdrawn_before, 60).await?;
     let body = a
         .rest_expect(
             Method::GET,
@@ -7022,6 +7222,7 @@ pub async fn flowspec_vpn_add_path(w: &mut World) -> anyhow::Result<()> {
 /// router-b's VRFs validates its own, and narrowing router-b's membership to
 /// RT 65000:2 withdraws only the RT 65000:1 copy.
 async fn flowspec_vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-b is started by this phase: START is its phase start
     log("router-b peers router-a over vpnv4-flowspec + rt-constraint with Add-Path (#1127)");
     let b_flags = |red_rt: &str| {
         let mut f = B.base_flags();
@@ -7106,10 +7307,20 @@ async fn flowspec_vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     }
-    let learned =
-        format!("flowspec route learned peer={IP_A} family=vpnv4-flowspec rd=65001:5 .*path_id=");
-    b.wait(&format!("{learned}1")).await?;
-    b.wait(&format!("{learned}2")).await?;
+    for id in [1, 2] {
+        b.wait_n_route(
+            &crate::events::RouteQ::keys(
+                "flowspec-route-learned",
+                [
+                    format!("flowspec route learned peer={IP_A} family=vpnv4-flowspec rd=65001:5"),
+                    format!("path_id={id}"),
+                ],
+            ),
+            0,
+            60,
+        )
+        .await?;
+    }
     for table in [VPN_TABLE, "vrf-blue"] {
         b.wait_ms(
             crate::events::Cursor::START,
@@ -7140,10 +7351,16 @@ async fn flowspec_vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
 
     log("restoring the membership and resetting the session replays both copies");
     b.provision_flags(&b_flags(VPN_RT)).await?;
-    let adv = format!(
-        "flowspec route advertised peer={IP_B} family=vpnv4-flowspec rd=65001:5 .*path_id="
-    );
-    let (adv1, adv2) = (a.count(&format!("{adv}1")), a.count(&format!("{adv}2")));
+    let adv = |id: u32| {
+        crate::events::RouteQ::keys(
+            "flowspec-route-advertised",
+            [
+                format!("flowspec route advertised peer={IP_B} family=vpnv4-flowspec rd=65001:5"),
+                format!("path_id={id}"),
+            ],
+        )
+    };
+    let (adv1, adv2) = (a.count_route(&adv(1)), a.count_route(&adv(2)));
     a.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_B}/clear"),
@@ -7151,8 +7368,8 @@ async fn flowspec_vpn_add_path_send(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    a.wait_new(&format!("{adv}1"), adv1, 90).await?;
-    a.wait_new(&format!("{adv}2"), adv2, 90).await?;
+    a.wait_n_route(&adv(1), adv1, 90).await?;
+    a.wait_n_route(&adv(2), adv2, 90).await?;
     Ok(())
 }
 
@@ -7180,6 +7397,7 @@ async fn flowspec_vpn_dataplane(w: &mut World, vrf_dev: &str) -> anyhow::Result<
     let a_op = addr_op(A_ADDR)?;
     let b_op = addr_op(B_ADDR)?;
     let (a, b) = (w.a()?, w.b()?);
+    let sub_cur = b.events.cursor();
     a.edit(|c| a_op.apply(c).map_err(|e| anyhow::anyhow!("{e}")))
         .await?;
     b.edit(|c| {
@@ -7196,7 +7414,7 @@ async fn flowspec_vpn_dataplane(w: &mut World, vrf_dev: &str) -> anyhow::Result<
     })
     .await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        sub_cur,
         "created-vlan-sub-interface",
         &[
             ("interface".to_string(), "eth0".to_string()),
@@ -7239,16 +7457,11 @@ async fn flowspec_vpn_dataplane(w: &mut World, vrf_dev: &str) -> anyhow::Result<
             &[kv("interface", vrf_dev), kv("rules", &n.to_string())],
         )
     };
-    let own_table = a.count_pat(
-        crate::events::Cursor::START,
-        pat("flowspec-applied", &[kv("interface", "eth0")]),
-    );
-    let base = a.count_pat(crate::events::Cursor::START, applied(1));
+    let own_table = a.events.cursor();
     gobgp_owned(w, gobgp("add", false)).await?;
     gobgp_owned(w, gobgp("add", true)).await?;
     let a = w.a()?;
-    a.wait_n_pat(crate::events::Cursor::START, &applied(1), (base) + 1, 60)
-        .await?;
+    a.wait_pat(own_table, &applied(1), 60).await?;
 
     let probe = format!("echo > /dev/tcp/{A_ADDR}/{PORT}");
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -7287,18 +7500,16 @@ async fn flowspec_vpn_dataplane(w: &mut World, vrf_dev: &str) -> anyhow::Result<
     if !body.contains("\"dataplane\":\"installed\"") {
         bail!("show bgp flowspec vrf {VPN_TABLE} lacks dataplane installed: {body}");
     }
-    a.assert_count_pat(
-        pat("flowspec-applied", &[kv("interface", "eth0")]),
+    a.assert_no_pat(
         own_table,
+        pat("flowspec-applied", &[kv("interface", "eth0")]),
     )?;
 
     log("withdrawing the rule clears the VRF subinterface");
-    let cleared = a.count_pat(crate::events::Cursor::START, applied(0));
+    let cleared = a.events.cursor();
     gobgp_owned(w, gobgp("del", true)).await?;
     gobgp_owned(w, gobgp("del", false)).await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &applied(0), (cleared) + 1, 60)
-        .await?;
+    w.a()?.wait_pat(cleared, &applied(0), 60).await?;
     w.b()?
         .edit(|c| {
             ConfigOp::Subinterface(SubinterfaceOp::Delete {
@@ -7366,7 +7577,19 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
     gobgp_owned(w, route("add")).await?;
     gobgp_owned(w, rule("65001:3", "65000:1", "add")).await?;
     gobgp_owned(w, rule("65001:4", "65000:99", "add")).await?;
-    let advertised = format!("flowspec route advertised peer={IP_B} family=vpnv4-flowspec");
+    let advertised = |rd: &str| {
+        crate::events::RouteQ::keys(
+            "flowspec-route-advertised",
+            [format!(
+                "flowspec route advertised peer={IP_B} family=vpnv4-flowspec{rd}"
+            )],
+        )
+    };
+    let (adv_any, adv3, adv4) = (
+        advertised(""),
+        advertised(" rd=65001:3"),
+        advertised(" rd=65001:4"),
+    );
     let withdrawn_to_b = crate::events::RouteQ::keys(
         "flowspec-route-advertisement-withdrawn",
         [format!(
@@ -7418,22 +7641,23 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
         f
     };
     let a = w.a()?;
-    let (adv_base, quiet_base) = (
-        a.count(&format!("{advertised} rd=65001:3")),
-        a.count(&format!("{advertised} rd=65001:4")),
-    );
+    let (adv_base, quiet_base) = (a.count_route(&adv3), a.count_route(&adv4));
     w.start(B, Some(b_flags(VPN_RT)), &[]).await?;
     mpls_ready(w, &["router-b"]).await?;
     let (a, b) = (w.a()?, w.b()?);
+    let neg_cur = a.events.cursor();
     a.provision_flags(&a_to_b(&[])).await?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_B} families=\\[.*\"vpnv4-flowspec\""
-    ))
+    a.wait_pat(
+        neg_cur,
+        pat(
+            "address-families-negotiated",
+            &[kv("peer", IP_B.s()), kv("families", "~\"vpnv4-flowspec\"")],
+        ),
+        60,
+    )
     .await?;
-    a.wait_new(&format!("{advertised} rd=65001:3"), adv_base, 60)
-        .await?;
-    a.assert_absent(&format!("{advertised} rd=65001:4"), quiet_base)
-        .await?;
+    a.wait_n_route(&adv3, adv_base, 60).await?;
+    a.assert_count_route(&adv4, quiet_base)?;
     b.wait_n_route(
         &crate::events::RouteQ::keys(
             "flowspec-route-learned",
@@ -7445,6 +7669,7 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
+    // start-ok: router-b is started by this phase: START is its phase start
     b.wait_ms(
         crate::events::Cursor::START,
         "flowspec-validity-changed",
@@ -7477,8 +7702,8 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_route(&withdrawn_to_b, gone, 30).await?;
     b.wait_n_route(&withdrawn_on_b, gone_b, 30).await?;
-    let base = a.count(&advertised);
-    a.assert_absent(&advertised, base).await?;
+    let (base, base3) = (a.count_route(&adv_any), a.count_route(&adv3));
+    a.assert_count_route(&adv_any, base)?;
 
     log("loosening it brings the rule back, in place");
     a.provision_flags(&a_to_b(&[
@@ -7490,18 +7715,16 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
         "vpn-flow-accept",
     ]))
     .await?;
-    a.wait_new(&format!("{advertised} rd=65001:3"), base, 30)
-        .await?;
+    a.wait_n_route(&adv3, base3, 30).await?;
 
     log("router-b's membership no longer covers the Route Target: the rule is withdrawn");
     let gone = a.count_route(&withdrawn_to_b);
     b.provision_flags(&b_flags("65000:7")).await?;
     a.wait_n_route(&withdrawn_to_b, gone, 60).await?;
-    let base = a.count(&advertised);
-    a.assert_absent(&advertised, base).await?;
+    let (base, base3) = (a.count_route(&adv_any), a.count_route(&adv3));
+    a.assert_count_route(&adv_any, base)?;
     b.provision_flags(&b_flags(VPN_RT)).await?;
-    a.wait_new(&format!("{advertised} rd=65001:3"), base, 60)
-        .await?;
+    a.wait_n_route(&adv3, base3, 60).await?;
 
     log("withdrawing the rules and the route again");
     let gone = a.count_route(&withdrawn_to_b);
@@ -7525,6 +7748,7 @@ async fn flowspec_vpn_propagation(w: &mut World) -> anyhow::Result<()> {
 /// rt1), a foreign-RT route does not, moving the import RT over REST swaps
 /// them, and a withdrawal or the session's end unimports.
 pub async fn vpn(w: &mut World) -> anyhow::Result<()> {
+    // start-ok: router-a is started by this phase: START is the phase start
     gobgp_speaker(
         w,
         vpn_flags("65000:1"),
@@ -7534,9 +7758,17 @@ pub async fn vpn(w: &mut World) -> anyhow::Result<()> {
     .await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_G} families=\\[.*\"vpnv4\", \"vpnv6\"\\]"
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "address-families-negotiated",
+            &[
+                kv("peer", IP_G.s()),
+                kv("families", "~\"vpnv4\", \"vpnv6\"]"),
+            ],
+        ),
+        60,
+    )
     .await?;
 
     // (family, prefix, label, rd); GoBGP sends an AFI 2 next hop IPv4-mapped.
@@ -7585,7 +7817,7 @@ pub async fn vpn(w: &mut World) -> anyhow::Result<()> {
             bail!("show bgp vpnv4 is missing {want}: {body}");
         }
     }
-    if body.matches("10.10.0.0/24").count() != 2 {
+    if body.matches("10.10.0.0/24").collect::<Vec<_>>().len() != 2 {
         bail!("one prefix under two RDs must be two routes: {body}");
     }
     let body = show("vpnv4?rd=65001:2").await?;
@@ -7601,12 +7833,17 @@ pub async fn vpn(w: &mut World) -> anyhow::Result<()> {
 
     log("withdrawing the second RD's route explicitly");
     let withdrawn = |family: &str, rd: &str, prefix: &str| {
-        format!("vpn route withdrawn peer={IP_G} family={family} rd={rd} prefix={prefix}")
+        crate::events::RouteQ::keys(
+            "vpn-route-withdrawn",
+            [format!(
+                "vpn route withdrawn peer={IP_G} family={family} rd={rd} prefix={prefix}"
+            )],
+        )
     };
     let gone = withdrawn("vpnv4", "65001:2", "10.10.0.0/24");
-    let base = a.count(&gone);
+    let base = a.count_route(&gone);
     gobgp_owned(w, rib("del", routes[1])).await?;
-    a.wait_new(&gone, base, 30).await?;
+    a.wait_n_route(&gone, base, 30).await?;
     let body = show("vpnv4").await?;
     if body.contains("65001:2") || !body.contains("65001:1") {
         bail!("expected only RD 65001:1 after the withdrawal: {body}");
@@ -7617,15 +7854,20 @@ pub async fn vpn(w: &mut World) -> anyhow::Result<()> {
         withdrawn("vpnv4", "65001:1", "10.10.0.0/24"),
         withdrawn("vpnv6", "65001:1", "2001:db8:10::/48"),
     );
-    let (b4, b6) = (a.count(&v4), a.count(&v6));
-    let unimported = |p: &str| format!("vpn route unimported table={VPN_TABLE} prefix={p}");
+    let (b4, b6) = (a.count_route(&v4), a.count_route(&v6));
+    let unimported = |p: &str| {
+        crate::events::RouteQ::keys(
+            "vpn-route-unimported",
+            [format!("vpn route unimported table={VPN_TABLE} prefix={p}")],
+        )
+    };
     let (u4, u6) = (unimported("10.10.0.0/24"), unimported("2001:db8:10::/48"));
-    let (c4, c6) = (a.count(&u4), a.count(&u6));
+    let (c4, c6) = (a.count_route(&u4), a.count_route(&u6));
     w.dock.container_remove("router-g").await;
-    a.wait_new(&v4, b4, 60).await?;
-    a.wait_new(&v6, b6, 60).await?;
-    a.wait_new(&u4, c4, 30).await?;
-    a.wait_new(&u6, c6, 30).await?;
+    a.wait_n_route(&v4, b4, 60).await?;
+    a.wait_n_route(&v6, b6, 60).await?;
+    a.wait_n_route(&u4, c4, 30).await?;
+    a.wait_n_route(&u6, c6, 30).await?;
     if vrf_routes(a).await?.contains("\"Vpn\"") {
         bail!("{VPN_TABLE} kept VPN routes after the session went away");
     }
@@ -7656,7 +7898,7 @@ async fn vpn_soft_reconfig(
     let show = || a.rest_expect(Method::GET, "/v1/bgp/vpnv4", None, 200);
     log("soft reconfiguration (#866): enabling on router-a's live session");
     let flaps = a.bgp_flaps().await?;
-    let (enabled, refresh) = (a.events.cursor(), a.count("sent route refresh request"));
+    let enabled = a.events.cursor();
     a.provision_flags(&with(&flag)).await?;
     a.wait_ms(
         enabled,
@@ -7665,29 +7907,45 @@ async fn vpn_soft_reconfig(
         30,
     )
     .await?;
-    a.wait_new("sent route refresh request", refresh, 30)
-        .await?;
+    a.wait_pat(enabled, refresh_sent(), 30).await?;
     a.assert_no_flap(&flaps).await?;
-    // The refresh answer is asynchronous: wait for GoBGP to have sent it.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // The refresh answer is asynchronous: wait until GoBGP's routes are back in the table.
+    crate::poll::until(60, "both RDs of 10.10.0.0/24 after the refresh", || async {
+        Ok((show()
+            .await?
+            .matches("10.10.0.0/24")
+            .collect::<Vec<_>>()
+            .len()
+            == 2)
+            .then_some(()))
+    })
+    .await?;
 
     // Both RDs of 10.10.0.0/24 flip each time (`changed=2`); other routes
     // GoBGP holds stay accepted, so the accepted count is not asserted (#629:
     // no session restart trimmed them before).
-    let reeval = |_: u32| {
-        format!("re-evaluated import policy peer={IP_G} family=vpnv4 retained=[0-9]* accepted=[0-9]* changed=2")
+    let reeval = || {
+        pat(
+            "soft-reconfiguration-re-evaluated-import-policy",
+            &[
+                kv("peer", IP_G.s()),
+                kv("family", "vpnv4"),
+                kv("changed", "2"),
+            ],
+        )
     };
     log("rejecting 10.10.0.0/24 in place: both RDs leave the table and the VRF");
     let reject = policy_file(
         "vpn-reject-soft",
         "if this.prefix == 10.10.0.0/24:\n    reject\naccept\n",
     )?;
-    let unimported = format!("vpn route unimported table={VPN_TABLE} prefix=10.10.0.0/24");
-    let (rejected, gone, refresh) = (
-        a.count(&reeval(0)),
-        a.count(&unimported),
-        a.count("sent route refresh request"),
+    let unimported = crate::events::RouteQ::keys(
+        "vpn-route-unimported",
+        [format!(
+            "vpn route unimported table={VPN_TABLE} prefix=10.10.0.0/24"
+        )],
     );
+    let (tightened, gone) = (a.events.cursor(), a.count_route(&unimported));
     let mut tight = strings(&flag);
     tight.extend(strings(&[
         "--policy-name",
@@ -7699,27 +7957,26 @@ async fn vpn_soft_reconfig(
     ]));
     a.provision_flags(&with(&tight.iter().map(String::as_str).collect::<Vec<_>>()))
         .await?;
-    a.wait_new(&reeval(0), rejected, 30).await?;
-    a.wait_new(&unimported, gone, 30).await?;
+    a.wait_pat(tightened, reeval(), 30).await?;
+    a.wait_n_route(&unimported, gone, 30).await?;
     a.assert_no_flap(&flaps).await?;
     if show().await?.contains("10.10.0.0/24") {
         bail!("a rejected VPN prefix is still in show bgp vpnv4");
     }
 
     log("accepting it again: both RDs return from the retained copies, no new refresh");
-    let accepted = a.count(&reeval(2));
+    let accepted = a.events.cursor();
     a.provision_flags(&with(&[
         "--soft-reconfiguration-inbound",
         "--import-policy",
         "accept-all",
     ]))
     .await?;
-    a.wait_new(&reeval(2), accepted, 30).await?;
+    a.wait_pat(accepted, reeval(), 30).await?;
     a.assert_no_flap(&flaps).await?;
-    a.assert_absent("sent route refresh request", refresh)
-        .await?;
+    a.assert_no_pat(tightened, refresh_sent())?;
     let body = show().await?;
-    if body.matches("10.10.0.0/24").count() != 2 {
+    if body.matches("10.10.0.0/24").collect::<Vec<_>>().len() != 2 {
         bail!("both RDs of 10.10.0.0/24 must be back: {body}");
     }
     Ok(())
@@ -7737,26 +7994,24 @@ async fn vpn_burst_in_table(a: &Router) -> anyhow::Result<usize> {
                 .is_some_and(|s| s.starts_with("10.100."))
                 && p["candidates"][0]["source"] == "Vpn"
         })
-        .count())
+        .collect::<Vec<_>>()
+        .len())
 }
 
 /// Polls until `vpn_burst_in_table` is `want`, for at most `secs`.
 async fn wait_vpn_burst(a: &Router, want: usize, secs: u64) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    loop {
-        let n = vpn_burst_in_table(a).await?;
-        if n == want {
-            log(format!(
-                "{VPN_TABLE} holds {n} burst routes after {}s",
-                started.elapsed().as_secs()
-            ));
-            return Ok(());
-        }
-        if started.elapsed() > Duration::from_secs(secs) {
-            bail!("{VPN_TABLE} holds {n} of {want} burst routes after {secs}s");
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
+    crate::poll::until(
+        secs,
+        &format!("{VPN_TABLE} holding {want} burst routes"),
+        || async { Ok((vpn_burst_in_table(a).await? == want).then_some(())) },
+    )
+    .await?;
+    log(format!(
+        "{VPN_TABLE} holds {want} burst routes after {}s",
+        started.elapsed().as_secs()
+    ));
+    Ok(())
 }
 
 /// `vpn`'s chunked stage (#715): GoBGP (restarted) announces
@@ -7788,14 +8043,20 @@ async fn vpn_chunked(w: &World) -> anyhow::Result<()> {
     log(format!(
         "killing {VPN_TABLE}'s nos-ribd: the reconnect Full is chunked"
     ));
-    let assembled = format!(
-        "assembled chunked vpn route snapshot table={VPN_TABLE} routes=20[0-9][0-9][0-9] parts=2"
-    );
-    let base = a.count(&assembled);
+    let cur = a.events.cursor();
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
         .await?;
-    a.wait_new(&assembled, base, 120).await?;
+    a.events
+        .next(cur, "assembled chunked vpn snapshot", 120, |e| {
+            matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                if name == "assembled-chunked-vpn-route-snapshot"
+                    && fields.iter().any(|(k, v)| k == "table" && v == VPN_TABLE)
+                    && fields.iter().any(|(k, v)| k == "parts" && v == "2")
+                    && fields.iter().any(|(k, v)| k == "routes"
+                        && v.parse::<u64>().is_ok_and(|n| (20_000..21_000).contains(&n))))
+        })
+        .await?;
     wait_vpn_burst(a, n, 120).await?;
     let _ = crate::logd_mem::sample(w, a, "vpn-chunked").await;
 
@@ -7852,14 +8113,27 @@ pub async fn vpn_export(w: &mut World) -> anyhow::Result<()> {
     .await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    let advertised = format!(
-        "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} labels=\\[{VPN_LABEL}\\] next_hop={IP_A}"
+    let advertised = crate::events::RouteQ::keys(
+        "vpn-route-advertised",
+        [format!(
+            "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} labels=[{VPN_LABEL}] next_hop={IP_A}"
+        )],
     );
-    a.wait(&format!(
-        "sent initial vpn snapshot to nos-bgpd table={VPN_TABLE} bgp_instance=r1"
-    ))
+    // start-ok: router-a is started by this phase: START is the phase start
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "sent-initial-snapshot-to-nos-bgpd",
+            &[
+                kv("table", VPN_TABLE),
+                kv("bgp_instance", "r1"),
+                kv("kind", "vpn"),
+            ],
+        ),
+        60,
+    )
     .await?;
-    a.wait(&advertised).await?;
+    a.wait_n_route(&advertised, 0, 60).await?;
     let in_gobgp = format!("{VPN_RD_A}:{VPN_EXPORT_A}");
     let gobgp_until = |present: bool| gobgp_vpn_until(w, "vpnv4", &in_gobgp, present);
     let out = gobgp_until(true).await?;
@@ -7877,30 +8151,33 @@ pub async fn vpn_export(w: &mut World) -> anyhow::Result<()> {
             bail!("GoBGP's route lacks {want}: {line}");
         }
     }
-    if line.matches(VPN_RD_A).count() < 2 {
+    if line.matches(VPN_RD_A).collect::<Vec<_>>().len() < 2 {
         bail!("GoBGP's route lacks the export RT {VPN_RD_A}: {line}");
     }
 
     log("removing the loopback address withdraws the VPN route");
-    let withdrawn = format!(
-        "vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-advertisement-withdrawn",
+        [format!(
+            "vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+        )],
     );
-    let base = a.count(&withdrawn);
+    let base = a.count_route(&withdrawn);
     a.provision_flags(&with(&["--vpn-loopback-remove-address", VPN_EXPORT_A]))
         .await?;
-    a.wait_new(&withdrawn, base, 60).await?;
+    a.wait_n_route(&withdrawn, base, 60).await?;
     gobgp_until(false).await?;
 
     log("unsetting vpn withdraws everything; setting it again keeps the label");
-    let (b_adv, b_wd) = (a.count(&advertised), a.count(&withdrawn));
+    let (b_adv, b_wd) = (a.count_route(&advertised), a.count_route(&withdrawn));
     a.provision_flags(&with(&add)).await?;
-    a.wait_new(&advertised, b_adv, 60).await?;
+    a.wait_n_route(&advertised, b_adv, 60).await?;
     a.provision_flags(&with(&["--vpn-clear"])).await?;
-    a.wait_new(&withdrawn, b_wd, 60).await?;
+    a.wait_n_route(&withdrawn, b_wd, 60).await?;
     gobgp_until(false).await?;
-    let b_adv = a.count(&advertised);
+    let b_adv = a.count_route(&advertised);
     a.provision_flags(&with(&add)).await?;
-    a.wait_new(&advertised, b_adv, 60).await?;
+    a.wait_n_route(&advertised, b_adv, 60).await?;
     gobgp_until(true).await?;
 
     // RFC 8326 (#860): `graceful-shutdown` re-advertises the VPN route with
@@ -7908,22 +8185,20 @@ pub async fn vpn_export(w: &mut World) -> anyhow::Result<()> {
     log("graceful-shutdown tags the VPN export, session untouched");
     let flaps_a = a.bgp_flaps().await?;
     a.provision_flags(&with_gs(&with(&add))).await?;
-    let mut tagged = false;
-    let mut out = String::new();
-    for _ in 0..30 {
-        out = gobgp(w, &["global", "rib", "-a", "vpnv4"]).await?;
-        tagged = out.lines().any(|l| {
+    let last = std::cell::RefCell::new(String::new());
+    let tagged = crate::poll::until(30, "GoBGP's VPN route carrying 65535:0", || async {
+        let out = gobgp(w, &["global", "rib", "-a", "vpnv4"]).await?;
+        let tagged = out.lines().any(|l| {
             l.contains(&in_gobgp)
                 && (l.contains("65535:0")
                     || l.contains("graceful-shutdown")
                     || l.contains("planned-shut"))
         });
-        if tagged {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    anyhow::ensure!(tagged, "GoBGP's VPN route never carried 65535:0: {out}");
+        *last.borrow_mut() = out;
+        Ok(tagged.then_some(()))
+    })
+    .await;
+    tagged.with_context(|| format!("GoBGP's rib: {}", last.borrow()))?;
     a.assert_no_flap(&flaps_a).await?;
     w.dock.container_remove("router-g").await;
 
@@ -7944,16 +8219,16 @@ async fn gobgp_vpn_until(
     needle: &str,
     present: bool,
 ) -> anyhow::Result<String> {
-    let mut out = String::new();
-    for _ in 0..30 {
-        out = gobgp(w, &["global", "rib", "-a", family]).await?;
-        if out.contains(needle) == present {
-            return Ok(out);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
     let what = if present { "showed" } else { "dropped" };
-    bail!("GoBGP's {family} rib never {what} {needle}: {out}")
+    crate::poll::until(
+        30,
+        &format!("GoBGP's {family} rib {what} {needle}"),
+        || async {
+            let out = gobgp(w, &["global", "rib", "-a", family]).await?;
+            Ok((out.contains(needle) == present).then_some(out))
+        },
+    )
+    .await
 }
 
 /// `vpn_export`'s second half: router-a and router-b as two PEs over one
@@ -8053,34 +8328,26 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
             kv("reason", "\"all sources re-pushed\""),
         ],
     );
-    let labelled_gone =
-        format!("removed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{VPN_LABEL}\\]\\]");
-    let withdrawn = format!("vpn route withdrawn peer={IP_A}");
-    let (sent_a, rel_a, gone_a, wd_b) = (
-        a.count_pat(crate::events::Cursor::START, &sent),
-        a.count_pat(crate::events::Cursor::START, &released),
-        a.count(&labelled_gone),
-        b.count_fresh(&withdrawn).await,
+    let labelled_gone = dp_removed_labelled_pat(L3_SUBNET_B.s(), VPN_LABEL);
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-withdrawn",
+        [format!("vpn route withdrawn peer={IP_A}")],
     );
+    let (cur_a, wd_b) = (a.events.cursor(), b.count_route(&withdrawn));
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &sent, (sent_a) + 1, 60)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &released, (rel_a) + 1, 120)
-        .await?;
+    a.wait_pat(cur_a, &sent, 60).await?;
+    a.wait_pat(cur_a, &released, 120).await?;
     // The release applies the table at once.
-    a.assert_absent(&labelled_gone, gone_a).await?;
+    a.assert_no_pat(cur_a, &labelled_gone)?;
+    // The CE pings through again: router-b never saw a withdrawal on the way.
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
-    // quiet: no marker crosses to router-b after a ribd restart.
-    b.assert_quiet(&withdrawn, wd_b, 1).await?;
+    b.assert_count_route(&withdrawn, wd_b)?;
 
     log("router-b's label changes to 2000: both PEs re-program it");
     let new_label = 2000;
-    let (base_rm, base_a) = (
-        b.count(&dp_removed_pop(VPN_LABEL)),
-        a.count(&dp_labelled(L3_SUBNET_B.s(), new_label, IP_B.s())),
-    );
+    let (cur_b, cur_a) = (b.events.cursor(), a.events.cursor());
     b.provision_flags(&dp_pe(
         B,
         VPN_RD_B,
@@ -8088,11 +8355,11 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         &["--vpn-label", &new_label.to_string()],
     ))
     .await?;
-    b.wait_new(&dp_removed_pop(VPN_LABEL), base_rm, 60).await?;
-    b.wait(&dp_pop(new_label)).await?;
-    a.wait_new(
-        &dp_labelled(L3_SUBNET_B.s(), new_label, IP_B.s()),
-        base_a,
+    b.wait_pat(cur_b, dp_removed_pop_pat(VPN_LABEL), 60).await?;
+    b.wait_pat(cur_b, dp_pop_pat(new_label), 60).await?;
+    a.wait_pat(
+        cur_a,
+        dp_labelled_pat(L3_SUBNET_B.s(), new_label, IP_B.s()),
         60,
     )
     .await?;
@@ -8100,17 +8367,16 @@ pub async fn vpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     ping_until(w, H_HOST, L3_HOST_IP_A.s(), 30).await?;
 
     log("router-b's vpn unset: its pop route and router-a's labelled route go");
-    let gone =
-        format!("removed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{new_label}\\]\\]");
-    let (base_rm, base_gone) = (b.count(&dp_removed_pop(new_label)), a.count(&gone));
+    let gone = dp_removed_labelled_pat(L3_SUBNET_B.s(), new_label);
+    let (cur_b, cur_a) = (b.events.cursor(), a.events.cursor());
     let clear = {
         let mut f = dp_base(B);
         f.extend(strings(&["--vpn-table", VPN_TABLE, "--vpn-clear"]));
         f
     };
     b.provision_flags(&clear).await?;
-    b.wait_new(&dp_removed_pop(new_label), base_rm, 60).await?;
-    a.wait_new(&gone, base_gone, 60).await?;
+    b.wait_pat(cur_b, dp_removed_pop_pat(new_label), 60).await?;
+    a.wait_pat(cur_a, &gone, 60).await?;
     let (code, _) = w
         .dock
         .exec(CE_HOST, &["ping", "-c", "2", "-W", "1", L3_HOST_IP_B.s()])
@@ -8135,9 +8401,15 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     gobgp_speaker(w, flags, &["l3vpn-ipv4-unicast", "l3vpn-ipv6-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_G} families=\\[.*\"vpnv6\""
-    ))
+    // start-ok: `gobgp_speaker` started router-a just now: one session, one such event.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "address-families-negotiated",
+            &[kv("peer", IP_G.s()), kv("families", "~\"vpnv6\"")],
+        ),
+        60,
+    )
     .await?;
 
     log("GoBGP's VPNv6 route (IPv4-mapped next hop) is imported, its PE resolved over IPv4");
@@ -8154,14 +8426,7 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_route(&crate::events::RouteQ::keys("vpn-route-imported", [format!("vpn route imported table={VPN_TABLE} prefix={prefix} labels=[300] rd=65001:1 next_hop={IP_G}")]), 0, 60)
     .await?;
-    let mut body = vrf_routes(a).await?;
-    for _ in 0..10 {
-        if body.contains(prefix) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        body = vrf_routes(a).await?;
-    }
+    let body = vrf_routes_with(a, prefix).await?;
     let table: serde_json::Value = serde_json::from_str(&body)?;
     let route = table
         .as_array()
@@ -8179,10 +8444,17 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-a's VRF loopback is a VPNv6 route for GoBGP, next hop the session address");
-    let advertised = format!(
-        "vpn route advertised peer={IP_G} family=vpnv6 rd={VPN_RD_A} prefix={VPN6_EXPORT_A} labels=\\[{VPN_LABEL}\\] next_hop={IP_A}"
-    );
-    a.wait(&advertised).await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "vpn-route-advertised",
+            [format!(
+                "vpn route advertised peer={IP_G} family=vpnv6 rd={VPN_RD_A} prefix={VPN6_EXPORT_A} labels=[{VPN_LABEL}] next_hop={IP_A}"
+            )],
+        ),
+        0,
+        60,
+    )
+    .await?;
     let in_gobgp = format!("{VPN_RD_A}:{VPN6_EXPORT_A}");
     let out = gobgp_vpn_until(w, "vpnv6", &in_gobgp, true).await?;
     let line = out
@@ -8199,7 +8471,7 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
             bail!("GoBGP's VPNv6 route lacks {want}: {line}");
         }
     }
-    if line.matches(VPN_RD_A).count() < 2 {
+    if line.matches(VPN_RD_A).map(|_| 1).sum::<usize>() < 2 {
         bail!("GoBGP's VPNv6 route lacks the export RT {VPN_RD_A}: {line}");
     }
     w.dock.container_remove("router-g").await;
@@ -8211,16 +8483,15 @@ pub async fn vpn_v6(w: &mut World) -> anyhow::Result<()> {
     ping_until(w, H_HOST, L3V6_HOST_A.s(), 30).await?;
 
     log("router-b's vpn unset: the IPv6 labelled route goes and the ping stops");
-    let gone =
-        format!("removed labelled route prefix={L3V6_SUBNET_B} labels=\\[\\[{VPN_LABEL}\\]\\]");
-    let base_gone = a.count(&gone);
+    let gone = dp_removed_labelled_pat(L3V6_SUBNET_B.s(), VPN_LABEL);
+    let cur = a.events.cursor();
     let clear = {
         let mut f = dp_base(B);
         f.extend(strings(&["--vpn-table", VPN_TABLE, "--vpn-clear"]));
         f
     };
     b.provision_flags(&clear).await?;
-    a.wait_new(&gone, base_gone, 60).await?;
+    a.wait_pat(cur, &gone, 60).await?;
     let (code, _) = w
         .dock
         .exec(CE_HOST, &["ping", "-c", "2", "-W", "1", L3V6_HOST_B.s()])
@@ -8309,6 +8580,7 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
 
     log("router-a peers router-b and router-c (one AS) with maximum-paths 2; all three export their VRF");
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let cur = a.events.cursor();
     let pe_a = |group: &str, peer: &str| {
         let mut flags = dp_pe(
             A,
@@ -8342,12 +8614,29 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("router-a installs ONE labelled route with both next hops and both labels");
-    let both = format!(
-        "installed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{LABEL_B}\\], \\[{LABEL_C}\\]\\] gateway={IP_B},{IP_C} interfaces="
+    let both = pat(
+        "installed-labelled-route",
+        &[
+            kv("prefix", L3_SUBNET_B.s()),
+            kv("labels", &format!("[[{LABEL_B}], [{LABEL_C}]]")),
+            kv("gateway", &format!("{IP_B},{IP_C}")),
+        ],
     );
-    a.wait(&both).await?;
+    a.wait_pat(cur, &both, 60).await?;
     // #1587: labelled hops are one nexthop group, each member with its encap.
-    a.wait(&format!("{both}.*nexthop_group=")).await?;
+    a.wait_pat(
+        cur,
+        pat(
+            "installed-labelled-route",
+            &[
+                kv("prefix", L3_SUBNET_B.s()),
+                kv("gateway", &format!("{IP_B},{IP_C}")),
+                kv("nexthop_group", ""),
+            ],
+        ),
+        60,
+    )
+    .await?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
             "installed-nexthop-group",
@@ -8361,14 +8650,26 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     ping_until(w, H_HOST, L3_HOST_IP_A.s(), 30).await?;
 
     log("router-c unsets vpn: the route shrinks to router-b's hop");
-    let single = format!(
-        "installed labelled route prefix={L3_SUBNET_B} labels=\\[\\[{LABEL_B}\\]\\] gateway={IP_B} interfaces="
+    let single = pat(
+        "installed-labelled-route",
+        &[
+            kv("prefix", L3_SUBNET_B.s()),
+            kv("labels", &format!("[[{LABEL_B}]]")),
+            kv("gateway", IP_B.s()),
+            kv("replaced", "true"),
+        ],
     );
-    let removed = format!("removed labelled route prefix={L3_SUBNET_B} ");
-    let replaced = |p: &str| format!("{p}.* replaced=true");
-    let (single, both) = (replaced(&single), replaced(&both));
-    let (base_single, base_both, base_removed) =
-        (a.count(&single), a.count(&both), a.count(&removed));
+    let removed = pat("removed-labelled-route", &[kv("prefix", L3_SUBNET_B.s())]);
+    let both = pat(
+        "installed-labelled-route",
+        &[
+            kv("prefix", L3_SUBNET_B.s()),
+            kv("labels", &format!("[[{LABEL_B}], [{LABEL_C}]]")),
+            kv("gateway", &format!("{IP_B},{IP_C}")),
+            kv("replaced", "true"),
+        ],
+    );
+    let cur = a.events.cursor();
     // Every change of the set below is a replace: a loss-free ping proves
     // the route never left the table.
     host_sh(
@@ -8383,8 +8684,8 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     let mut clear = dp_base(C_IN_AS_B);
     clear.extend(strings(&["--vpn-table", VPN_TABLE, "--vpn-clear"]));
     c.provision_flags(&clear).await?;
-    a.wait_new(&single, base_single, 60).await?;
-    a.assert_absent(&removed, base_removed).await?;
+    a.wait_pat(cur, &single, 60).await?;
+    a.assert_no_pat(cur, &removed)?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
     ping_until(w, H_HOST, L3_HOST_IP_A.s(), 30).await?;
 
@@ -8397,15 +8698,17 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
         &["--vpn-label", LABEL_C],
     ))
     .await?;
-    a.wait_new(&both, base_both, 60).await?;
-    a.assert_absent(&removed, base_removed).await?;
+    a.wait_pat(cur, &both, 60).await?;
+    a.assert_no_pat(cur, &removed)?;
     ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
 
-    let out = host_sh(
-        w,
-        CE_HOST,
-        "kill -INT $(cat /tmp/ping.pid); sleep 1; cat /tmp/ping.out",
-    )
+    let out = host_sh(w, CE_HOST, "kill -INT $(cat /tmp/ping.pid)").await?;
+    drop(out);
+    // ping prints its summary on the interrupt.
+    let out = crate::poll::until(30, "ping prints its summary", || async {
+        let out = host_sh(w, CE_HOST, "cat /tmp/ping.out").await?;
+        Ok(out.contains("packet loss").then_some(out))
+    })
     .await?;
     if !out.contains(" 0% packet loss") {
         bail!("the CE lost packets while the route was replaced:\n{out}");
@@ -8417,19 +8720,53 @@ pub async fn vpn_multipath(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The `Log` pattern of a label's AF_MPLS pop route install.
-fn dp_pop(label: u32) -> String {
-    format!("installed mpls pop route table={VPN_TABLE} vrf=.* label={label}")
+/// A label's AF_MPLS pop route install.
+fn dp_pop_pat(label: u32) -> Pat {
+    pat(
+        "installed-mpls-pop-route",
+        &[kv("table", VPN_TABLE), kv("label", &label.to_string())],
+    )
 }
 
-/// The `Log` pattern of a label's pop route removal.
-fn dp_removed_pop(label: u32) -> String {
-    format!("removed mpls pop route table={VPN_TABLE} vrf=.* label={label}")
+/// A label's AF_MPLS pop route removal.
+fn dp_removed_pop_pat(label: u32) -> Pat {
+    pat(
+        "removed-mpls-pop-route",
+        &[kv("table", VPN_TABLE), kv("label", &label.to_string())],
+    )
 }
 
-/// The `Log` pattern of the labelled route to `prefix` via the PE `pe`.
-fn dp_labelled(prefix: &str, label: u32, pe: &str) -> String {
-    format!("installed labelled route prefix={prefix} labels=\\[\\[{label}\\]\\] gateway={pe} interfaces=\\[[0-9]")
+/// The labelled route to `prefix` via the PE `pe`.
+fn dp_labelled_pat(prefix: &str, label: u32, pe: &str) -> Pat {
+    pat(
+        "installed-labelled-route",
+        &[
+            kv("prefix", prefix),
+            kv("labels", &format!("[[{label}]]")),
+            kv("gateway", pe),
+        ],
+    )
+}
+
+/// The typed removal of the labelled route to `prefix` pushing `label`.
+fn dp_removed_labelled_pat(prefix: &str, label: u32) -> Pat {
+    pat(
+        "removed-labelled-route",
+        &[kv("prefix", prefix), kv("labels", &format!("[[{label}]]"))],
+    )
+}
+
+/// `vrf_routes` once it holds `needle` (the import event precedes `nos-ribd`'s install).
+async fn vrf_routes_with(a: &Router, needle: &str) -> anyhow::Result<String> {
+    crate::poll::until(
+        crate::router::TICK_FLOOR_SECS,
+        &format!("{VPN_TABLE} holds {needle}"),
+        || async {
+            let body = vrf_routes(a).await?;
+            Ok(body.contains(needle).then_some(body))
+        },
+    )
+    .await
 }
 
 /// A data-plane PE's base flags: the session to the other PE and `--vpn`.
@@ -8640,11 +8977,11 @@ pub(super) async fn vpn_dp_setup_with(
             .await?;
         b.provision_flags(&dp_pe(B, VPN_RD_B, &sites[1].7, &[]))
             .await?;
-        a.wait(&dp_pop(VPN_LABEL)).await?;
-        b.wait(&dp_pop(VPN_LABEL)).await?;
-        a.wait(&dp_labelled(sites[0].6, VPN_LABEL, IP_B.s()))
+        a.wait_pat(ca, dp_pop_pat(VPN_LABEL), 60).await?;
+        b.wait_pat(cb, dp_pop_pat(VPN_LABEL), 60).await?;
+        a.wait_pat(ca, dp_labelled_pat(sites[0].6, VPN_LABEL, IP_B.s()), 60)
             .await?;
-        b.wait(&dp_labelled(sites[1].6, VPN_LABEL, IP_A.s()))
+        b.wait_pat(cb, dp_labelled_pat(sites[1].6, VPN_LABEL, IP_A.s()), 60)
             .await?;
     }
     if v6 {
@@ -8740,10 +9077,13 @@ async fn vpn_soo_and_policy(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> a
     .await?;
 
     log("vpn site-of-origin 65001:77 on the VRF");
-    let advertised = format!(
-        "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+    let advertised = crate::events::RouteQ::keys(
+        "vpn-route-advertised",
+        [format!(
+            "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+        )],
     );
-    let adv_before = a.count(&advertised);
+    let adv_before = a.count_route(&advertised);
     a.provision_flags(&with(&["--vpn-site-of-origin", soo]))
         .await?;
     for (prefix, label) in [("10.30.0.0/24", "500"), ("10.31.0.0/24", "501")] {
@@ -8759,15 +9099,8 @@ async fn vpn_soo_and_policy(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> a
     a.wait_n_route(&crate::events::RouteQ::keys("vpn-route-skipped-by-site-of-origin", [format!("vpn route skipped by site of origin table={VPN_TABLE} rd=65001:4 prefix=10.30.0.0/24 soo={soo}")]), 0, 60)
     .await?;
     a.wait_n_route(&imported("10.31.0.0/24"), 0, 60).await?;
-    // The import log precedes `nos-ribd` installing the route: poll.
-    let mut table = vrf_routes(a).await?;
-    for _ in 0..10 {
-        if table.contains("10.31.0.0/24") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        table = vrf_routes(a).await?;
-    }
+    // The import event precedes `nos-ribd` installing the route: poll.
+    let table = vrf_routes_with(a, "10.31.0.0/24").await?;
     if table.contains("10.30.0.0/24") || !table.contains("10.31.0.0/24") {
         bail!("{VPN_TABLE} must lack the own-SoO route and hold the foreign-SoO one: {table}");
     }
@@ -8785,7 +9118,7 @@ async fn vpn_soo_and_policy(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> a
 
     log("the exported VRF loopback carries the SoO to GoBGP");
     // Bisects a failure: bgpd never advertised it vs GoBGP dropped it (#746).
-    a.wait_new(&advertised, adv_before, 30).await?;
+    a.wait_n_route(&advertised, adv_before, 30).await?;
     let in_gobgp = format!("{VPN_RD_A}:{VPN_EXPORT_A}");
     gobgp_vpn_until(w, "vpnv4", &in_gobgp, true).await?;
     let json: serde_json::Value =
@@ -8844,12 +9177,17 @@ async fn vpn_soo_and_policy(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> a
     .await?;
     a.wait_n_route(&imported(steered), base, 60).await?;
     log("removing the policy unimports it again");
-    let unimported = format!("vpn route unimported table={VPN_TABLE} prefix={steered}");
-    let base = a.count(&unimported);
+    let unimported = crate::events::RouteQ::keys(
+        "vpn-route-unimported",
+        [format!(
+            "vpn route unimported table={VPN_TABLE} prefix={steered}"
+        )],
+    );
+    let base = a.count_route(&unimported);
     // A policy change is a route refresh (#629), not a restart: GoBGP's other
     // routes never left, so there is nothing to wait for but the unimport.
     a.provision_flags(&with(&[])).await?;
-    a.wait_new(&unimported, base, 60).await
+    a.wait_n_route(&unimported, base, 60).await
 }
 
 /// `vpn`'s VRF import part (#579), with GoBGP holding 10.10.0.0/24 under
@@ -8858,8 +9196,11 @@ async fn vpn_soo_and_policy(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> a
 async fn vrf_import(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> anyhow::Result<()> {
     let a = w.a()?;
     let imported = |p: &str, labels: &str, rd: &str| {
-        format!(
-            "vpn route imported table={VPN_TABLE} prefix={p} labels=\\[{labels}\\] rd={rd} next_hop={IP_G}"
+        crate::events::RouteQ::keys(
+            "vpn-route-imported",
+            [format!(
+                "re:vpn route imported table={VPN_TABLE} prefix={p} labels=\\[{labels}\\] rd={rd} next_hop={IP_G}"
+            )],
         )
     };
     // The two RDs compete for one VRF prefix: either may win.
@@ -8867,8 +9208,8 @@ async fn vrf_import(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> anyhow::R
         imported("10.10.0.0/24", "[12]00", "65001:[12]"),
         imported("2001:db8:10::/48", "300", "65001:1"),
     );
-    a.wait(&v4).await?;
-    a.wait(&v6).await?;
+    a.wait_n_route(&v4, 0, 60).await?;
+    a.wait_n_route(&v6, 0, 60).await?;
     let body = vrf_routes(a).await?;
     let table: serde_json::Value = serde_json::from_str(&body)?;
     let vpn = table
@@ -8918,14 +9259,19 @@ async fn vrf_import(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> anyhow::R
     }
 
     log("moving the import RT to 65000:99 over REST");
-    let out = |p: &str| format!("vpn route unimported table={VPN_TABLE} prefix={p}");
-    let (out4, b_out) = (out("10.10.0.0/24"), a.count(&out("10.10.0.0/24")));
+    let out = |p: &str| {
+        crate::events::RouteQ::keys(
+            "vpn-route-unimported",
+            [format!("vpn route unimported table={VPN_TABLE} prefix={p}")],
+        )
+    };
+    let (out4, b_out) = (out("10.10.0.0/24"), a.count_route(&out("10.10.0.0/24")));
     a.provision_flags(&flags("65000:99")).await?;
     a.wait_n_route(&foreign_in, base, 30).await?;
-    a.wait_new(&out4, b_out, 30).await?;
+    a.wait_n_route(&out4, b_out, 30).await?;
 
     log("withdrawing the foreign-RT route unimports it");
-    let (gone, b_gone) = (out(foreign), a.count(&out(foreign)));
+    let (gone, b_gone) = (out(foreign), a.count_route(&out(foreign)));
     gobgp(
         w,
         &[
@@ -8933,13 +9279,13 @@ async fn vrf_import(w: &World, flags: &dyn Fn(&str) -> Vec<String>) -> anyhow::R
         ],
     )
     .await?;
-    a.wait_new(&gone, b_gone, 30).await?;
+    a.wait_n_route(&gone, b_gone, 30).await?;
 
     log("restoring the import RT 65000:1");
-    let (b4, b6) = (a.count(&v4), a.count(&v6));
+    let (b4, b6) = (a.count_route(&v4), a.count_route(&v6));
     a.provision_flags(&flags("65000:1")).await?;
-    a.wait_new(&v4, b4, 30).await?;
-    a.wait_new(&v6, b6, 30).await
+    a.wait_n_route(&v4, b4, 30).await?;
+    a.wait_n_route(&v6, b6, 30).await
 }
 
 /// RFC 7432 EVPN, receive side. No NOS router originates EVPN yet, so an
@@ -9083,7 +9429,7 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         a.wait_n_route(&tagged(3, tag), 0, 60).await?;
     }
     let body = show().await?;
-    if body.matches(mac).count() < 2 {
+    if body.matches(mac).map(|_| 1).sum::<usize>() < 2 {
         bail!("show bgp evpn lacks one route per tag: {body}");
     }
     let base = a.count_route(&withdrawn(2));
@@ -9096,7 +9442,7 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_n_route(&withdrawn(2), base, 30).await?;
-    if show().await?.matches(mac).count() != 1 {
+    if show().await?.matches(mac).map(|_| 1).sum::<usize>() != 1 {
         bail!("withdrawing tag 100 must leave exactly the tag 200 route");
     }
     for (verb, tag) in [
@@ -9138,9 +9484,10 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
         "--l3vni-vtep-source-interface",
         "eth0",
     ]));
+    let cur = a.events.cursor();
     a.provision_flags(&flags).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "created-l3-vni-vxlan-device",
         &[
             ("vxlan".to_string(), format!("vx{L3_VNI}")),
@@ -9180,7 +9527,7 @@ pub async fn evpn(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_route(&learned(5), 0, 60).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
         pat(
             "evpn-remote-vtep-installed",
             &[
@@ -9359,25 +9706,25 @@ pub(super) async fn bridge_port_flood(
     df: bool,
 ) -> anyhow::Result<()> {
     let (uni, bum) = if df { ("on", "on") } else { ("off", "on") };
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                container,
-                &["bridge", "-d", "link", "show", "dev", dev],
-            )
-            .await?;
-        if last.contains(&format!(" flood {uni}"))
-            && last.contains(&format!("mcast_flood {bum}"))
-            && last.contains(&format!("bcast_flood {bum}"))
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("bridge port {dev} never read unicast flood {uni}, bum flood {bum}: {last}")
+    crate::poll::until(
+        30,
+        &format!("bridge port {dev} never read unicast flood {uni}, bum flood {bum}"),
+        || async {
+            let last = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    container,
+                    &["bridge", "-d", "link", "show", "dev", dev],
+                )
+                .await?;
+            Ok((last.contains(&format!(" flood {uni}"))
+                && last.contains(&format!("mcast_flood {bum}"))
+                && last.contains(&format!("bcast_flood {bum}")))
+            .then_some(()))
+        },
+    )
+    .await
 }
 
 /// Waits until `tc filter show dev <dev> <hook>` in `container`'s netns does
@@ -9460,6 +9807,27 @@ async fn bias_counters(w: &World, bonds: [&str; 2], vxlan: &str) -> String {
     out
 }
 
+/// Waits until every `tcpdump` writing to `files` on `host` has its capture open (it prints
+/// "listening on" then), so a frame sent next is captured.
+async fn wait_capture_open(w: &World, host: &str, files: &[&str]) -> anyhow::Result<()> {
+    for file in files {
+        crate::poll::until(
+            30,
+            &format!("tcpdump {file} on {host} listening"),
+            || async {
+                let out = host_sh(w, host, &format!("cat {file}")).await?;
+                Ok(out.contains("listening on").then_some(()))
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// The target of `arp_broadcast`'s barrier request: an address of the CE/host subnet nobody
+/// holds, so no PE answers it and it floods like the request it follows.
+const ARP_SENTINEL: &str = "192.168.10.250";
+
 /// One ARP broadcast, as `(CE eth0, CE eth1, host)` request counts: sent by the
 /// CE out of its `link` (`Some`; `eth0` is its link to router-a, `eth1` to
 /// router-b) or by the host (`None`). The CE's counts are what arrived *in* on
@@ -9476,41 +9844,51 @@ async fn arp_broadcast(w: &World, ce_link: Option<&str>) -> anyhow::Result<(usiz
         CE_HOST,
         "rm -f /tmp/e0 /tmp/e1; \
          timeout 12 tcpdump -l -n -Q in -i eth0 arp and ether broadcast >/tmp/e0 2>&1 & \
-         timeout 12 tcpdump -l -n -Q in -i eth1 arp and ether broadcast >/tmp/e1 2>&1 & \
-         sleep 2",
+         timeout 12 tcpdump -l -n -Q in -i eth1 arp and ether broadcast >/tmp/e1 2>&1 &",
     )
     .await?;
     host_sh(
         w,
         H_HOST,
-        "rm -f /tmp/h; timeout 12 tcpdump -l -n -Q in -i eth0 arp and ether broadcast >/tmp/h 2>&1 & sleep 2",
+        "rm -f /tmp/h; timeout 12 tcpdump -l -n -Q in -i eth0 arp and ether broadcast >/tmp/h 2>&1 &",
     )
     .await?;
+    wait_capture_open(w, CE_HOST, &["/tmp/e0", "/tmp/e1"]).await?;
+    wait_capture_open(w, H_HOST, &["/tmp/h"]).await?;
     // arping's exit code says whether a reply came back, which is none of this
     // check's business.
-    let _ = match ce_link {
-        Some(link) => {
-            w.dock
-                .exec(
-                    CE_HOST,
-                    &[
-                        "arping", "-c", "1", "-w", "3", "-I", link, "-s", CE_IP, H_IP,
-                    ],
-                )
-                .await?
-        }
-        None => {
-            w.dock
-                .exec(
-                    H_HOST,
-                    &[
-                        "arping", "-c", "1", "-w", "3", "-I", "eth0", "-s", H_IP, CE_IP,
-                    ],
-                )
-                .await?
-        }
+    // A second request, for an address nobody holds, follows the first on the same paths:
+    // once it is captured where a request must arrive, the first one has been through every
+    // path.
+    let arping = |what: &'static str| {
+        let (host, args): (&str, Vec<&str>) = match ce_link {
+            Some(link) => (
+                CE_HOST,
+                vec![
+                    "arping", "-c", "1", "-w", "3", "-I", link, "-s", sender, what,
+                ],
+            ),
+            None => (
+                H_HOST,
+                vec![
+                    "arping", "-c", "1", "-w", "3", "-I", "eth0", "-s", sender, what,
+                ],
+            ),
+        };
+        async move { w.dock.exec(host, &args).await }
     };
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    let _ = arping(target).await?;
+    let _ = arping(ARP_SENTINEL).await?;
+    crate::poll::until(30, "the sentinel ARP request was captured", || async {
+        let seen = if ce_link.is_some() {
+            arp_requests(w, H_HOST, "/tmp/h", ARP_SENTINEL, sender).await?
+        } else {
+            arp_requests(w, CE_HOST, "/tmp/e0", ARP_SENTINEL, sender).await?
+                + arp_requests(w, CE_HOST, "/tmp/e1", ARP_SENTINEL, sender).await?
+        };
+        Ok((seen > 0).then_some(()))
+    })
+    .await?;
     Ok((
         arp_requests(w, CE_HOST, "/tmp/e0", target, sender).await?,
         arp_requests(w, CE_HOST, "/tmp/e1", target, sender).await?,
@@ -9643,10 +10021,11 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         "--broadcast-domain-svi-address",
         EVPN_SVI_ADDRESS,
     ]));
+    let cur = a.events.cursor();
     a.provision_flags(&flags).await?;
     let vxlan = format!("vx{EVPN_VNI}");
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "vxlan-device-ready",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -9713,7 +10092,7 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     }
     // A Type-3 without a PMSI Tunnel attribute (another etag) is ignored.
     let ignored = pat("imet-ignored-no-ingress-replication-pmsi-endpoint", &[]);
-    let ignored_base = a.count_pat(crate::events::Cursor::START, &ignored);
+    let ignored_cur = a.events.cursor();
     gobgp(
         w,
         &[
@@ -9735,18 +10114,16 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &ignored,
-        (ignored_base) + 1,
-        30,
-    )
-    .await?;
-    a.assert_absent(
-        &format!("flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"),
+    a.wait_pat(ignored_cur, &ignored, 30).await?;
+    a.assert_count_route(
+        &crate::events::RouteQ::keys(
+            "flood-entry-installed",
+            [format!(
+                "flood entry installed domain={EVPN_DOMAIN} vtep={IP_G}"
+            )],
+        ),
         0,
-    )
-    .await?;
+    )?;
     let macadv = |verb: &'static str, mac: &'static str, rt: &'static str| {
         let vni = EVPN_VNI.to_string();
         let mut v = strings(&[
@@ -9877,20 +10254,11 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_route(&installed(EVPN_EXTRA_MAC), 0, 60).await?;
     let ceiling = pat("remote-mac-ceiling-reached", &[]);
-    let (ceiling_base, evict_base) = (
-        a.count_pat(crate::events::Cursor::START, &ceiling),
-        a.count_route(&removed(EVPN_EXTRA_MAC)),
-    );
+    let (ceiling_cur, evict_base) = (a.events.cursor(), a.count_route(&removed(EVPN_EXTRA_MAC)));
     let mut capped = flags.clone();
     capped.extend(strings(&["--evpn-max-remote-macs", "1"]));
     a.provision_flags(&capped).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &ceiling,
-        (ceiling_base) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(ceiling_cur, &ceiling, 60).await?;
     a.wait_n_route(&removed(EVPN_EXTRA_MAC), evict_base, 30)
         .await?;
     let body = a
@@ -9938,6 +10306,7 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
 
     log("local -> BGP: pinning a MAC on a port of the domain's bridge");
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let learned_cur = a.events.cursor();
     netns_a(w, &["ip", "link", "add", EVPN_PORT, "type", "dummy"]).await?;
     netns_a(w, &["ip", "link", "set", EVPN_PORT, "master", &bridge]).await?;
     netns_a(w, &["ip", "link", "set", EVPN_PORT, "up"]).await?;
@@ -9955,9 +10324,14 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={EVPN_LOCAL_MAC}"
-    ))
+    a.wait_pat(
+        learned_cur,
+        pat(
+            "local-mac-learned",
+            &[kv("domain", EVPN_DOMAIN), kv("mac", EVPN_LOCAL_MAC)],
+        ),
+        60,
+    )
     .await?;
     log("`show fdb` gives the local MAC its port and age (#1463)");
     let body = a
@@ -10112,6 +10486,7 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
     gobgp_owned(w, macadv("add", EVPN_MOBILE_MAC, rt_g)).await?;
     a.wait_n_route(&installed(EVPN_MOBILE_MAC), 0, 60).await?;
     let removed_base = a.count_route(&removed(EVPN_MOBILE_MAC));
+    let mobile_cur = a.events.cursor();
     // A real frame's dynamic learning clears the kernel's own extern_learn
     // bridge entry as it moves to the new port; this manual pin (standing in
     // for that, like the earlier `EVPN_LOCAL_MAC` one) has to do the same
@@ -10144,9 +10519,14 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={EVPN_MOBILE_MAC}"
-    ))
+    a.wait_pat(
+        mobile_cur,
+        pat(
+            "local-mac-learned",
+            &[kv("domain", EVPN_DOMAIN), kv("mac", EVPN_MOBILE_MAC)],
+        ),
+        60,
+    )
     .await?;
     // A genuine local re-learn always outranks GoBGP's stale (sequence-0)
     // remote copy (RFC 7432 §7.7), so nos-bgpd stops advertising it to
@@ -10168,10 +10548,16 @@ pub async fn evpn_fdb(w: &mut World) -> anyhow::Result<()> {
         "--evpn-rt-export",
         EVPN_RT_EXPORT,
     ]));
+    let stop_cur = a.events.cursor();
     a.provision_flags(&clear).await?;
-    a.wait(&format!(
-        "broadcast domain removed from config, stopping nos-fdbd name={EVPN_DOMAIN}"
-    ))
+    a.wait_pat(
+        stop_cur,
+        pat(
+            "instance-stopping",
+            &[kv("name", EVPN_DOMAIN), kv("daemon", "nos-fdbd")],
+        ),
+        60,
+    )
     .await?;
     // `nos-fdbd` deletes the device on SIGINT, after its own log forwarding has
     // already shut down — so, like the `rest` phase's teardown checks, read the
@@ -10238,10 +10624,17 @@ async fn evpn_mobility_leg(w: &World) -> anyhow::Result<()> {
             )],
         )
     };
-    let removed = |pe: &str| format!("domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}");
+    let removed = |pe: &str| {
+        crate::events::RouteQ::keys(
+            "remote-mac-removed",
+            [format!(
+                "domain={EVPN_DOMAIN} mac={EVPN_MOVE_MAC} vtep={pe}"
+            )],
+        )
+    };
     a.wait_n_route(&installed(EVPN_MOVE_PE1), 0, 60).await?;
     release_withdraw(w).await?;
-    a.wait(&removed(EVPN_MOVE_PE1)).await?;
+    a.wait_n_route(&removed(EVPN_MOVE_PE1), 0, 60).await?;
     release_withdraw(w).await?;
     a.wait_n_route(&installed(EVPN_MOVE_PE2), 0, 60).await?;
     let body = a
@@ -10251,15 +10644,17 @@ async fn evpn_mobility_leg(w: &World) -> anyhow::Result<()> {
         body.contains(EVPN_MOVE_MAC) && body.contains(EVPN_MOVE_PE2),
         "show fdb lacks {EVPN_MOVE_MAC} behind {EVPN_MOVE_PE2}: {body}"
     );
-    // timer: mac-mobility sweep 5s (twice over)
-    a.assert_quiet(
-        &removed(EVPN_MOVE_PE2),
-        a.count(&removed(EVPN_MOVE_PE2)),
-        12,
-    )
-    .await?;
+    // The mobility sweep is a bgpd timer: three KEEPALIVEs of the session (protocol time,
+    // longer than two sweeps) pass, and the route was never removed meanwhile.
+    let base = a.count_route(&removed(EVPN_MOVE_PE2));
+    a.assert_bgp_held(a.events.cursor()).await?;
+    a.assert_count_route(&removed(EVPN_MOVE_PE2), base)?;
     Ok(())
 }
+
+/// The plain MAC `evpn_esi` sends after the held ones as a same-session barrier.
+const ESI_BARRIER_MAC: &str = "aa:bb:cc:00:77:01";
+const ESI_BARRIER_IP: &str = "192.0.2.77";
 
 /// GoBGP's spelling of `ESI` (`arbitrary` + the nine value bytes).
 /// The ES-Import RT of `consts::ESI` (its first six value bytes), as GoBGP prints it.
@@ -10290,7 +10685,8 @@ async fn gobgp_type4_count(w: &World) -> anyhow::Result<usize> {
         .logs("router-g")
         .await?
         .matches(GOBGP_DF_ELECTION_REJECT)
-        .count())
+        .map(|_| 1)
+        .sum::<usize>())
 }
 
 /// EVPN multi-homing (RFC 7432 §8): a port aggregate with an `esi` that is an
@@ -10306,26 +10702,6 @@ async fn gobgp_type4_count(w: &World) -> anyhow::Result<usize> {
 /// Clearing the ESI while non-DF must restore flooding and withdraw the
 /// Type-4 and the Type-2's ESI. Control plane and kernel port state only, not
 /// forwarding.
-/// Waits for the election log line `pattern`; after a slow step, a line lost
-/// from the harness log stream (#1683) is forgiven when `GET /v1/fdb` already
-/// shows the expected role.
-async fn wait_df_role(a: &Router, pattern: &str, base: usize, want_df: bool) -> anyhow::Result<()> {
-    let Err(e) = a.wait_new(pattern, base, 30).await else {
-        return Ok(());
-    };
-    let body = a
-        .rest_expect(Method::GET, &format!("/v1/fdb/{EVPN_DOMAIN}"), None, 200)
-        .await?;
-    let table: serde_json::Value = serde_json::from_str(&body)?;
-    if table["segments"][0]["designated_forwarder"] == want_df {
-        log(format!(
-            "'{pattern}' missing from the log stream but show fdb has designated_forwarder={want_df}: {e:#}"
-        ));
-        return Ok(());
-    }
-    Err(e)
-}
-
 pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     evpn_speaker(w, &[DF_WAIT_ARG]).await?;
     w.connect_bond_networks().await?;
@@ -10360,10 +10736,11 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         "--enslave-interface-into-port-aggregate",
         "eth2",
     ]));
+    let cur = a.events.cursor();
     a.provision_flags(&flags).await?;
     let vxlan = format!("vx{EVPN_VNI}");
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "vxlan-device-ready",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -10375,7 +10752,17 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let bond = bond_name(a, "bond1").await?;
-    let role = |r: &str| format!("df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r}");
+    let role_f = |r: &str, extra: &[(&str, &str)]| {
+        let mut want = vec![
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("port", &bond),
+            kv("role", r),
+        ];
+        want.extend(extra.iter().map(|(k, v)| kv(k, v)));
+        pat("df-elected", &want)
+    };
+    let role = |r: &str| role_f(r, &[]);
     let flooding = |on: bool| {
         pat(
             "segment-port-flooding-set",
@@ -10392,7 +10779,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     // The wait is long enough (12s) for the helper container to read the port.
     log("DF wait timer: the bond is blocked before any election is applied");
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "df-wait-started",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -10403,11 +10790,10 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    if a.count(&role("df")) != 0 {
+    if a.count_pat(cur, role("df")) != 0 {
         bail!("router-a elected before its DF wait timer ended");
     }
-    a.wait_pat(crate::events::Cursor::START, &flooding(false), 60)
-        .await?;
+    a.wait_pat(cur, &flooding(false), 60).await?;
     bridge_port_flood(w, "router-a", &bond, false).await?;
     // Local bias (#24): a port in its DF wait drops core BUM through the DF
     // filter, and floods multicast/broadcast (read above) for its own hosts.
@@ -10421,13 +10807,16 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("alone on the segment: once the timer ends router-a is the DF (hrw, nobody disagrees) and the bond floods");
-    a.wait(&format!(
-        "{} algorithm=hrw ac_df=true pes={IP_A}",
-        role("df")
-    ))
+    a.wait_pat(
+        cur,
+        role_f(
+            "df",
+            &[("algorithm", "hrw"), ("ac_df", "true"), ("pes", IP_A.s())],
+        ),
+        60,
+    )
     .await?;
-    a.wait_pat(crate::events::Cursor::START, &flooding(true), 60)
-        .await?;
+    a.wait_pat(cur, &flooding(true), 60).await?;
 
     log("pinning a MAC behind the bond and another behind an ordinary port");
     let body = a
@@ -10439,6 +10828,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         .context("show fdb has no bridge name")?
         .to_string();
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    let pin_cur = a.events.cursor();
     netns_a(w, &["ip", "link", "add", EVPN_PORT, "type", "dummy"]).await?;
     netns_a(w, &["ip", "link", "set", EVPN_PORT, "master", &bridge]).await?;
     netns_a(w, &["ip", "link", "set", EVPN_PORT, "up"]).await?;
@@ -10449,14 +10839,17 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     }
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={ESI_MAC} port={bond}"
-    ))
-    .await?;
-    a.wait(&format!(
-        "local mac learned domain={EVPN_DOMAIN} mac={EVPN_LOCAL_MAC} port={EVPN_PORT}"
-    ))
-    .await?;
+    for (mac, port) in [(ESI_MAC, bond.as_str()), (EVPN_LOCAL_MAC, EVPN_PORT)] {
+        a.wait_pat(
+            pin_cur,
+            pat(
+                "local-mac-learned",
+                &[kv("domain", EVPN_DOMAIN), kv("mac", mac), kv("port", port)],
+            ),
+            60,
+        )
+        .await?;
+    }
 
     log("GoBGP sees the ESI on the Type-2 behind the bond, none on the other, and a Type-4");
     gobgp_evpn_rib(w, "showed the segment's Type-2", |rib| {
@@ -10552,12 +10945,19 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         }
         v
     };
-    let fallback =
-        |r: &str, o: &str| format!("{} algorithm=modulo ac_df=false pes={o},{IP_A}", role(r));
+    let fallback = |r: &str, o: &str| {
+        role_f(
+            r,
+            &[
+                ("algorithm", "modulo"),
+                ("ac_df", "false"),
+                ("pes", &format!("{o},{IP_A}")),
+            ],
+        )
+    };
     // RFC 7432 §7.6: GoBGP's CLI can't set the ES-Import RT, so its Type-4 is
     // not imported: it is no candidate and router-a stays the DF (#1521).
     let warn_base = a.events.cursor();
-    let base = a.count(&fallback("non-df", ESI_PEER_NO_EVI_ORIGIN));
     gobgp_owned(w, peer_es_no_evi("add")).await?;
     a.wait_ms(
         warn_base,
@@ -10570,38 +10970,36 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.assert_absent(&fallback("non-df", ESI_PEER_NO_EVI_ORIGIN), base)
-        .await?;
+    a.assert_no_pat(warn_base, fallback("non-df", ESI_PEER_NO_EVI_ORIGIN))?;
     bridge_port_flood(w, "router-a", &bond, true).await?;
     gobgp_owned(w, peer_es_no_evi("del")).await?;
-    // quiet: the withdraw of an ignored Type-4 logs no marker.
-    a.assert_quiet(&fallback("non-df", ESI_PEER_NO_EVI_ORIGIN), base, 5)
-        .await?;
+    // The withdraw of an ignored Type-4 logs no marker: the election of the next step (same
+    // daemon, so later in its queue) is the barrier, and `warn_base` still covers it.
 
     log("a second PE on the segment (FRR, with the ES-Import RT), also attached to this EVI (per-EVI A-D), with a lower address wins the election");
-    let base = a.count_fresh(&role("non-df")).await;
+    let second = a.events.cursor();
     start_frr_segment(w, ESI_PEER_FRR.s(), ESI_PEER_ORIGIN.s(), ESI, ES_IMPORT_RT).await?;
     gobgp_owned(
         w,
         gobgp_ad("add", &GOBGP_ESI, false, (ESI_PEER_ORIGIN.s(), "65010:1")),
     )
     .await?;
-    wait_df_role(a, &role("non-df"), base, false).await?;
-    a.wait_pat(crate::events::Cursor::START, &flooding(false), 60)
-        .await?;
+    a.wait_pat(second, role("non-df"), 60).await?;
+    a.assert_no_pat(warn_base, fallback("non-df", ESI_PEER_NO_EVI_ORIGIN))?;
+    a.wait_pat(second, &flooding(false), 60).await?;
     bridge_port_flood(w, "router-a", &bond, false).await?;
     log("local bias: router-a marks what the second PE sends (enc_src_ip on vx ingress) and drops it on the bond");
     local_bias_readback(w, "router-a", &bond, &vxlan, ESI_PEER_ORIGIN.s(), true).await?;
 
     log("its Type-4 and per-EVI A-D withdrawn: router-a is the DF again and the bond floods");
-    let base = a.count_fresh(&role("df")).await;
+    let df_again = a.events.cursor();
     stop_frr_segment(w, ESI_PEER_FRR.s()).await?;
     gobgp_owned(
         w,
         gobgp_ad("del", &GOBGP_ESI, false, (ESI_PEER_ORIGIN.s(), "65010:1")),
     )
     .await?;
-    wait_df_role(a, &role("df"), base, true).await?;
+    a.wait_pat(df_again, role("df"), 60).await?;
     bridge_port_flood(w, "router-a", &bond, true).await?;
     // No other PE on the segment: no marking, no DF filter, only the port's own.
     tc_has(
@@ -10652,8 +11050,12 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
         }
         v
     };
-    let installed =
-        |mac: &str| format!("remote mac installed domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}");
+    let installed = |mac: &str| {
+        crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [format!("domain={EVPN_DOMAIN} mac={mac} vtep={IP_G}")],
+        )
+    };
     let removed = |mac: &str| {
         crate::events::RouteQ::keys(
             "remote-mac-removed",
@@ -10662,18 +11064,62 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     };
     let installed_base: Vec<usize> = ESI2_MACS
         .iter()
-        .map(|(m, _)| a.count(&installed(m)))
+        .map(|(m, _)| a.count_route(&installed(m)))
         .collect();
     for (m, ip) in ESI2_MACS {
         gobgp_owned(w, macadv2("add", m, ip)).await?;
     }
-    // Their PE has not advertised the segment yet: the MACs are not usable.
-    // quiet: a MAC held for its segment logs no marker.
-    a.assert_quiet(&installed(ESI2_MACS[0].0), installed_base[0], 5)
-        .await?;
+    // Their PE has not advertised the segment yet: the MACs are not usable. A held MAC logs
+    // no marker, so a plain MAC sent after them on the same session is the barrier: `nos-fdbd`
+    // takes the pushes in order, so its install comes after any install of a held MAC.
+    let barrier = [
+        "global",
+        "rib",
+        "add",
+        "-a",
+        "evpn",
+        "macadv",
+        ESI_BARRIER_MAC,
+        ESI_BARRIER_IP,
+        "etag",
+        "0",
+        "label",
+        &vni,
+        "rd",
+        ESI2_RD,
+        "rt",
+        EVPN_RT_IMPORT,
+        "encap",
+        "vxlan",
+    ];
+    gobgp(w, &barrier).await?;
+    a.wait_n_route(&installed(ESI_BARRIER_MAC), 0, 60).await?;
+    for (i, (m, _)) in ESI2_MACS.iter().enumerate() {
+        a.assert_count_route(&installed(m), installed_base[i])?;
+    }
+    gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "del",
+            "-a",
+            "evpn",
+            "macadv",
+            ESI_BARRIER_MAC,
+            ESI_BARRIER_IP,
+            "etag",
+            "0",
+            "label",
+            &vni,
+            "rd",
+            ESI2_RD,
+        ],
+    )
+    .await?;
     gobgp_owned(w, ad2("add")).await?;
     for (i, (m, _)) in ESI2_MACS.iter().enumerate() {
-        a.wait_new(&installed(m), installed_base[i], 30).await?;
+        a.wait_n_route(&installed(m), installed_base[i], 30).await?;
     }
     let body = a
         .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
@@ -10693,11 +11139,11 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     log("advertising it again brings them back");
     let installed_base: Vec<usize> = ESI2_MACS
         .iter()
-        .map(|(m, _)| a.count(&installed(m)))
+        .map(|(m, _)| a.count_route(&installed(m)))
         .collect();
     gobgp_owned(w, ad2("add")).await?;
     for (i, (m, _)) in ESI2_MACS.iter().enumerate() {
-        a.wait_new(&installed(m), installed_base[i], 30).await?;
+        a.wait_n_route(&installed(m), installed_base[i], 30).await?;
     }
     gobgp_owned(w, ad2("del")).await?;
     for (m, ip) in ESI2_MACS {
@@ -10707,22 +11153,29 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     log("aliasing: a MAC on a segment two PEs serve is balanced over both, in the real kernel");
     let alias_mac = ESI3_MAC.0;
     let [pe1, pe2] = esi3_pes();
-    let group_installed = format!(
-        "remote mac group installed domain={EVPN_DOMAIN} mac={alias_mac} vteps={},{}",
-        pe1.0, pe2.0
+    let group_installed = crate::events::RouteQ::keys(
+        "remote-mac-group-installed",
+        [format!(
+            "remote mac group installed domain={EVPN_DOMAIN} mac={alias_mac} vteps={},{}",
+            pe1.0, pe2.0
+        )],
     );
-    let group_base = a.count(&group_installed);
+    let group_base = a.count_route(&group_installed);
     gobgp_owned(w, gobgp_macadv("add", &ESI3, ESI3_MAC, pe1)).await?;
     for pe in [pe1, pe2] {
         gobgp_owned(w, gobgp_ad("add", &ESI3, true, pe)).await?;
         gobgp_owned(w, gobgp_ad("add", &ESI3, false, pe)).await?;
     }
-    a.wait_new(&group_installed, group_base, 30).await?;
+    a.wait_n_route(&group_installed, group_base, 30).await?;
     let (nexthops, entry) = kernel_aliasing(w, alias_mac).await?;
     if !entry.contains("nhid") {
         bail!("the aliased MAC's FDB entry does not use a nexthop group: {entry:?}");
     }
-    let groups = nexthops.lines().filter(|l| l.contains("group ")).count();
+    let groups = nexthops
+        .lines()
+        .filter(|l| l.contains("group "))
+        .map(|_| 1)
+        .sum::<usize>();
     if groups != 1
         || !nexthops.contains(&format!("via {}", pe1.0))
         || !nexthops.contains(&format!("via {}", pe2.0))
@@ -10742,18 +11195,24 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("the second PE stops serving the EVI: the MAC is back on the one PE that does");
-    let removed = format!(
-        "remote mac group removed domain={EVPN_DOMAIN} mac={alias_mac} vteps={},{}",
-        pe1.0, pe2.0
+    let removed = crate::events::RouteQ::keys(
+        "remote-mac-group-removed",
+        [format!(
+            "remote mac group removed domain={EVPN_DOMAIN} mac={alias_mac} vteps={},{}",
+            pe1.0, pe2.0
+        )],
     );
-    let removed_base = a.count(&removed);
+    let alone = crate::events::RouteQ::keys(
+        "remote-mac-installed",
+        [format!(
+            "domain={EVPN_DOMAIN} mac={alias_mac} vtep={}",
+            pe1.0
+        )],
+    );
+    let (removed_base, alone_base) = (a.count_route(&removed), a.count_route(&alone));
     gobgp_owned(w, gobgp_ad("del", &ESI3, false, pe2)).await?;
-    a.wait_new(&removed, removed_base, 30).await?;
-    a.wait(&format!(
-        "domain={EVPN_DOMAIN} mac={alias_mac} vtep={}",
-        pe1.0
-    ))
-    .await?;
+    a.wait_n_route(&removed, removed_base, 30).await?;
+    a.wait_n_route(&alone, alone_base, 30).await?;
     let (_, entry) = kernel_aliasing(w, alias_mac).await?;
     if entry.contains("nhid") || !entry.contains(&format!("dst {}", pe1.0)) {
         bail!("the MAC did not fall back to its one PE: {entry:?}");
@@ -10777,11 +11236,11 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
             kv("up", "true"),
         ],
     );
-    let base = a.count_pat(crate::events::Cursor::START, &carrier_up);
+    let carrier = a.events.cursor();
     // The bond has no link monitoring: it only loses carrier once every member is gone.
     link_lost(w, "router-a", &[NET_BOND1, NET_BOND2]).await;
     a.wait_ms(
-        crate::events::Cursor::START,
+        carrier,
         "segment-port-carrier-changed",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -10797,8 +11256,7 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let type4_base = gobgp_type4_count(w).await?;
     link_back(w, "router-a", &[NET_BOND1, NET_BOND2], &["eth1", "eth2"]).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &carrier_up, (base) + 1, 30)
-        .await?;
+    a.wait_pat(carrier, &carrier_up, 30).await?;
     gobgp_evpn_rib(w, "re-advertised router-a's segment routes", |rib| {
         ad_route(rib, true) && ad_route(rib, false)
     })
@@ -10807,14 +11265,14 @@ pub async fn evpn_esi(w: &mut World) -> anyhow::Result<()> {
     wait_gobgp_type4(w, type4_base).await?;
 
     log("back to non-DF, then clearing the ESI restores flooding and withdraws it");
-    let base = a.count_fresh(&role("non-df")).await;
+    let back_nondf = a.events.cursor();
     start_frr_segment(w, ESI_PEER_FRR.s(), ESI_PEER_ORIGIN.s(), ESI, ES_IMPORT_RT).await?;
     gobgp_owned(
         w,
         gobgp_ad("add", &GOBGP_ESI, false, (ESI_PEER_ORIGIN.s(), "65010:1")),
     )
     .await?;
-    a.wait_new(&role("non-df"), base, 60).await?;
+    a.wait_pat(back_nondf, role("non-df"), 60).await?;
     bridge_port_flood(w, "router-a", &bond, false).await?;
     let mut clear = flags.clone();
     let at = clear
@@ -11105,24 +11563,25 @@ async fn kernel_aliasing(w: &World, mac: &str) -> anyhow::Result<(String, String
 
 /// The kernel name `router`'s `nos-interfaced` gave the port aggregate `name`.
 pub(super) async fn bond_name(r: &Router, name: &str) -> anyhow::Result<String> {
-    for _ in 0..30 {
-        let body = r
-            .rest_expect(Method::GET, "/v1/port-aggregates", None, 200)
-            .await?;
-        let aggregates: serde_json::Value = serde_json::from_str(&body)?;
-        if let Some(bond) = aggregates
-            .as_array()
-            .and_then(|v| v.iter().find(|s| s["name"] == name))
-            .and_then(|s| s["bond_name"].as_str())
-        {
-            return Ok(bond.to_string());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: nos-interfaced never created a bond for {name}",
-        r.name()
+    crate::poll::until(
+        30,
+        &format!(
+            "{}: nos-interfaced never created a bond for {name}",
+            r.name()
+        ),
+        || async {
+            let body = r
+                .rest_expect(Method::GET, "/v1/port-aggregates", None, 200)
+                .await?;
+            let aggregates: serde_json::Value = serde_json::from_str(&body)?;
+            Ok(aggregates
+                .as_array()
+                .and_then(|v| v.iter().find(|s| s["name"] == name))
+                .and_then(|s| s["bond_name"].as_str())
+                .map(str::to_string))
+        },
     )
+    .await
 }
 
 /// `evpn-dataplane`: one PE's whole EVPN config — an eBGP session to the other
@@ -11251,6 +11710,7 @@ async fn dataplane_setup(w: &mut World, single_active: bool, hrw: bool) -> anyho
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
 
     // The underlay is in a VRF (`rt1`): its VXLAN sockets only accept packets
     // that came in through a VRF slave with this set. Nothing in nos sets it
@@ -11310,9 +11770,9 @@ async fn dataplane_setup(w: &mut World, single_active: bool, hrw: bool) -> anyho
     host_router.provision_flags(&host_port).await?;
 
     let vxlan = format!("vx{EVPN_VNI}");
-    for r in [a, b] {
+    for (r, c) in [(a, ca), (b, cb)] {
         r.wait_ms(
-            crate::events::Cursor::START,
+            c,
             "vxlan-device-ready",
             &[
                 ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -11361,13 +11821,21 @@ async fn dataplane_setup(w: &mut World, single_active: bool, hrw: bool) -> anyho
     };
     let (bond_a, bond_b) = (bond_name(a, "bond1").await?, bond_name(b, "bond1").await?);
     let role = |bond: &str, r: &str| {
-        format!(
-            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
-             algorithm={alg} ac_df=true pes={IP_A},{IP_B}"
+        pat(
+            "df-elected",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("esi", ESI),
+                kv("port", bond),
+                kv("role", r),
+                kv("algorithm", alg),
+                kv("ac_df", "true"),
+                kv("pes", &format!("{IP_A},{IP_B}")),
+            ],
         )
     };
-    a.wait(&role(&bond_a, a_role)).await?;
-    b.wait(&role(&bond_b, b_role)).await?;
+    a.wait_pat(ca, role(&bond_a, a_role), 60).await?;
+    b.wait_pat(cb, role(&bond_b, b_role), 60).await?;
     // Each decodes the other's DF Election community (RFC 8584 §2.2).
     let community = format!("df-election:{alg},ac-df");
     let evpn = a
@@ -11501,7 +11969,8 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
             ],
         )
     };
-    let base_closed = a.count_pat(crate::events::Cursor::START, router_port(false));
+    let (closed_cur, cur_b) = (a.events.cursor(), b.events.cursor());
+    let curs = [closed_cur, cur_b];
     // Snooping first, the queriers once both PEs drop their queries: a querier
     // that starts before its peer's drop is up gets heard (it queries at
     // once), and the bridge that heard it ignores leaves for 255 s. Both PEs
@@ -11510,13 +11979,13 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         .await?;
     b.provision_flags(&snooping_q(B, EVPN_DP_RD_B, true, false))
         .await?;
-    for r in [a, b] {
-        r.wait_pat(crate::events::Cursor::START, &query_drop(true, true), 60)
-            .await?;
+    for (r, c) in [a, b].into_iter().zip(curs) {
+        r.wait_pat(c, &query_drop(true, true), 60).await?;
     }
     a.provision_flags(&snooping(A, EVPN_DP_RD_A, true)).await?;
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
     for r in [a, b] {
+        // start-ok: `start_many` seeded the domain: the device came up at boot, one event.
         r.wait_ms(
             crate::events::Cursor::START,
             "vxlan-device-ready",
@@ -11530,13 +11999,7 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
         .await?;
     }
     log("both Type-3s carry the Multicast Flags community: router-a stops treating vx as a router port");
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &router_port(false),
-        (base_closed) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(closed_cur, &router_port(false), 60).await?;
     let evpn = a
         .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
         .await?;
@@ -11636,21 +12099,26 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     host_sh(
         w,
         ML_HOST,
-        "rm -f /tmp/m; timeout 15 tcpdump -l -n -Q in -i eth0 udp port 5000 >/tmp/m 2>&1 & sleep 2",
+        "rm -f /tmp/m; timeout 15 tcpdump -l -n -Q in -i eth0 udp port 5000 >/tmp/m 2>&1 &",
     )
     .await?;
+    wait_capture_open(w, ML_HOST, &["/tmp/m"]).await?;
     let send = "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);\
                 [s.sendto(b'x'*20,('239.1.2.3',5000)) for _ in range(5)]";
     host_sh(w, MS_HOST, "ip route replace 224.0.0.0/4 dev eth0").await?;
     w.dock
         .in_netns(PYTHON_HELPER_IMAGE, MS_HOST, &["python3", "-c", send])
         .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let seen = host_sh(
-        w,
-        ML_HOST,
-        "grep -c 'IP .* > 239.1.2.3.5000' /tmp/m || true",
-    )
+    // The capture has all 5 datagrams once its count reaches 5; a sixth would be a duplicate.
+    let seen = crate::poll::until(30, "the listener's capture holds 5 datagrams", || async {
+        let seen = host_sh(
+            w,
+            ML_HOST,
+            "grep -c 'IP .* > 239.1.2.3.5000' /tmp/m || true",
+        )
+        .await?;
+        Ok((seen.trim().parse::<usize>().unwrap_or(0) >= 5).then_some(seen))
+    })
     .await?;
     if seen.trim() != "5" {
         bail!(
@@ -11835,34 +12303,12 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     bridge_port_entry(w, "router-a", GROUP6, false).await?;
 
     log("router-b stops proxying: router-a floods again (vx is a permanent router port)");
-    let base = a.count_pat(crate::events::Cursor::START, router_port(true));
-    let (base_a, base_b) = (
-        a.count_pat(crate::events::Cursor::START, query_drop(false, false)),
-        b.count_pat(crate::events::Cursor::START, query_drop(false, false)),
-    );
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, false)).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &router_port(true),
-        (base) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(cur_a, &router_port(true), 60).await?;
     // Flooding again, a peer may elect: no drop left, on either PE.
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &query_drop(false, false),
-        (base_a) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &query_drop(false, false),
-        (base_b) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(cur_a, &query_drop(false, false), 60).await?;
+    b.wait_pat(cur_b, &query_drop(false, false), 60).await?;
     for router in ["router-a", "router-b"] {
         for hook in ["ingress", "egress"] {
             let shown = tc_show_vxlan(w, router, hook).await?;
@@ -11879,23 +12325,10 @@ pub async fn evpn_mcast(w: &mut World) -> anyhow::Result<()> {
     if !link.contains("mcast_router 2") {
         bail!("router-a's {vxlan} is not a permanent router port while flooding: {link}");
     }
-    let base = a.count_pat(crate::events::Cursor::START, router_port(false));
-    let base_drop = a.count_pat(crate::events::Cursor::START, query_drop(true, true));
+    let cur_a = a.events.cursor();
     b.provision_flags(&snooping(B, EVPN_DP_RD_B, true)).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &router_port(false),
-        (base) + 1,
-        60,
-    )
-    .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &query_drop(true, true),
-        (base_drop) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(cur_a, &router_port(false), 60).await?;
+    a.wait_pat(cur_a, &query_drop(true, true), 60).await?;
     for hook in ["ingress", "egress"] {
         let shown = tc_show_vxlan(w, "router-a", hook).await?;
         if !(shown.contains(QUERY_KEY_IGMP) && shown.contains(QUERY_KEY_MLD)) {
@@ -11966,15 +12399,17 @@ async fn wait_query_drops(
     hook: &str,
     above: (u64, u64),
 ) -> anyhow::Result<()> {
-    for _ in 0..30 {
-        let now = query_counts(w, router, hook).await?;
-        if now.0 > above.0 && now.1 > above.1 {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    let shown = tc_show_vxlan(w, router, hook).await?;
-    bail!("{router}'s vx{EVPN_VNI} {hook} dropped no new IGMP and MLD query in 30 s (was {above:?}): {}", shown.replace('\n', " | "))
+    crate::poll::until(
+        30,
+        &format!(
+            "{router}'s vx{EVPN_VNI} {hook} dropped no new IGMP and MLD query (was {above:?})"
+        ),
+        || async {
+            let now = query_counts(w, router, hook).await?;
+            Ok((now.0 > above.0 && now.1 > above.1).then_some(()))
+        },
+    )
+    .await
 }
 
 /// Whether the bridge's own MDB of `router` holds `group` for the port
@@ -12010,29 +12445,34 @@ async fn stream_to_ce(w: &World, group: &str) -> anyhow::Result<(usize, usize)> 
         w,
         CE_HOST,
         "rm -f /tmp/m0 /tmp/m1; for i in 0 1; do \
-         timeout 14 tcpdump -l -n -Q in -i eth$i udp port 5000 >/tmp/m$i 2>&1 & done; sleep 2",
+         timeout 14 tcpdump -l -n -Q in -i eth$i udp port 5000 or udp port 5001 >/tmp/m$i 2>&1 & done",
     )
     .await?;
+    wait_capture_open(w, CE_HOST, &["/tmp/m0", "/tmp/m1"]).await?;
     host_sh(w, H_HOST, "ip route replace 224.0.0.0/4 dev eth0").await?;
+    // 5 datagrams to port 5000, then 5 to port 5001: they take the same paths, so once the
+    // 5001 ones are captured the 5000 ones have been through every path.
     let send = format!(
         "import socket;s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);\
-         [s.sendto(b'x'*20,('{group}',5000)) for _ in range(5)]"
+         [s.sendto(b'x'*20,('{group}',p)) for p in (5000,5001) for _ in range(5)]"
     );
     w.dock
         .in_netns(PYTHON_HELPER_IMAGE, H_HOST, &["python3", "-c", &send])
         .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let mut n = [0usize; 2];
-    for (i, slot) in n.iter_mut().enumerate() {
+    let count = |port: u16, i: usize| async move {
         let out = host_sh(
             w,
             CE_HOST,
-            &format!("grep -c 'IP .* > {group}.5000' /tmp/m{i} || true"),
+            &format!("grep -c 'IP .* > {group}.{port}' /tmp/m{i} || true"),
         )
         .await?;
-        *slot = out.trim().parse().unwrap_or(0);
-    }
-    Ok((n[0], n[1]))
+        anyhow::Ok(out.trim().parse::<usize>().unwrap_or(0))
+    };
+    crate::poll::until(30, "the barrier datagrams reached the CE", || async {
+        Ok(((count(5001, 0).await? + count(5001, 1).await?) >= 5).then_some(()))
+    })
+    .await?;
+    Ok((count(5000, 0).await?, count(5000, 1).await?))
 }
 
 /// Removes the CE, the host and their networks.
@@ -12111,29 +12551,45 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         "unicast across the VXLAN: {dfn} (the DF, the host's PE) loses its CE link, so every frame enters {ndfn}"
     ));
     let carrier_df = |up: bool| {
-        format!(
-            "segment port carrier changed domain={EVPN_DOMAIN} port={} up={up}",
-            df.bond
+        pat(
+            "segment-port-carrier-changed",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("port", &df.bond),
+                kv("up", &up.to_string()),
+            ],
         )
     };
     // Before the DF's Type-4 arrived, the other PE may have elected itself alone.
-    let df_ndf = format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={} role=df",
-        ndf.bond
+    let df_ndf = pat(
+        "df-elected",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("port", &ndf.bond),
+            kv("role", "df"),
+        ],
     );
-    let df_ndf_base = ndfr.count(&df_ndf);
+    let (cur_d, cur_n) = (dfr.events.cursor(), ndfr.events.cursor());
     host_sh(w, CE_HOST, &format!("ip link set {} down", df.ce_eth)).await?;
     link_lost(w, dfn, &[df.net_ce]).await;
-    dfr.wait(&carrier_df(false)).await?;
-    ndfr.wait_new(&df_ndf, df_ndf_base, 60).await?;
+    dfr.wait_pat(cur_d, carrier_df(false), 60).await?;
+    ndfr.wait_pat(cur_n, &df_ndf, 60).await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
     host_sh(w, CE_HOST, &format!("ping -c 3 -W 2 {H_IP}")).await?;
     host_sh(w, H_HOST, &format!("ping -c 3 -W 2 {CE_IP}")).await?;
     // The DF's own segment is down: the CE's MAC goes to the other PE.
-    dfr.wait(&format!(
-        "remote mac installed domain={EVPN_DOMAIN} mac={ce_mac} vtep={}",
-        ndf.id.ip
-    ))
+    dfr.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [format!(
+                "domain={EVPN_DOMAIN} mac={ce_mac} vtep={}",
+                ndf.id.ip
+            )],
+        ),
+        0,
+        60,
+    )
     .await?;
 
     neigh_suppression(w, &dp).await?;
@@ -12141,54 +12597,50 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "{dfn}'s CE link back: it is the DF again and pins the CE's MAC to its bond"
     ));
-    let df_df = format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={} role=df",
-        df.bond
+    let df_df = pat(
+        "df-elected",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("port", &df.bond),
+            kv("role", "df"),
+        ],
     );
-    let pinned = format!(
-        "remote mac pinned domain={EVPN_DOMAIN} mac={ce_mac} port={}",
-        df.bond
+    let pinned = pat(
+        "remote-mac-pinned",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("mac", &ce_mac),
+            kv("port", &df.bond),
+        ],
     );
-    let (df_base, pin_base) = (dfr.count(&df_df), dfr.count(&pinned));
+    let back = dfr.events.cursor();
     link_back(w, dfn, &[df.net_ce], &["eth1"]).await?;
-    dfr.wait(&carrier_df(true)).await?;
-    dfr.wait_new(&pinned, pin_base, 30).await?;
-    dfr.wait_new(&df_df, df_base, 60).await?;
-    let mut fdb = String::new();
-    for _ in 0..10 {
-        fdb = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                dfn,
-                &["bridge", "fdb", "show", "dev", &df.bond],
-            )
-            .await?;
-        if fdb
-            .lines()
-            .any(|l| l.contains(&ce_mac) && l.contains("static"))
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !fdb
-        .lines()
-        .any(|l| l.contains(&ce_mac) && l.contains("static"))
-    {
-        bail!(
-            "{dfn}'s {} holds no pin for the CE's MAC {ce_mac}: {fdb}",
-            df.bond
-        );
-    }
-
-    log("BUM: one broadcast from the host reaches the CE once, through the DF only");
-    host_sh(
-        w,
-        CE_HOST,
-        &format!("ip link set {} up; sleep 1", df.ce_eth),
+    dfr.wait_pat(back, carrier_df(true), 60).await?;
+    dfr.wait_pat(back, &pinned, 60).await?;
+    dfr.wait_pat(back, &df_df, 60).await?;
+    crate::poll::until(
+        30,
+        &format!("{dfn}'s {} holds no pin for the CE's MAC {ce_mac}", df.bond),
+        || async {
+            let fdb = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    dfn,
+                    &["bridge", "fdb", "show", "dev", &df.bond],
+                )
+                .await?;
+            Ok(fdb
+                .lines()
+                .any(|l| l.contains(&ce_mac) && l.contains("static"))
+                .then_some(()))
+        },
     )
     .await?;
+
+    log("BUM: one broadcast from the host reaches the CE once, through the DF only");
+    ce_link_up(w, df.ce_eth).await?;
     let counts = arp_broadcast(w, None).await?;
     let (via_df, via_non_df) = (on_ce_eth(counts, df.ce_eth), on_ce_eth(counts, ndf.ce_eth));
     if (via_df, via_non_df) != (1, 0) {
@@ -12251,16 +12703,11 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         "multicast-snooping-applied",
         &[kv("domain", EVPN_DOMAIN), kv("igmp", "true")],
     );
-    let (base_a, base_b) = (
-        a.count_pat(crate::events::Cursor::START, &applied),
-        b.count_pat(crate::events::Cursor::START, &applied),
-    );
+    let (snoop_a, snoop_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&snoop(A, EVPN_DP_RD_A)).await?;
     b.provision_flags(&snoop(B, EVPN_DP_RD_B)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &applied, (base_a) + 1, 60)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &applied, (base_b) + 1, 60)
-        .await?;
+    a.wait_pat(snoop_a, &applied, 60).await?;
+    b.wait_pat(snoop_b, &applied, 60).await?;
     let report = |action: &'static str| {
         let dock = &w.dock;
         let eth = df.ce_eth;
@@ -12358,20 +12805,26 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         f.extend(strings(&["--port-aggregate-df-algorithm", "modulo"]));
         f
     };
-    let role = |bond: &str, r: &str| {
-        format!(
-            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
-             algorithm=modulo ac_df=true pes={IP_A},{IP_B}"
+    let role = |bond: &str, r: &str, alg: &str| {
+        pat(
+            "df-elected",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("esi", ESI),
+                kv("port", bond),
+                kv("role", r),
+                kv("algorithm", alg),
+                kv("ac_df", "true"),
+                kv("pes", &format!("{IP_A},{IP_B}")),
+            ],
         )
     };
-    let (base_a, base_b) = (
-        a.count(&role(bond_a, "df")),
-        b.count(&role(bond_b, "non-df")),
-    );
+    let (mod_a, mod_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&df_alg(A, EVPN_DP_RD_A)).await?;
     b.provision_flags(&df_alg(B, EVPN_DP_RD_B)).await?;
-    a.wait_new(&role(bond_a, "df"), base_a, 60).await?;
-    b.wait_new(&role(bond_b, "non-df"), base_b, 60).await?;
+    a.wait_pat(mod_a, role(bond_a, "df", "modulo"), 60).await?;
+    b.wait_pat(mod_b, role(bond_b, "non-df", "modulo"), 60)
+        .await?;
     local_bias_readback(w, "router-a", bond_a, &vxlan, IP_B.s(), false).await?;
     local_bias_readback(w, "router-b", bond_b, &vxlan, IP_A.s(), true).await?;
     let counts = arp_broadcast(w, None).await?;
@@ -12504,20 +12957,13 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         ]));
         f
     };
-    let pref_role = |bond: &str, r: &str| {
-        format!(
-            "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={r} \
-             algorithm=preference ac_df=true pes={IP_A},{IP_B}"
-        )
-    };
-    let (base_a, base_b) = (
-        a.count(&pref_role(bond_a, "non-df")),
-        b.count(&pref_role(bond_b, "df")),
-    );
+    let (pref_a, pref_b) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&pref(A, EVPN_DP_RD_A, "30000")).await?;
     b.provision_flags(&pref(B, EVPN_DP_RD_B, "60000")).await?;
-    a.wait_new(&pref_role(bond_a, "non-df"), base_a, 60).await?;
-    b.wait_new(&pref_role(bond_b, "df"), base_b, 60).await?;
+    a.wait_pat(pref_a, role(bond_a, "non-df", "preference"), 60)
+        .await?;
+    b.wait_pat(pref_b, role(bond_b, "df", "preference"), 60)
+        .await?;
     local_bias_readback(w, "router-a", bond_a, &vxlan, IP_B.s(), true).await?;
     local_bias_readback(w, "router-b", bond_b, &vxlan, IP_A.s(), false).await?;
 
@@ -12525,12 +12971,7 @@ pub async fn evpn_dataplane(w: &mut World) -> anyhow::Result<()> {
         "the CE's link to {} goes down: it is bridged locally on {}",
         other_pe.id.name, host_pe.id.name
     ));
-    host_sh(
-        w,
-        CE_HOST,
-        &format!("ip link set {} down; sleep 1", other_pe.ce_eth),
-    )
-    .await?;
+    host_sh(w, CE_HOST, &format!("ip link set {} down", other_pe.ce_eth)).await?;
     host_sh(w, CE_HOST, &format!("ping -c 3 -W 2 {H_IP}")).await?;
     // The CE now sends through the host PE's pin, so it advertises it too.
     same_segment_no_move(w, &ce_mac, [(A, IP_B.s()), (B, IP_A.s())]).await?;
@@ -12548,20 +12989,24 @@ async fn same_segment_no_move(w: &World, mac: &str, pes: [(Id, &str); 2]) -> any
     log("the CE's MAC on both PEs' segment is not a mac move (#172)");
     for (id, other) in pes {
         w.get(id)?
-            .wait(&format!(
-                "evpn route learned .*:\\[{ESI}\\]:\\[0\\]:\\[48\\]:\\[{mac}\\].* next_hop={other} "
-            ))
+            .wait_n_route(
+                &crate::events::RouteQ::keys(
+                    "evpn-route-learned",
+                    [format!(
+                        "re:evpn route learned .*:\\[{ESI}\\]:\\[0\\]:\\[48\\]:\\[{mac}\\].* next_hop={other} "
+                    )],
+                ),
+                0,
+                60,
+            )
             .await?;
     }
     for (id, _) in pes {
         let r = w.get(id)?;
-        // Baselines at the end of the wait above: earlier phases may have logged both.
-        let (lost, dup) = (
-            r.count_fresh("local mac mobility lost").await,
-            r.count("duplicate mac detected"),
-        );
-        r.assert_absent("local mac mobility lost", lost).await?;
-        r.assert_absent("duplicate mac detected", dup).await?;
+        // From the end of the wait above: earlier phases may have logged both.
+        let from = r.events.cursor();
+        r.assert_no_ms(from, "local-mac-mobility-lost", &[])?;
+        r.assert_no_ms(from, "duplicate-mac-detected-freezing", &[])?;
     }
     Ok(())
 }
@@ -12573,9 +13018,10 @@ async fn ce_arps_host(w: &World) -> anyhow::Result<(i64, usize)> {
     host_sh(
         w,
         H_HOST,
-        "rm -f /tmp/h; timeout 8 tcpdump -l -n -Q in -i eth0 arp >/tmp/h 2>&1 & sleep 2",
+        "rm -f /tmp/h; timeout 8 tcpdump -l -n -Q in -i eth0 arp >/tmp/h 2>&1 &",
     )
     .await?;
+    wait_capture_open(w, H_HOST, &["/tmp/h"]).await?;
     let (code, _) = w
         .dock
         .exec(
@@ -12585,7 +13031,31 @@ async fn ce_arps_host(w: &World) -> anyhow::Result<(i64, usize)> {
             ],
         )
         .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // A request for an address nobody holds follows on the same path (the suppressed one
+    // answers locally, so it cannot be its own barrier): once it is captured, the first has
+    // been through.
+    let _ = w
+        .dock
+        .exec(
+            CE_HOST,
+            &[
+                "arping",
+                "-c",
+                "1",
+                "-w",
+                "3",
+                "-I",
+                "bond0",
+                "-s",
+                CE_IP,
+                ARP_SENTINEL,
+            ],
+        )
+        .await?;
+    crate::poll::until(30, "the sentinel ARP request reached the host", || async {
+        Ok((arp_requests(w, H_HOST, "/tmp/h", ARP_SENTINEL, CE_IP).await? > 0).then_some(()))
+    })
+    .await?;
     Ok((code, arp_requests(w, H_HOST, "/tmp/h", H_IP, CE_IP).await?))
 }
 
@@ -12614,6 +13084,7 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
     ));
     let mut on_a = evpn_pe_flags(ndf.id, ndf.rd);
     on_a.extend(strings(&["--evpn-neigh-suppress", "true"]));
+    let sup_cur = a.events.cursor();
     a.provision_flags(&on_a).await?;
     let mut on_b = evpn_pe_flags(df.id, df.rd);
     on_b.extend(strings(&["--evpn-redistribute-arp-bgp", "r1"]));
@@ -12649,7 +13120,7 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
         )
         .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        sup_cur,
         "vxlan-neigh-suppression-set",
         &[
             ("vxlan".to_string(), vxlan.clone()),
@@ -12658,10 +13129,17 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&format!(
-        "remote neighbour installed domain={EVPN_DOMAIN} mac={h_mac} ip={H_IP} vtep={}",
-        df.id.ip
-    ))
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "remote-neighbour-installed",
+            [format!(
+                "remote neighbour installed domain={EVPN_DOMAIN} mac={h_mac} ip={H_IP} vtep={}",
+                df.id.ip
+            )],
+        ),
+        0,
+        60,
+    )
     .await?;
     let link = w
         .dock
@@ -12691,23 +13169,16 @@ async fn neigh_suppression(w: &World, dp: &Dp) -> anyhow::Result<()> {
     }
 
     log("neigh-suppress off again: the request floods to the host");
-    let base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "vxlan-neigh-suppression-set",
-            &[kv("vxlan", &vxlan.clone()), kv("suppress", "false")],
-        ),
-    );
+    let off_cur = a.events.cursor();
     let mut off_a = evpn_pe_flags(ndf.id, ndf.rd);
     off_a.extend(strings(&["--evpn-neigh-suppress", "false"]));
     a.provision_flags(&off_a).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        off_cur,
         pat(
             "vxlan-neigh-suppression-set",
             &[kv("vxlan", &vxlan.clone()), kv("suppress", "false")],
         ),
-        (base) + 1,
         30,
     )
     .await?;
@@ -12736,22 +13207,32 @@ async fn bridge_port_state(
     dev: &str,
     want: &str,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = w
-            .dock
-            .in_netns(
-                NETNS_HELPER_IMAGE,
-                container,
-                &["bridge", "-d", "link", "show", "dev", dev],
-            )
-            .await?;
-        if last.contains(&format!(" state {want}")) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("bridge port {dev} never read state {want}: {last}")
+    crate::poll::until(
+        30,
+        &format!("bridge port {dev} never read state {want}"),
+        || async {
+            let last = w
+                .dock
+                .in_netns(
+                    NETNS_HELPER_IMAGE,
+                    container,
+                    &["bridge", "-d", "link", "show", "dev", dev],
+                )
+                .await?;
+            Ok(last.contains(&format!(" state {want}")).then_some(()))
+        },
+    )
+    .await
+}
+
+/// Brings the CE's `eth` up and waits for its carrier (the veth's peer is up).
+async fn ce_link_up(w: &World, eth: &str) -> anyhow::Result<()> {
+    host_sh(w, CE_HOST, &format!("ip link set {eth} up")).await?;
+    crate::poll::until(30, &format!("the CE's {eth} never got carrier"), || async {
+        let carrier = host_sh(w, CE_HOST, &format!("cat /sys/class/net/{eth}/carrier")).await?;
+        Ok((carrier.trim() == "1").then_some(()))
+    })
+    .await
 }
 
 /// Pings `ip` from `host` until one reply comes back, for at most `secs`.
@@ -12782,7 +13263,7 @@ pub(super) async fn ping_until(w: &World, host: &str, ip: &str, secs: u32) -> an
             dp_dump(w, host).await;
             dumped = true;
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await; // pace: one probe a second, `secs` counts tries
     }
     dp_dump(w, host).await;
     bail!("{host} never reached {ip} within {secs}s: {}", last.trim())
@@ -12852,7 +13333,14 @@ pub async fn evpn_single_active(w: &mut World) -> anyhow::Result<()> {
         )
     };
     let carrier = |bond: &str, up: bool| {
-        format!("segment port carrier changed domain={EVPN_DOMAIN} port={bond} up={up}")
+        pat(
+            "segment-port-carrier-changed",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("port", bond),
+                kv("up", &up.to_string()),
+            ],
+        )
     };
 
     log("single-active: the non-DF's port is blocked outright, the DF's forwards");
@@ -12905,46 +13393,30 @@ pub async fn evpn_single_active(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-a loses its CE link: router-b takes over and unblocks, the CE follows");
-    let df_base = b.count_pat(crate::events::Cursor::START, role(&bond_b, "df"));
-    let up_base = a.count(&carrier(&bond_a, true));
+    let (cur_a, cur_b) = (a.events.cursor(), b.events.cursor());
     // The link itself (the bond's only member) goes away, so the bond loses
     // carrier and nothing can bring it back until the link returns.
     link_lost(w, "router-a", &[NET_CE_A]).await;
-    a.wait(&carrier(&bond_a, false)).await?;
-    // Longer than nos-interfaced's 10s reconcile tick, which re-upped a bond
-    // taken down with `ip link set` (#169).
-    // timer: nos-interfaced reconcile tick 10s
-    a.assert_quiet(&carrier(&bond_a, true), up_base, 12).await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_b, "df"),
-        (df_base) + 1,
-        60,
-    )
+    a.wait_pat(cur_a, carrier(&bond_a, false), 60).await?;
+    // Over two of nos-interfaced's reconcile ticks (10s), which re-upped a bond taken down
+    // with `ip link set` (#169): the carrier does not come back.
+    let bond_up = carrier(&bond_a, true);
+    let down = a.events.cursor();
+    a.quiet_over_marker("interface-reapply-done", down, 2, 90, |e| {
+        crate::events::milestone_matches(e, &bond_up.0, &bond_up.1)
+    })
     .await?;
+    b.wait_pat(cur_b, role(&bond_b, "df"), 60).await?;
     bridge_port_state(w, "router-b", &bond_b, "forwarding").await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
     ping_until(w, H_HOST, CE_IP, 30).await?;
 
     log("CE link back: router-a is elected again and router-b is blocked again");
-    let a_df = a.count_pat(crate::events::Cursor::START, role(&bond_a, "df"));
-    let b_non_df = b.count_pat(crate::events::Cursor::START, role(&bond_b, "non-df"));
+    let (back_a, back_b) = (a.events.cursor(), b.events.cursor());
     link_back(w, "router-a", &[NET_CE_A], &["eth1"]).await?;
-    a.wait_new(&carrier(&bond_a, true), up_base, 30).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_a, "df"),
-        (a_df) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &role(&bond_b, "non-df"),
-        (b_non_df) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(back_a, carrier(&bond_a, true), 60).await?;
+    a.wait_pat(back_a, role(&bond_a, "df"), 60).await?;
+    b.wait_pat(back_b, role(&bond_b, "non-df"), 60).await?;
     bridge_port_state(w, "router-b", &bond_b, "disabled").await?;
     bridge_port_state(w, "router-a", &bond_a, "forwarding").await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
@@ -13134,12 +13606,22 @@ async fn symmetric_irb(w: &World, flags_a: &[String], flags_b: &[String]) -> any
     let vx = format!("vx{L3_VNI}");
     let filter = format!("icmp and dst host {IRB_HOST_IP}");
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", &vx, &filter];
-    let (captured, pinged) =
-        tokio::join!(w.dock.in_netns(HOST_IMAGE, "router-b", &tcpdump), async {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            ping_until(w, CE_HOST, IRB_HOST_IP, 25).await
-        });
-    pinged?;
+    // The CE pings once a second until the capture has its request (the capture opens in
+    // its own time: no probe is lost to it).
+    let pinger = async {
+        loop {
+            let _ = w
+                .dock
+                .exec(CE_HOST, &["ping", "-c", "1", "-W", "1", IRB_HOST_IP])
+                .await;
+            tokio::time::sleep(Duration::from_secs(1)).await; // pace: one probe a second
+        }
+    };
+    let captured = tokio::select! {
+        c = w.dock.in_netns(HOST_IMAGE, "router-b", &tcpdump) => c,
+        () = pinger => unreachable!("the pinger never ends"),
+    };
+    ping_until(w, CE_HOST, IRB_HOST_IP, 25).await?;
     let captured =
         captured.with_context(|| format!("no echo request to {IRB_HOST_IP} on router-b's {vx}"))?;
     log(format!("router-b's {vx}: {}", captured.trim()));
@@ -13199,8 +13681,8 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
     if ma == mb {
         bail!("both SVI bridges already share {ma} before anycast-gateway-mac");
     }
-    let dup = "duplicate mac detected";
-    let dup_base = (a.count(dup), b.count(dup));
+    let dup = "duplicate-mac-detected-freezing";
+    let dup_cur = (a.events.cursor(), b.events.cursor());
     for r in [a, b] {
         r.edit(|c| {
             c.anycast_gateway_mac = Some(ANYCAST_MAC.parse().map_err(anyhow::Error::msg)?);
@@ -13216,17 +13698,12 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
         .await?;
     }
     for r in [a, b] {
-        let mut mac = String::new();
-        for _ in 0..30 {
-            mac = svi_mac(w, r).await?;
-            if mac == ANYCAST_MAC {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        if mac != ANYCAST_MAC {
-            bail!("{}: SVI bridge MAC is {mac}, not {ANYCAST_MAC}", r.name());
-        }
+        crate::poll::until(
+            30,
+            &format!("{}: SVI bridge MAC is not {ANYCAST_MAC}", r.name()),
+            || async { Ok((svi_mac(w, r).await? == ANYCAST_MAC).then_some(())) },
+        )
+        .await?;
     }
 
     log("the host resolves its gateway to the anycast MAC");
@@ -13262,8 +13739,8 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
             bail!("{}: the anycast MAC is a remote FDB entry: {fdb}", r.name());
         }
     }
-    a.assert_absent(dup, dup_base.0).await?;
-    b.assert_absent(dup, dup_base.1).await?;
+    a.assert_no_ms(dup_cur.0, dup, &[])?;
+    b.assert_no_ms(dup_cur.1, dup, &[])?;
 
     log("the host moves behind router-a and keeps its gateway entry");
     w.dock.network_disconnect(NET_IRB, "router-b").await;
@@ -13294,13 +13771,18 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
     if !neigh.contains(ANYCAST_MAC) {
         bail!("{IRB_HOST}'s gateway entry changed after the move: {neigh}");
     }
-    a.assert_absent(dup, dup_base.0).await?;
+    a.assert_no_ms(dup_cur.0, dup, &[])?;
 
     log("router-b overrides the domain's MAC: router-a warns once");
-    let warn = format!(
-        "default gateway mac differs from the local anycast gateway mac domain={IRB_DOMAIN} pe={IP_B} mac={ANYCAST_MAC_B}"
+    let warn = pat(
+        "default-gateway-mac-differs",
+        &[
+            kv("domain", IRB_DOMAIN),
+            kv("pe", IP_B.s()),
+            kv("mac", ANYCAST_MAC_B),
+        ],
     );
-    let warn_base = a.count(&warn);
+    let warn_cur = a.events.cursor();
     b.edit(|c| {
         let d = c
             .broadcast_domains
@@ -13311,9 +13793,13 @@ async fn anycast_gateway(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait_new(&warn, warn_base, 30).await?;
-    // timer: nos-interfaced resync 10s
-    a.assert_quiet(&warn, warn_base + 1, 12).await?;
+    a.wait_pat(warn_cur, &warn, 30).await?;
+    // Once: over two of nos-interfaced's resync ticks (10s) no second warning comes.
+    let once = a.events.cursor();
+    a.quiet_over_marker("interface-reapply-done", once, 2, 90, |e| {
+        crate::events::milestone_matches(e, &warn.0, &warn.1)
+    })
+    .await?;
 
     // Back as the stage found it: router-b's link, no anycast MAC.
     a.edit(|c| {
@@ -13383,20 +13869,6 @@ const CHUNKED_EXTRA_RTS: u32 = 64;
 /// whole EVPN set (peaks about 2.8 GB on router-a, 2.2 GB on router-b).
 const CHUNKED_MEMORY: i64 = 4 << 30;
 
-/// Lines of `name`'s container stdout (ANSI colors stripped) matching the BRE
-/// `pattern`: the lossless counterpart of `Router::count`, for a pattern that
-/// is logged just before a flood the REST log follower cannot keep up with.
-async fn stdout_count(w: &World, name: &str, pattern: &str) -> anyhow::Result<usize> {
-    let ansi = regex::Regex::new("\x1b\\[[0-9;]*m")?;
-    let re = bre(pattern);
-    let out = w.dock.logs(name).await?;
-    Ok(ansi
-        .replace_all(&out, "")
-        .lines()
-        .filter(|l| re.is_match(l))
-        .count())
-}
-
 /// The i-th chunked-phase prefix of table `t`:
 /// `100.64.0.0 + t * CHUNKED_PER_TABLE + i`.
 fn chunked_prefix(t: usize, i: u32) -> nos_proto::IpNet {
@@ -13409,45 +13881,46 @@ fn chunked_prefix(t: usize, i: u32) -> nos_proto::IpNet {
 /// (`accepted_prefixes.evpn`) reach `want`.
 async fn wait_evpn_accepted(r: &Router, want: usize, secs: u64) -> anyhow::Result<()> {
     let start = tokio::time::Instant::now();
-    let deadline = start + Duration::from_secs(secs);
     // #1892: the accepted count every 30 s shows the rate of a slow burst.
-    let mut next_log = start + Duration::from_secs(30);
-    loop {
-        let body = r
-            .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
-            .await?;
-        let v: serde_json::Value = serde_json::from_str(&body)?;
-        let mut best = 0;
-        let mut stack = vec![&v];
-        while let Some(n) = stack.pop() {
-            match n {
-                serde_json::Value::Object(m) => {
-                    if let Some(c) = m.get("accepted_prefixes").and_then(|a| a.get("evpn")) {
-                        best = best.max(c.as_u64().unwrap_or(0));
+    let next_log = std::cell::Cell::new(start + Duration::from_secs(30));
+    crate::poll::until(
+        secs,
+        &format!("{}: fewer than {want} evpn prefixes accepted", r.name()),
+        || async {
+            let body = r
+                .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
+                .await?;
+            let v: serde_json::Value = serde_json::from_str(&body)?;
+            let mut best = 0;
+            let mut stack = vec![&v];
+            while let Some(n) = stack.pop() {
+                match n {
+                    serde_json::Value::Object(m) => {
+                        if let Some(c) = m.get("accepted_prefixes").and_then(|a| a.get("evpn")) {
+                            best = best.max(c.as_u64().unwrap_or(0));
+                        }
+                        stack.extend(m.values());
                     }
-                    stack.extend(m.values());
+                    serde_json::Value::Array(a) => stack.extend(a),
+                    _ => {}
                 }
-                serde_json::Value::Array(a) => stack.extend(a),
-                _ => {}
             }
-        }
-        if usize::try_from(best)? >= want {
-            return Ok(());
-        }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
-            bail!("{}: only {best} of {want} evpn prefixes accepted", r.name());
-        }
-        if now >= next_log {
-            log(format!(
-                "{}: {best} of {want} evpn prefixes accepted after {}s",
-                r.name(),
-                (now - start).as_secs()
-            ));
-            next_log += Duration::from_secs(30);
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+            if usize::try_from(best)? >= want {
+                return Ok(Some(()));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= next_log.get() {
+                log(format!(
+                    "{}: {best} of {want} evpn prefixes accepted after {}s",
+                    r.name(),
+                    (now - start).as_secs()
+                ));
+                next_log.set(next_log.get() + Duration::from_secs(30));
+            }
+            Ok(None)
+        },
+    )
+    .await
 }
 
 /// One PE's flags for IP-VRF `table`/`vni` with no host interface.
@@ -13468,6 +13941,47 @@ fn chunked_table_flags(id: Id, table: &str, vni: u32) -> Vec<String> {
         "eth0",
     ]));
     f
+}
+
+/// Waits until an event after `from` matches `pred`, reading the list twice a second: these
+/// phases hold hundreds of thousands of route events, and a 20 ms scan under the store's lock
+/// would starve the stream follower (`Lagged`).
+async fn wait_assembled(
+    r: &Router,
+    from: crate::events::Cursor,
+    what: &str,
+    secs: u64,
+    pred: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+) -> anyhow::Result<()> {
+    crate::poll::until(secs, &format!("{}: {what}", r.name()), || async {
+        r.events.check()?;
+        Ok((r.events.count_since(from, &pred) > 0).then_some(()))
+    })
+    .await
+}
+
+/// A milestone `name` with the field `key` = `value`, `routes` at least `min_routes` and
+/// `parts` at least 2: a chunked snapshot assembled from parts.
+fn assembled_with(
+    name: &'static str,
+    key: (&'static str, String),
+    min_routes: u64,
+) -> impl Fn(&nos_proto::TelemetryEvent) -> bool {
+    move |e| {
+        let nos_proto::EventKind::Milestone { name: got, fields } = &e.kind else {
+            return false;
+        };
+        let num = |k: &str| {
+            fields
+                .iter()
+                .find(|(f, _)| f == k)
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+        };
+        got == name
+            && fields.iter().any(|(k, v)| *k == key.0 && *v == key.1)
+            && num("routes").is_some_and(|r| r >= min_routes)
+            && num("parts").is_some_and(|p| p >= 2)
+    }
 }
 
 /// `evpn-l3-chunked` (#721): a Type-5 `Full` larger
@@ -13531,7 +14045,7 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
             .await?;
     }
     let started = std::time::Instant::now();
-    let closed = b.count("diff stream closed");
+    let closed = b.events.cursor();
     // One commit, one burst (#764): 75 000 Type-5 updates, which may or may
     // not overflow router-b's 8 192-entry per-peer outbox (the FSM drains it
     // concurrently), and must never reset the session.
@@ -13598,9 +14112,8 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     .context("committing the statics (did nos-configd die?)")?;
     // A configd that dies on a commit shows as every daemon's diff stream
     // closing: fail at once, not after an hour.
-    if b.count("diff stream closed") != closed {
-        bail!("router-b: nos-configd died committing the statics");
-    }
+    b.assert_no_ms(closed, "bgp-diff-stream-closed", &[])
+        .context("router-b: nos-configd died committing the statics")?;
     log(format!(
         "router-b: {total} statics committed in one burst after {}s",
         started.elapsed().as_secs()
@@ -13624,15 +14137,11 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // session, and the next establishment overflowed again, forever.
     log("router-b clears its session: the initial EVPN dump overflows the outbox");
     let (coalescing, drained) = (
-        format!("bgp: outbox full, coalescing peer={IP_A}"),
-        format!("bgp: outbox backlog drained peer={IP_A}"),
+        pat("bgp-outbox-full-coalescing", &[kv("peer", IP_A.s())]),
+        pat("bgp-outbox-backlog-drained", &[kv("peer", IP_A.s())]),
     );
     let established = pat("bgp-session-established", &[]);
-    let (coalescing_base, drained_base, est_base) = (
-        b.count(&coalescing),
-        b.count(&drained),
-        b.count_pat(crate::events::Cursor::START, &established),
-    );
+    let clear_cur = b.events.cursor();
     b.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{IP_A}/clear"),
@@ -13640,28 +14149,16 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &established,
-        (est_base) + 1,
-        60,
-    )
-    .await?;
+    b.wait_pat(clear_cur, &established, 60).await?;
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
-    b.wait_new(&coalescing, coalescing_base, 120).await?;
-    b.wait_new(&drained, drained_base, 300).await?;
+    b.wait_pat(clear_cur, &coalescing, 120).await?;
+    b.wait_pat(clear_cur, &drained, 300).await?;
     wait_evpn_accepted(a, total, 600).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await?;
 
     log("router-a gets its six IP-VRFs: each nos-ribd must assemble one chunked Full");
-    let assembled = |t: &str| {
-        format!("assembled chunked evpn route snapshot table={t} routes=7[0-9][0-9][0-9][0-9] parts=[2-9]")
-    };
-    let mut asm_base = Vec::new();
-    for (t, _) in CHUNKED_TABLES {
-        asm_base.push(stdout_count(w, a.name(), &assembled(t)).await?);
-    }
+    let asm_cur = a.events.cursor();
     let removed = a.count_route(&crate::events::RouteQ::new("", false).starts());
     let applied = std::time::Instant::now();
     a.provision_flags(&l3_pe_flags(A, L3_RD_A, L3_GW_A.s()))
@@ -13670,34 +14167,36 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         a.provision_flags(&chunked_table_flags(A, table, *vni))
             .await?;
     }
-    // Counted on the container's stdout, not the REST log follower: the
-    // 75 000 `added route` lines that follow overrun logd's 1024-entry tail
-    // channel and the follower silently drops lines, `assembled` included
-    // (#838: tenant3's line was lost on tokio 1.53.1 and 1.53.2 alike).
-    for ((t, _), base) in CHUNKED_TABLES.iter().zip(&asm_base) {
-        let deadline = std::time::Instant::now() + Duration::from_mins(15);
-        while stdout_count(w, a.name(), &assembled(t)).await? <= *base {
-            if std::time::Instant::now() > deadline {
-                bail!("router-a: no 'assembled' line for {t} within 900s");
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
+    // The typed milestone of each table's `nos-ribd` (not a log line: the 75 000 `added route`
+    // lines overrun the log follower, #838).
+    for (t, _) in CHUNKED_TABLES {
+        wait_assembled(
+            a,
+            asm_cur,
+            &format!("router-a: assembled chunked snapshot for {t}"),
+            900,
+            assembled_with(
+                "rib-chunked-evpn-snapshot-assembled",
+                ("table", t.to_string()),
+                7 * 10_000,
+            ),
+        )
+        .await?;
         log(format!("router-a: assembled chunked snapshot for {t}"));
     }
     // The routes are in each table (REST, not the log: 75 000 `added route`
     // lines overrun the harness's log follower, which then drops lines).
     for ((table, vni), last) in CHUNKED_TABLES.iter().zip(&lasts) {
-        let mut found = false;
-        for _ in 0..60 {
-            if table_has_evpn(a, table, *vni, &last.to_string()).await? {
-                found = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        if !found {
-            bail!("router-a: {table} never listed {last} as an evpn route");
-        }
+        crate::poll::until(
+            300,
+            &format!("router-a: {table} never listed {last} as an evpn route"),
+            || async {
+                Ok(table_has_evpn(a, table, *vni, &last.to_string())
+                    .await?
+                    .then_some(()))
+            },
+        )
+        .await?;
     }
     log(format!(
         "router-a installed all tables {}s after creating them",
@@ -13718,8 +14217,9 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // EVPN set per RIB change, so the receive path slowed to about one
     // UPDATE per copy.
     log("router-b clears its session again: router-a re-learns with six consumers");
-    let removed_out = stdout_count(w, a.name(), "removed route").await?;
-    let est_base = b.count_pat(crate::events::Cursor::START, &established);
+    let removed_q = crate::events::RouteQ::new("", false).starts();
+    let removed_out = a.count_route(&removed_q);
+    let est_base = b.events.cursor();
     let second = std::time::Instant::now();
     b.rest_expect(
         Method::POST,
@@ -13728,38 +14228,26 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
         200,
     )
     .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &established,
-        (est_base) + 1,
-        60,
-    )
-    .await?;
-    // Counted on stdout: 75 000 removals overrun the REST log follower.
-    let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    while stdout_count(w, a.name(), "removed route").await? <= removed_out {
-        if std::time::Instant::now() > deadline {
-            bail!("router-a: no route removed within 300s of the session clear");
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+    b.wait_pat(est_base, &established, 60).await?;
+    a.wait_n_route(&removed_q, removed_out, 300)
+        .await
+        .context("router-a: no route removed after the session clear")?;
     wait_evpn_accepted(a, total, 600).await?;
     log(format!(
         "router-a's bgpd holds all {total} Type-5 routes again after {}s (second burst)",
         second.elapsed().as_secs()
     ));
     for ((table, vni), last) in CHUNKED_TABLES.iter().zip(&lasts) {
-        let mut found = false;
-        for _ in 0..120 {
-            if table_has_evpn(a, table, *vni, &last.to_string()).await? {
-                found = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-        if !found {
-            bail!("router-a: {table} never listed {last} again after the second burst");
-        }
+        crate::poll::until(
+            600,
+            &format!("router-a: {table} never listed {last} again after the second burst"),
+            || async {
+                Ok(table_has_evpn(a, table, *vni, &last.to_string())
+                    .await?
+                    .then_some(()))
+            },
+        )
+        .await?;
     }
     log(format!(
         "router-a's tables hold the second burst {}s after the clear",
@@ -13773,46 +14261,49 @@ pub async fn evpn_l3_chunked(w: &mut World) -> anyhow::Result<()> {
     // with the extra RTs, so chunked, and router-b's bgpd must assemble it
     // and apply it once: the same set, so router-a withdraws nothing.
     log("router-b restarts its tenant nos-ribd: its Type-5 Full reaches bgpd chunked");
-    let originated = format!(
-        "assembled chunked evpn route snapshot source=table:{L3_TABLE} routes=125[0-9][0-9] parts=[2-9]"
-    );
-    // Baselines once the follower caught up with the second burst's lines.
-    // The removal baseline is read on the container's stdout: the REST follower lags
-    // the second burst's 75 000 lines, so a `count_fresh` baseline counted them as new
-    // (35 159 "unexpected" lines, #2035).
-    let orig_base = b.count_fresh(&originated).await;
-    // quiet: ponytail: a settle window, not an ordered signal. The six `nos-ribd`s may still
-    // be draining the second burst's removals; `rib-kernel-applied` now carries `routes`, but
-    // the milestone did not reach the harness through the 450 000 `RouteChanged` events of
-    // this phase (tried, #2035). Replace with a drain event once per-route events are sampled.
-    // The baseline is taken once their count stops growing.
-    // Unchanged for more than one 10 s re-apply tick of the ribds, on the wall clock (a read
-    // of the container log takes seconds, so counting polls is not a duration): a tick-driven
-    // removal batch must have shown by then (49 stray removals, #2035).
+    let orig_cur = b.events.cursor();
+    // The six `nos-ribd`s may still be draining the second burst's removals;
+    // `rib-kernel-applied` carries `routes`, but the milestone did not reach the harness
+    // through the 450 000 `RouteChanged` events of this phase (tried, #2035). The baseline
+    // is taken once their removal count stops growing: unchanged for more than one 10 s
+    // re-apply tick of the ribds, on the wall clock (a tick-driven removal batch must have
+    // shown by then, 49 stray removals, #2035). The poll counts typed removal events.
     let last = std::cell::Cell::new(usize::MAX);
     let since = std::cell::Cell::new(std::time::Instant::now());
-    crate::poll::until(300, "router-a's removal log settled", || async {
-        let n = stdout_count(w, a.name(), "removed route").await?;
+    crate::poll::until(300, "router-a's removals settled", || async {
+        let n = a.count_route(&removed_q);
         if last.replace(n) != n {
             since.set(std::time::Instant::now());
         }
         Ok((since.get().elapsed() >= Duration::from_secs(12)).then_some(()))
     })
     .await?;
-    let removed_out = stdout_count(w, a.name(), "removed route").await?;
-    let withdrawn = a.count_route(&crate::events::RouteQ::keys(
-        "evpn-route-withdrawn",
-        ["evpn route withdrawn".to_string()],
-    ));
+    let removed_out = a.count_route(&removed_q);
+    let withdrawn_q =
+        crate::events::RouteQ::keys("evpn-route-withdrawn", ["evpn route withdrawn".to_string()]);
+    let withdrawn = a.count_route(&withdrawn_q);
     w.dock
         .kill_process_matching("router-b", "nos-ribd", &format!("--table {L3_TABLE} "))
         .await?;
-    b.wait_new(&originated, orig_base, 300).await?;
+    wait_assembled(
+        b,
+        orig_cur,
+        "router-b's bgpd assembled the chunked Full",
+        300,
+        assembled_with(
+            "bgp-chunked-evpn-snapshot-assembled",
+            ("source", format!("table:{L3_TABLE}")),
+            12_500,
+        ),
+    )
+    .await?;
     let _ = crate::logd_mem::sample(&*w, b, "origination").await;
-    // quiet: router-b's Full sends router-a nothing when unchanged; no marker.
-    a.assert_quiet("evpn route withdrawn", withdrawn, 10)
-        .await?;
-    let removed_now = stdout_count(w, a.name(), "removed route").await?;
+    // Router-b's Full sends router-a nothing when unchanged. Its bgpd processed the Full, so
+    // any withdrawal precedes its next KEEPALIVE on the session (one ordered TCP stream):
+    // router-a counts one more, then nothing may have come.
+    a.wait_keepalives(1).await?;
+    a.assert_count_route(&withdrawn_q, withdrawn)?;
+    let removed_now = a.count_route(&removed_q);
     anyhow::ensure!(
         removed_now == removed_out,
         "router-a: {} route(s) removed after router-b's unchanged Full",
@@ -13877,9 +14368,19 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     gobgp_speaker(w, vpn_flags("65000:1"), &["l3vpn-ipv4-unicast"], &[]).await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "sent initial vpn snapshot to nos-bgpd table={VPN_TABLE} bgp_instance=r1"
-    ))
+    // start-ok: `gobgp_speaker` started router-a just now: one initial snapshot.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "sent-initial-snapshot-to-nos-bgpd",
+            &[
+                kv("table", VPN_TABLE),
+                kv("bgp_instance", "r1"),
+                kv("kind", "vpn"),
+            ],
+        ),
+        60,
+    )
     .await?;
     let n = CHUNKED_PER_TABLE as usize;
     let (table2, rd2) = ("vrf-red2", "65000:101");
@@ -13889,10 +14390,14 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     ));
     // #1893: no VPN route may be withdrawn from the edit until GoBGP has
     // converged (a new table's loopback counted up before `lo<id>` existed,
-    // then down: the whole export went and came back). Lossless count.
-    let edit_withdrawn =
-        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
-    let edit_wd_base = stdout_count(w, "router-a", &edit_withdrawn).await?;
+    // then down: the whole export went and came back).
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-advertisement-withdrawn",
+        [format!(
+            "re:vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\."
+        )],
+    );
+    let edit_wd_base = a.count_route(&withdrawn);
     let started = std::time::Instant::now();
     a.edit(|config| {
         let red = config
@@ -13960,24 +14465,21 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     // Per VRF, n statics + the loopback's connected /24 (`rib::vpn::originated`
     // exports every non-Vpn/Evpn best route) (#1501).
     let want = 2 * n + 2;
-    let mut held = 0;
-    for _ in 0..120 {
-        held = gobgp_vpnv4_count(w).await?;
-        if held >= want {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(5)).await;
-    }
-    if held < want {
-        bail!("GoBGP holds only {held} of {want} VPNv4 routes");
-    }
-    // Settle, so `>=` cannot hide a duplicate or extra route.
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    held = gobgp_vpnv4_count(w).await?;
+    let held = crate::poll::until(
+        600,
+        &format!("GoBGP holds fewer than {want} VPNv4 routes"),
+        || async {
+            let held = gobgp_vpnv4_count(w).await?;
+            Ok((held >= want).then_some(held))
+        },
+    )
+    .await?;
+    // `>=` must not hide a duplicate or extra route: the first count that reached `want` is
+    // it, and the count after the chunked `Full` below must be the same.
     if held != want {
         bail!("GoBGP holds {held} VPNv4 routes, expected exactly {want}");
     }
-    let edit_wd = stdout_count(w, "router-a", &edit_withdrawn).await? - edit_wd_base;
+    let edit_wd = a.count_route(&withdrawn) - edit_wd_base;
     if edit_wd > 0 {
         bail!("router-a withdrew {edit_wd} VPN routes between the edit and convergence");
     }
@@ -13990,19 +14492,25 @@ pub async fn vpn_export_chunked(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "killing {VPN_TABLE}'s nos-ribd: its export Full reaches bgpd chunked"
     ));
-    let assembled = format!(
-        "assembled chunked vpn export snapshot table={VPN_TABLE} routes=125[0-9][0-9] parts=[2-9] instance=r1"
-    );
     // Any RD: neither VRF may lose a static.
-    let withdrawn =
-        format!("vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd=.* prefix=100\\.");
-    let (asm_base, wd_base) = (a.count(&assembled), a.count(&withdrawn));
+    let (asm_cur, wd_base) = (a.events.cursor(), a.count_route(&withdrawn));
     w.dock
         .kill_process_matching("router-a", "nos-ribd", &format!("--table {VPN_TABLE} "))
         .await?;
-    a.wait_new(&assembled, asm_base, 300).await?;
+    wait_assembled(
+        a,
+        asm_cur,
+        "router-a's bgpd assembled the chunked vpn export Full",
+        300,
+        assembled_with(
+            "bgp-chunked-vpn-export-snapshot-assembled",
+            ("table", VPN_TABLE.to_string()),
+            12_500,
+        ),
+    )
+    .await?;
     let _ = crate::logd_mem::sample(&*w, a, "vpn-export-chunked").await;
-    a.assert_absent(&withdrawn, wd_base).await?;
+    a.assert_count_route(&withdrawn, wd_base)?;
     let after = gobgp_vpnv4_count(w).await?;
     if after != held {
         bail!("GoBGP went from {held} to {after} VPNv4 routes across the chunked Full");
@@ -14090,14 +14598,15 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("each PE's IP-VRF gets the L3 VNI");
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&l3_pe_flags(A, L3_RD_A, L3_GW_A.s()))
         .await?;
     b.provision_flags(&l3_pe_flags(B, L3_RD_B, L3_GW_B.s()))
         .await?;
     let vxlan = format!("vx{L3_VNI}");
-    for (r, vtep) in [(a, IP_A.s()), (b, IP_B.s())] {
+    for (r, c, vtep) in [(a, ca, IP_A.s()), (b, cb, IP_B.s())] {
         r.wait_ms(
-            crate::events::Cursor::START,
+            c,
             "created-l3-vni-vxlan-device",
             &[
                 ("vxlan".to_string(), vxlan.clone()),
@@ -14111,9 +14620,9 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("each learns the other's subnet as a Type-5 with a Router's MAC, and installs it");
-    for (r, peer, prefix) in [
-        (a, IP_B.s(), L3_SUBNET_B.s()),
-        (b, IP_A.s(), L3_SUBNET_A.s()),
+    for (r, c, peer, prefix) in [
+        (a, ca, IP_B.s(), L3_SUBNET_B.s()),
+        (b, cb, IP_A.s(), L3_SUBNET_A.s()),
     ] {
         r.wait_n_route(
             &crate::events::RouteQ::keys(
@@ -14128,7 +14637,7 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
         r.wait_pat(
-            crate::events::Cursor::START,
+            c,
             pat(
                 "evpn-remote-vtep-installed",
                 &[
@@ -14180,8 +14689,9 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     l3_gobgp_burst(w).await?;
 
     log("router-b's evpn removed: its Type-5 is withdrawn and its devices deleted");
-    let removed = format!("removed route prefix={L3_SUBNET_B} gateway={IP_B}");
-    let base_removed = a.count(&removed);
+    let removed = crate::events::RouteQ::new(L3_SUBNET_B.s(), false).gateway(IP_B.s());
+    let base_removed = a.count_route(&removed);
+    let (del_b, del_a) = (b.events.cursor(), a.events.cursor());
     let clear: Vec<String> = {
         // Keep the table and its subnet; drop the L3 VNI.
         let mut out = base(B);
@@ -14190,15 +14700,15 @@ pub async fn evpn_l3(w: &mut World) -> anyhow::Result<()> {
     };
     b.provision_flags(&clear).await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        del_b,
         "deleted-l3-vni-devices",
         &[("vni".to_string(), L3_VNI.to_string())],
         90,
     )
     .await?;
-    a.wait_new(&removed, base_removed, 30).await?;
+    a.wait_n_route(&removed, base_removed, 30).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        del_a,
         pat(
             "evpn-remote-vtep-removed",
             &[
@@ -14247,8 +14757,13 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let learned = format!("evpn route learned peer={IP_G} route_type=5 .*{p}");
-    let (learned_base, both_base) = (a.count(&learned), a.count_route(&both));
+    let learned = crate::events::RouteQ::keys(
+        "evpn-route-learned",
+        [format!(
+            "re:evpn route learned peer={IP_G} route_type=5 .*{p}"
+        )],
+    );
+    let (learned_base, both_base) = (a.count_route(&learned), a.count_route(&both));
     gobgp(
         w,
         &[
@@ -14276,7 +14791,7 @@ async fn l3_ecmp(w: &World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait_new(&learned, learned_base, 30).await?;
+    a.wait_n_route(&learned, learned_base, 30).await?;
     // Default maximum-paths 1: the lowest VTEP alone, never a group.
     a.assert_count_route(&both, both_base)?;
 
@@ -14336,17 +14851,13 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     ]))
     .await?;
     start_gobgp(w, &["l2vpn-evpn"]).await?;
-    let mut last = String::new();
-    for _ in 0..60 {
-        last = gobgp(w, &["neighbor", IP_A.s()]).await.unwrap_or_default();
-        if last.contains("BGP state = SESSION_STATE_ESTABLISHED") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !last.contains("BGP state = SESSION_STATE_ESTABLISHED") {
-        bail!("GoBGP never established with router-a: {last}");
-    }
+    crate::poll::until(60, "GoBGP never established with router-a", || async {
+        let last = gobgp(w, &["neighbor", IP_A.s()]).await.unwrap_or_default();
+        Ok(last
+            .contains("BGP state = SESSION_STATE_ESTABLISHED")
+            .then_some(()))
+    })
+    .await?;
 
     let installed = crate::events::RouteQ::new("10.200.", true)
         .starts()
@@ -14356,13 +14867,9 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     let removed = crate::events::RouteQ::new("10.200.", false)
         .starts()
         .gateway(&IP_G.to_string());
-    let errors = [
-        "failed to apply routes to kernel",
-        "failed to apply evpn route delta to kernel",
-        "File exists",
-        "Device or resource busy",
-    ];
-    let error_base: Vec<usize> = errors.iter().map(|e| a.count(e)).collect();
+    // Every kernel apply failure of `nos-ribd` (`File exists` and `Device or resource busy`
+    // come inside these).
+    let error_cur = a.events.cursor();
     let (installed_base, removed_base) = (a.count_route(&installed), a.count_route(&removed));
 
     let n = L3_BURST_ROUTES;
@@ -14377,14 +14884,10 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
     if code != 0 {
         bail!("announcing the burst: exit {code}: {}", out.trim());
     }
-    let mut seen = 0;
-    while started.elapsed() < Duration::from_secs(L3_BURST_SECS) {
-        seen = a.count_route(&installed) - installed_base;
-        if seen >= n {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    a.wait_n_route(&installed, installed_base + n - 1, L3_BURST_SECS)
+        .await
+        .context("not all burst routes installed")?;
+    let seen = a.count_route(&installed) - installed_base;
     log(format!(
         "burst: {seen}/{n} routes installed in {}s",
         started.elapsed().as_secs()
@@ -14400,26 +14903,17 @@ async fn l3_gobgp_burst(w: &World) -> anyhow::Result<()> {
                 .as_str()
                 .is_some_and(|s| s.starts_with("10.200."))
         })
-        .count();
+        .map(|_| 1)
+        .sum::<usize>();
     if listed != n {
         bail!("{L3_TABLE} lists {listed} of the {n} burst routes over REST");
     }
 
     gobgp(w, &["global", "rib", "del", "all", "-a", "evpn"]).await?;
-    let started = std::time::Instant::now();
-    loop {
-        let gone = a.count_route(&removed) - removed_base;
-        if gone >= n {
-            break;
-        }
-        if started.elapsed() > Duration::from_secs(L3_BURST_SECS) {
-            bail!("only {gone}/{n} burst routes removed within {L3_BURST_SECS}s");
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    for (e, base) in errors.iter().zip(error_base) {
-        a.assert_absent(e, base).await?;
-    }
+    a.wait_n_route(&removed, removed_base + n - 1, L3_BURST_SECS)
+        .await
+        .context("not all burst routes removed")?;
+    a.assert_no_ms(error_cur, "rib-kernel-apply-failed", &[])?;
     l3_ecmp(w).await?;
     w.dock.container_remove("router-g").await;
     Ok(())
@@ -14502,19 +14996,11 @@ async fn kernel_c_until(
     why: &str,
     ok: impl Fn(&str, &str) -> bool,
 ) -> anyhow::Result<(String, String)> {
-    let mut last = (String::new(), String::new());
-    for _ in 0..30 {
-        last = kernel_c(w, mac).await?;
-        if ok(&last.0, &last.1) {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{why}: nexthops `{}`, fdb entries for {mac} `{}`",
-        last.0.replace('\n', " | "),
-        last.1.replace('\n', " | ")
-    )
+    crate::poll::until(30, &format!("{why} (fdb entries for {mac})"), || async {
+        let last = kernel_c(w, mac).await?;
+        Ok(ok(&last.0, &last.1).then_some(last))
+    })
+    .await
 }
 
 /// `evpn-v6`: no BUM from the CE once the host's address is resolved —
@@ -14573,12 +15059,10 @@ async fn ce_on_each_link(w: &World) -> anyhow::Result<()> {
         host_sh(
             w,
             CE_HOST,
-            &format!(
-                "ip link set {link} down; sleep 1; ping -c 2 -W 1 {H_IP} || true; \
-                 ip link set {link} up; sleep 1"
-            ),
+            &format!("ip link set {link} down; ping -c 2 -W 1 {H_IP} || true"),
         )
         .await?;
+        ce_link_up(w, link).await?;
     }
     Ok(())
 }
@@ -14607,6 +15091,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     a.provision_flags(&v6_pe_flags(A, V6_A.s(), EVPN_DP_RD_A, a_c))
         .await?;
     b.provision_flags(&v6_pe_flags(
@@ -14626,7 +15111,9 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
         (c, [V6_A.s(), V6_B.s()]),
     ] {
         for peer in peers {
-            r.wait(&format!("bgp session established.*{peer}")).await?;
+            // start-ok: `start_many` seeded the sessions: they came up at boot, one each.
+            r.wait_peer_established(crate::events::Cursor::START, peer, 90)
+                .await?;
         }
         let summary = r
             .rest_expect(Method::GET, "/v1/bgp/summary", None, 200)
@@ -14675,6 +15162,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
 
     let vxlan = format!("vx{EVPN_VNI}");
     for (r, me) in [(a, V6_A.s()), (b, V6_B.s()), (c, V6_C.s())] {
+        // start-ok: the seed config has the domain: the device came up at boot, one event.
         r.wait_ms(
             crate::events::Cursor::START,
             "vxlan-device-ready",
@@ -14704,7 +15192,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     // Modulo over [::a, ::b] (HRW needs IPv4): 10100 % 2 == 0, router-a.
     let bond_a = bond_name(a, "bond1").await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        ca,
         "df-elected",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -14720,7 +15208,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let bond_b = bond_name(b, "bond1").await?;
     b.wait_ms(
-        crate::events::Cursor::START,
+        cb,
         "df-elected",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -14739,6 +15227,7 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     // CE link's docker bridge the CE's MAC behind the PE, for 300s.
     local_bias_readback(w, "router-a", &bond_a, &vxlan, V6_B.s(), false).await?;
     local_bias_readback(w, "router-b", &bond_b, &vxlan, V6_A.s(), true).await?;
+    let (pin_a, pin_b) = (a.events.cursor(), b.events.cursor());
     w.dock.start_host(CE_HOST, HOST_IMAGE, NET_CE_A).await?;
     w.dock.network_connect(NET_CE_B, CE_HOST).await;
 
@@ -14765,25 +15254,26 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
             ],
         )
     };
-    let mut pinned = false;
-    for _ in 0..30 {
-        if a.count_pat(crate::events::Cursor::START, pin(&bond_a))
-            + b.count_pat(crate::events::Cursor::START, pin(&bond_b))
-            > 0
-        {
-            pinned = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !pinned {
-        bail!("neither segment PE pinned the CE's MAC {ce_mac} to its bond");
-    }
+    crate::poll::until(
+        60,
+        &format!("neither segment PE pinned the CE's MAC {ce_mac} to its bond"),
+        || async {
+            Ok(
+                (a.count_pat(pin_a, pin(&bond_a)) + b.count_pat(pin_b, pin(&bond_b)) > 0)
+                    .then_some(()),
+            )
+        },
+    )
+    .await?;
 
     log("router-c aliases the CE's MAC over an IPv6 FDB nexthop group of both PEs");
-    let group =
-        format!("remote mac group installed domain={EVPN_DOMAIN} mac={ce_mac} vteps={V6_A},{V6_B}");
-    c.wait(&group).await?;
+    let group = crate::events::RouteQ::keys(
+        "remote-mac-group-installed",
+        [format!(
+            "remote mac group installed domain={EVPN_DOMAIN} mac={ce_mac} vteps={V6_A},{V6_B}"
+        )],
+    );
+    c.wait_n_route(&group, 0, 60).await?;
     let (nexthops, _) = kernel_c_until(
         w,
         &ce_mac,
@@ -14791,7 +15281,12 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
         |_, entry| entry.contains("nhid"),
     )
     .await?;
-    if nexthops.lines().filter(|l| l.contains("group ")).count() != 1
+    if nexthops
+        .lines()
+        .filter(|l| l.contains("group "))
+        .map(|_| 1)
+        .sum::<usize>()
+        != 1
         || !nexthops.contains(&format!("via {V6_A}"))
         || !nexthops.contains(&format!("via {V6_B}"))
     {
@@ -14843,15 +15338,26 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     // A control-plane withdrawal, not router-a's bond going down: nos-interfaced
     // brings a downed bond back up within seconds (#169).
     log("router-c shuts its session to router-a: router-a's A-D routes go, the group with them, the CE still reaches the host");
-    let removed =
-        format!("remote mac group removed domain={EVPN_DOMAIN} mac={ce_mac} vteps={V6_A},{V6_B}");
-    let only_b = format!("segment per-es a-d changed domain={EVPN_DOMAIN} esi={ESI} pes={V6_B}$");
-    let (base, base_b) = (c.count(&removed), c.count(&only_b));
+    let removed = crate::events::RouteQ::keys(
+        "remote-mac-group-removed",
+        [format!(
+            "remote mac group removed domain={EVPN_DOMAIN} mac={ce_mac} vteps={V6_A},{V6_B}"
+        )],
+    );
+    let only_b = pat(
+        "segment-per-es-ad-changed",
+        &[
+            kv("domain", EVPN_DOMAIN),
+            kv("esi", ESI),
+            kv("pes", V6_B.s()),
+        ],
+    );
+    let (base, shut_cur) = (c.count_route(&removed), c.events.cursor());
     let mut shut = v6_pe_flags(C, V6_C.s(), RD_C, c_a);
     shut.extend(strings(&["--shutdown-peer", ""]));
     c.provision_flags(&shut).await?;
-    c.wait_new(&removed, base, 60).await?;
-    c.wait_new(&only_b, base_b, 60).await?;
+    c.wait_n_route(&removed, base, 60).await?;
+    c.wait_pat(shut_cur, &only_b, 60).await?;
     kernel_c_until(
         w,
         &ce_mac,
@@ -14863,17 +15369,17 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // Router-a has lost router-c's routes too: the CE's link to it would
     // black-hole whatever the CE hashes onto it.
-    host_sh(w, CE_HOST, "ip link set eth0 down; sleep 1").await?;
+    host_sh(w, CE_HOST, "ip link set eth0 down").await?;
     ping_until(w, CE_HOST, H_IP, 30).await?;
     ping_until(w, H_HOST, CE_IP, 30).await?;
 
     log("the session back: the group over both returns");
-    let base = c.count(&group);
+    let base = c.count_route(&group);
     let mut unshut = v6_pe_flags(C, V6_C.s(), RD_C, c_a);
     unshut.push("--unshutdown-peer".to_string());
     c.provision_flags(&unshut).await?;
-    host_sh(w, CE_HOST, "ip link set eth0 up; sleep 1").await?;
-    c.wait_new(&group, base, 60).await?;
+    ce_link_up(w, "eth0").await?;
+    c.wait_n_route(&group, base, 60).await?;
     kernel_c_until(
         w,
         &ce_mac,
@@ -14903,30 +15409,31 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
         clear.drain(at..=at + 1);
     }
     c.provision_flags(&clear).await?;
-    let mut left = String::new();
-    for _ in 0..30 {
-        left = netns(w, "router-c", &["ip", "nexthop", "show"]).await?;
-        let gone = netns(w, "router-c", &["ip", "link", "show", &vxlan])
-            .await
-            .is_err();
-        if gone && left.trim().is_empty() {
-            for host in [CE_HOST, H_HOST] {
-                w.dock.container_remove(host).await;
-            }
-            for (net, router) in [
-                (NET_CE_A, "router-a"),
-                (NET_CE_B, "router-b"),
-                (NET_H, "router-c"),
-            ] {
-                w.dock.network_disconnect(net, router).await;
-                w.dock.network_remove(net).await;
-            }
-            w.remove(C).await;
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    crate::poll::until(
+        30,
+        &format!("router-c kept {vxlan} or its IPv6 nexthops"),
+        || async {
+            let left = netns(w, "router-c", &["ip", "nexthop", "show"]).await?;
+            let gone = netns(w, "router-c", &["ip", "link", "show", &vxlan])
+                .await
+                .is_err();
+            Ok((gone && left.trim().is_empty()).then_some(()))
+        },
+    )
+    .await?;
+    for host in [CE_HOST, H_HOST] {
+        w.dock.container_remove(host).await;
     }
-    bail!("router-c kept {vxlan} or its IPv6 nexthops: {left}")
+    for (net, router) in [
+        (NET_CE_A, "router-a"),
+        (NET_CE_B, "router-b"),
+        (NET_H, "router-c"),
+    ] {
+        w.dock.network_disconnect(net, router).await;
+        w.dock.network_remove(net).await;
+    }
+    w.remove(C).await;
+    Ok(())
 }
 
 /// RFC 5082 GTSM: `max-hops 1` on both peer-groups (TTL 255 out, kernel drops
@@ -14938,20 +15445,11 @@ pub async fn evpn_v6(w: &mut World) -> anyhow::Result<()> {
 pub async fn gtsm(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let (base_a, base_b) = (a.count_established(), b.count_established());
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
     a.provision(&["--max-hops", "1"]).await?;
     b.provision(&["--max-hops", "1"]).await?;
-    a.wait_pat(
-        crate::events::Cursor::START,
-        pat("max-hops-applied", &[]),
-        60,
-    )
-    .await?;
-    b.wait_pat(
-        crate::events::Cursor::START,
-        pat("max-hops-applied", &[]),
-        60,
-    )
-    .await?;
+    a.wait_pat(ca, pat("max-hops-applied", &[]), 60).await?;
+    b.wait_pat(cb, pat("max-hops-applied", &[]), 60).await?;
     reestablished(a, base_a).await?;
     reestablished(b, base_b).await
 }
@@ -14966,7 +15464,6 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
     b.established().await?;
-    let est = "bgp session established";
     let negotiated = |local: &str, remote: &str| {
         pat(
             "bgp-role-negotiated",
@@ -14977,7 +15474,12 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
             ],
         )
     };
-    let sent = "sent notification peer=.* code=2 subcode=11";
+    let sent = || {
+        pat(
+            "sent-notification",
+            &[kv("peer", ""), kv("code", "2"), kv("subcode", "11")],
+        )
+    };
     let set_role = |r: Option<nos_proto::BgpRole>, strict: bool| {
         move |c: &mut nos_proto::Config| {
             let g = &mut c.bgp_instances[0].peer_groups[0];
@@ -14988,65 +15490,28 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     };
 
     log("provider / customer: a legal pair negotiates");
-    let (na, nb) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[]),
-        ),
-        b.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[]),
-        ),
-    );
+    let (na, nb) = (a.events.cursor(), b.events.cursor());
     a.provision(&["--role", "provider"]).await?;
     b.provision(&["--role", "customer"]).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &negotiated("provider", "customer"),
-        (na) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &negotiated("customer", "provider"),
-        (nb) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(na, &negotiated("provider", "customer"), 60)
+        .await?;
+    b.wait_pat(nb, &negotiated("customer", "provider"), 60)
+        .await?;
 
     log("provider / provider: Role Mismatch both ways, no session");
     // Each side rejects the other's OPEN on its own, so both send one.
-    let (sa, sb) = (a.count(sent), b.count(sent));
+    let (mm_a, mm_b) = (a.events.cursor(), b.events.cursor());
+    let eb = b.count_established();
     b.provision(&["--role", "provider"]).await?;
-    a.wait_new(sent, sa, 60).await?;
-    b.wait_new(sent, sb, 60).await?;
-    let eb = b.count(est);
-    let dial_a = a.events.cursor();
-    let (na, nb) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[]),
-        ),
-        b.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[]),
-        ),
-    );
-    a.quiet_over_dials(dial_a, 3, 60).await?;
-    // quiet: zero-second check, only the count
-    b.assert_quiet(est, eb, 0).await?;
+    a.wait_pat(mm_a, sent(), 60).await?;
+    b.wait_pat(mm_b, sent(), 60).await?;
+    a.quiet_over_dials(mm_a, 3, 60).await?;
     anyhow::ensure!(
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[])
-        ) == na
-            && b.count_pat(
-                crate::events::Cursor::START,
-                pat("bgp-role-negotiated", &[])
-            ) == nb,
-        "a role was negotiated for a mismatched pair"
+        b.count_established() == eb,
+        "a session established for a mismatched pair"
     );
+    a.assert_no_pat(mm_a, pat("bgp-role-negotiated", &[]))?;
+    b.assert_no_pat(mm_b, pat("bgp-role-negotiated", &[]))?;
 
     log("a strict vs b with no role: refused");
     // #2002: a goes strict first (b is still provider, a mismatch), then b
@@ -15070,17 +15535,11 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     a.quiet_over_dials(a.events.cursor(), 3, 60).await?;
 
     log("a non-strict vs b with no role: established, no role negotiated");
-    let (ea, na) = (
-        a.count(est),
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat("bgp-role-negotiated", &[]),
-        ),
-    );
+    let (ea, ns) = (a.count_established(), a.events.cursor());
     a.edit(set_role(Some(nos_proto::BgpRole::Provider), false))
         .await?;
-    a.wait_new(est, ea, 60).await?;
-    a.assert_count_pat(pat("bgp-role-negotiated", &[]), na)?;
+    a.wait_established_after(ea, 60).await?;
+    a.assert_no_pat(ns, pat("bgp-role-negotiated", &[]))?;
     otc(w).await
 }
 
@@ -15091,6 +15550,15 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
 /// even though ExaBGP sent no Role capability (the configured role applies).
 async fn otc(w: &mut World) -> anyhow::Result<()> {
     let est = pat("bgp-session-established", &[]);
+    let otc_learned = |prefix: &str| {
+        crate::events::RouteQ::keys(
+            "adj-rib-in-learned",
+            [
+                format!("learned route for {prefix} into adj-rib-in"),
+                format!("otc=Some({ASN_A})"),
+            ],
+        )
+    };
     let b_group = |group: &str, asn: u32, peer: &str, role: &str| {
         strings(&[
             "--address",
@@ -15136,22 +15604,31 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         .await?;
     w.start(C, Some(c_flags("provider")), &[]).await?;
     let (b, c) = (w.b()?, w.c()?);
-    let c_learned = c.count(&learned());
+    // start-ok: `w.start(C, ..)` just made router-c: one session, one such event.
     c.wait_pat(crate::events::Cursor::START, &est, 60).await?;
-    b.wait(&format!("{} .*otc=Some({ASN_A})", learned()))
+    b.wait_n_route(&otc_learned(REDISTRIBUTE_PREFIX), 0, 60)
         .await?;
-    b.wait(&loc_rib()).await?;
-    // quiet: router-b sends router-c nothing else to mark the end.
-    c.assert_quiet(&learned(), c_learned, 10).await?;
+    b.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{REDISTRIBUTE_PREFIX} origin")],
+        ),
+        0,
+        60,
+    )
+    .await?;
+    // Router-b sends router-c nothing: any update it sent precedes its next KEEPALIVE on the
+    // session (one ordered stream), so router-c counts one more and then holds no route.
+    c.wait_keepalives(1).await?;
+    c.assert_count_route(&learned_pat(), 0)?;
 
     log("otc: c becomes b's customer; it now receives a's route carrying OTC = a's asn");
-    let base = c.count_pat(crate::events::Cursor::START, &est);
+    let c_cur = c.events.cursor();
     c.provision_flags(&c_flags("customer")).await?;
     b.provision_flags(&b_group("pg-c", ASN_C, IP_C.s(), "provider"))
         .await?;
-    c.wait_n_pat(crate::events::Cursor::START, &est, (base) + 1, 60)
-        .await?;
-    c.wait(&format!("{} .*otc=Some({ASN_A})", learned()))
+    c.wait_pat(c_cur, &est, 60).await?;
+    c.wait_n_route(&otc_learned(REDISTRIBUTE_PREFIX), 0, 60)
         .await?;
 
     // #872: RPL role/OTC fields on b's session to a (b is a's customer, so
@@ -15173,10 +15650,14 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
             name,
         ]))
     };
-    refresh_gap().await;
-    let applied = w.b()?.count(&in_place(IP_A.s(), "import"));
-    let eorr = format!("bgp: received EoRR peer={IP_A}");
-    let eorr_base = w.b()?.count(&eorr);
+    // Router-b's policy change asks router-a for a refresh: router-a's limiter must be full.
+    w.a()?.wait_refresh_burst(IP_B.s()).await?;
+    let in_place = pat(
+        "policy-changed-in-place",
+        &[kv("peer", IP_A.s()), kv("kind", "\"import\"")],
+    );
+    let eorr = pat("bgp-received-eorr", &[kv("peer", IP_A.s())]);
+    let refresh_cur = w.b()?.events.cursor();
     w.b()?
         .provision(&on_a(
             "otc-reject",
@@ -15184,26 +15665,24 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         )?)
         .await?;
     // #629: applied in place, the route refresh re-judges router-a's route.
-    w.b()?
-        .wait_new(&in_place(IP_A.s(), "import"), applied, 30)
-        .await?;
-    let learned_otc = format!("{} .*otc=Some({ASN_A})", learned());
-    let base = w.b()?.count(&learned_otc);
-    // The refresh re-sends the route before its EoRR.
-    w.b()?
-        .assert_absent_after(&eorr, eorr_base, &learned_otc, base)
-        .await?;
+    w.b()?.wait_pat(refresh_cur, &in_place, 30).await?;
+    let learned_otc = otc_learned(REDISTRIBUTE_PREFIX);
+    let base = w.b()?.count_route(&learned_otc);
+    // The refresh re-sends the route before its EoRR (same daemon's queue): the EoRR is the
+    // marker, and the route did not come again.
+    w.b()?.wait_pat(refresh_cur, &eorr, 60).await?;
+    w.b()?.assert_count_route(&learned_otc, base)?;
 
     log("otc: the same condition as an accept finds a's route again");
-    refresh_gap().await;
-    let base = w.b()?.count(&learned_otc);
+    w.a()?.wait_refresh_burst(IP_B.s()).await?;
+    let base = w.b()?.count_route(&learned_otc);
     w.b()?
         .provision(&on_a(
             "otc-accept",
             &format!("if {matches}:\n    accept\nelse:\n    reject\n"),
         )?)
         .await?;
-    w.b()?.wait_new(&learned_otc, base, 60).await?;
+    w.b()?.wait_n_route(&learned_otc, base, 60).await?;
 
     log("otc: a customer's OTC is a route leak, dropped although it sent no Role capability");
     // The role-less customer's remote_role is unset: only `!=` matches it.
@@ -15240,7 +15719,13 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     let b = w.b()?;
-    b.wait("route leak detected").await?;
+    // start-ok: `start_plain` made router-g just now: one session, one leak.
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat("route-leak-detected", &[]),
+        60,
+    )
+    .await?;
     b.wait_n_route(
         &crate::events::RouteQ::keys(
             "adj-rib-in-learned",
@@ -15252,9 +15737,19 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
+    // The plain route (sent after the leaked one on the same session) is learned: the leaked
+    // one would be too.
     anyhow::ensure!(
-        b.count(&format!("loc-rib best path for {OTC_LEAK_PREFIX}")) == 0
-            && b.count(&format!("learned route for {OTC_LEAK_PREFIX}")) == 0,
+        b.count_route(&crate::events::RouteQ::keys(
+            "loc-rib-best-path-updated",
+            [format!("{OTC_LEAK_PREFIX} origin")]
+        )) == 0
+            && b.count_route(&crate::events::RouteQ::keys(
+                "adj-rib-in-learned",
+                [format!(
+                    "learned route for {OTC_LEAK_PREFIX} into adj-rib-in"
+                )]
+            )) == 0,
         "router-b kept the leaked {OTC_LEAK_PREFIX}"
     );
     w.dock.container_remove("router-g").await;
@@ -15329,15 +15824,27 @@ pub async fn rtc(w: &mut World) -> anyhow::Result<()> {
     start_gobgp_gr(w, &["l3vpn-ipv4-unicast", "l2vpn-evpn", "rtc"], ASN_G, true).await?;
     mpls_ready(w, &["router-a"]).await?;
     let a = w.a()?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_G} families=\\[.*\"rt-constraint\""
-    ))
+    // start-ok: `w.start(A, ..)` made router-a just now: one session, one such event.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "address-families-negotiated",
+            &[kv("peer", IP_G.s()), kv("families", "~\"rt-constraint\"")],
+        ),
+        60,
+    )
     .await?;
-    let advertised = format!(
-        "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} "
+    let advertised = crate::events::RouteQ::keys(
+        "vpn-route-advertised",
+        [format!(
+            "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} "
+        )],
     );
-    let withdrawn = format!(
-        "vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+    let withdrawn = crate::events::RouteQ::keys(
+        "vpn-route-advertisement-withdrawn",
+        [format!(
+            "vpn route advertisement withdrawn peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A}"
+        )],
     );
     let in_gobgp = format!("{VPN_RD_A}:{VPN_EXPORT_A}");
     let has_vpn = |present: bool| gobgp_vpn_until(w, "vpnv4", &in_gobgp, present);
@@ -15355,18 +15862,27 @@ pub async fn rtc(w: &mut World) -> anyhow::Result<()> {
     log("no membership from GoBGP: nothing is advertised");
     a.wait_ms(crate::events::Cursor::START, "vxlan-device-ready", &[], 90)
         .await?;
-    let base = a.count(&advertised);
-    // quiet: GoBGP sends no membership, so no event marks the end.
-    a.assert_quiet(&advertised, base, 8).await?;
+    // GoBGP sends no membership route, only its RTC End-of-RIB, and `nos-bgpd` processes the
+    // session in order: once the End-of-RIB is in, nothing was advertised.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "received-end-of-rib",
+            &[kv("peer", IP_G.s()), kv("family", "rt-constraint")],
+        ),
+        60,
+    )
+    .await?;
+    a.assert_count_route(&advertised, 0)?;
     let out = gobgp(w, &["global", "rib", "-a", "vpnv4"]).await?;
     anyhow::ensure!(!out.contains(&in_gobgp), "VPN route leaked: {out}");
     let out = gobgp(w, &["global", "rib", "-a", "evpn"]).await?;
     anyhow::ensure!(!type3(&out), "Type-3 leaked: {out}");
 
     log("membership for the VRF's export RT releases the VPN route, not the Type-3");
-    let base = a.count(&advertised);
+    let base = a.count_route(&advertised);
     rtc("add", &["asn", &g_asn, "rt", VPN_RD_A]).await?;
-    a.wait_new(&advertised, base, 30).await?;
+    a.wait_n_route(&advertised, base, 30).await?;
     has_vpn(true).await?;
     let out = gobgp(w, &["global", "rib", "-a", "evpn"]).await?;
     anyhow::ensure!(!type3(&out), "Type-3 sent without its RT: {out}");
@@ -15376,22 +15892,22 @@ pub async fn rtc(w: &mut World) -> anyhow::Result<()> {
     gobgp_rib_until(w, "evpn", "showed router-a's Type-3", type3).await?;
 
     log("withdrawing the VRF membership withdraws the VPN route");
-    let base = a.count(&withdrawn);
+    let base = a.count_route(&withdrawn);
     rtc("del", &["asn", &g_asn, "rt", VPN_RD_A]).await?;
-    a.wait_new(&withdrawn, base, 30).await?;
+    a.wait_n_route(&withdrawn, base, 30).await?;
     has_vpn(false).await?;
     rtc("del", &["asn", &g_asn, "rt", EVPN_RT_EXPORT]).await?;
     gobgp_rib_until(w, "evpn", "dropped the Type-3", |r| !type3(r)).await?;
 
     log("the default membership route wants everything");
-    let base = a.count(&advertised);
+    let base = a.count_route(&advertised);
     rtc("add", &["default"]).await?;
-    a.wait_new(&advertised, base, 30).await?;
+    a.wait_n_route(&advertised, base, 30).await?;
     has_vpn(true).await?;
     gobgp_rib_until(w, "evpn", "showed router-a's Type-3", type3).await?;
-    let base = a.count(&withdrawn);
+    let base = a.count_route(&withdrawn);
     rtc("del", &["default"]).await?;
-    a.wait_new(&withdrawn, base, 30).await?;
+    a.wait_n_route(&withdrawn, base, 30).await?;
     has_vpn(false).await?;
     gobgp_rib_until(w, "evpn", "dropped the Type-3", |r| !type3(r)).await?;
 
@@ -15438,8 +15954,11 @@ async fn rtc_graceful_restart(w: &World) -> anyhow::Result<()> {
         "received-end-of-rib",
         &[kv("peer", &IP_G.to_string()), kv("family", "rt-constraint")],
     );
-    let advertised = format!(
-        "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} "
+    let advertised = crate::events::RouteQ::keys(
+        "vpn-route-advertised",
+        [format!(
+            "vpn route advertised peer={IP_G} family=vpnv4 rd={VPN_RD_A} prefix={VPN_EXPORT_A} "
+        )],
     );
     let est = pat("bgp-session-established", &[]);
     gobgp_owned(
@@ -15461,20 +15980,12 @@ async fn rtc_graceful_restart(w: &World) -> anyhow::Result<()> {
     );
 
     log("killing router-a's nos-bgpd: it re-learns the membership and GoBGP's End-of-RIB");
-    let (learned_n, eor_n, adv_n, est_n) = (
-        a.count_pat(crate::events::Cursor::START, &learned),
-        a.count_pat(crate::events::Cursor::START, &eor),
-        a.count(&advertised),
-        a.count_pat(crate::events::Cursor::START, &est),
-    );
+    let (kill, adv_n) = (a.events.cursor(), a.count_route(&advertised));
     w.dock.kill_process("router-a", "nos-bgpd").await?;
-    a.wait_n_pat(crate::events::Cursor::START, &est, (est_n) + 1, 90)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &learned, (learned_n) + 1, 60)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &eor, (eor_n) + 1, 60)
-        .await?;
-    a.wait_new(&advertised, adv_n, 60).await?;
+    a.wait_pat(kill, &est, 90).await?;
+    a.wait_pat(kill, &learned, 60).await?;
+    a.wait_pat(kill, &eor, 60).await?;
+    a.wait_n_route(&advertised, adv_n, 60).await?;
     gobgp_vpn_until(w, "vpnv4", &in_gobgp, true).await?;
     Ok(())
 }
@@ -15521,11 +16032,12 @@ pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
          attribute [ 0x9a 0xc0 0x{big} ] attribute [ 0x9b 0xc0 0x{big} ];\n"
     ));
     let (a, b) = (w.a()?, w.b()?);
-    let baseline = (
-        a.count("retained unrecognized optional transitive"),
-        b.count("retained unrecognized optional transitive"),
-        a.count("over the per-route cap"),
+    let (ca, cb) = (a.events.cursor(), b.events.cursor());
+    let cap = crate::events::RouteQ::keys(
+        "dropping-unrecognized-optional-transitive-attribute-over-the-per-route-cap",
+        ["dropping unrecognized optional transitive attribute over the per-route cap attr_type=155 len=600 cap=1024".to_string()],
     );
+    let cap_base = a.count_route(&cap);
     start_exabgp(w, &good).await?;
     let (a, b) = (w.a()?, w.b()?);
     a.established().await?;
@@ -15541,42 +16053,23 @@ pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
     };
 
     log("router-a retains type 153 as received (0xc0), router-b sees Partial set (0xe0)");
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &retained(153, 0xc0, 2),
-        (baseline.0) + 1,
-        60,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &retained(153, 0xe0, 2),
-        (baseline.1) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(ca, &retained(153, 0xc0, 2), 60).await?;
+    b.wait_pat(cb, &retained(153, 0xe0, 2), 60).await?;
 
     log("#1036: GET /v1/bgp/routes lists the attribute (router-a as received, router-b with Partial)");
     expect_unknown_attribute(a, UNKNOWN_ATTR_PREFIX, 0xc0).await?;
     expect_unknown_attribute(b, UNKNOWN_ATTR_PREFIX, 0xe0).await?;
 
     log("the 1024-byte cap: the second 600-byte attribute is dropped, the first kept");
-    a.wait_n_route(&crate::events::RouteQ::keys("dropping-unrecognized-optional-transitive-attribute-over-the-per-route-cap", ["dropping unrecognized optional transitive attribute over the per-route cap attr_type=155 len=600 cap=1024".to_string()]), baseline.2, 30)
-    .await?;
-    a.wait_pat(crate::events::Cursor::START, &retained(154, 0xc0, 600), 60)
-        .await?;
-    b.wait_pat(crate::events::Cursor::START, &retained(154, 0xe0, 600), 60)
-        .await?;
+    a.wait_n_route(&cap, cap_base, 30).await?;
+    a.wait_pat(ca, &retained(154, 0xc0, 600), 60).await?;
+    b.wait_pat(cb, &retained(154, 0xe0, 600), 60).await?;
     anyhow::ensure!(
-        b.count("attr_type=155") == 0,
+        b.count_pat(cb, retained(155, 0xe0, 600)) + b.count_pat(cb, retained(155, 0xc0, 600)) == 0,
         "router-b received the over-cap attribute"
     );
 
     log("unknown well-known attribute: NOTIFICATION 3/2 carrying the attribute, then recovery");
-    let sessions = a.count_pat(
-        crate::events::Cursor::START,
-        pat("bgp-session-established", &[kv("peer", "")]),
-    );
     let sent = a.events.cursor();
     let bad = exabgp(&format!(
         "        route {UNKNOWN_WELL_KNOWN_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] \
@@ -15595,12 +16088,12 @@ pub async fn unknown_attribute(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
+    let recovered = w.a()?.events.cursor();
     start_exabgp(w, &good).await?;
     let a = w.a()?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        recovered,
         pat("bgp-session-established", &[kv("peer", "")]),
-        (sessions) + 1,
         90,
     )
     .await?;
@@ -15633,21 +16126,21 @@ pub(super) async fn expect_route_tag(
     tag: Option<u32>,
 ) -> anyhow::Result<()> {
     let want = serde_json::json!(tag);
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = r
-            .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
-            .await?;
-        let json: serde_json::Value = serde_json::from_str(&last)?;
-        if route_tag(&json, prefix, peer) == Some(&want) {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: GET /v1/bgp/routes never listed {prefix} from peer {peer:?} with tag {tag:?}: {last}",
-        r.name()
+    crate::poll::until(
+        30,
+        &format!(
+            "{}: GET /v1/bgp/routes never listed {prefix} from peer {peer:?} with tag {tag:?}",
+            r.name()
+        ),
+        || async {
+            let last = r
+                .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
+                .await?;
+            let json: serde_json::Value = serde_json::from_str(&last)?;
+            Ok((route_tag(&json, prefix, peer) == Some(&want)).then_some(()))
+        },
     )
+    .await
 }
 
 /// #1591: the policy route tag is local state. Both routers hold a tagged local
@@ -15657,6 +16150,12 @@ pub(super) async fn expect_route_tag(
 /// own tag stays. Needs `established`; leaves what `redistribute` leaves.
 pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
+    let in_place_pat = || {
+        pat(
+            "policy-changed-in-place",
+            &[kv("peer", IP_A.s()), kv("kind", "\"import\"")],
+        )
+    };
     let (flaps_a, flaps_b) = (a.bgp_flaps().await?, b.bgp_flaps().await?);
     let mut saved = None;
     b.edit(|config| {
@@ -15668,8 +16167,9 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
 
     let mut tagged = redistribute();
     tagged.extend(["--redistribute-tag", "5"]);
+    let learned_base = b.count_route(&learned_pat());
     a.provision(&tagged).await?;
-    b.wait(&learned()).await?;
+    b.wait_n_route(&learned_pat(), learned_base, 60).await?;
     b.provision(&[
         "--static-route",
         ROUTE_TAG_PREFIX_B,
@@ -15690,12 +16190,13 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     expect_route_tag(a, ROUTE_TAG_PREFIX_B, Some(IP_B.s()), None).await?;
 
     for tag in [7u32, 9] {
-        refresh_gap().await;
+        // Router-b's policy change asks router-a for a refresh: router-a's limiter must be full.
+        w.a()?.wait_refresh_burst(IP_B.s()).await?;
         let file = policy_file(
             "set-route-tag",
             &format!("set this.bgp.tag = {tag}\naccept\n"),
         )?;
-        let applied = b.count(&in_place(IP_A.s(), "import"));
+        let applied = b.events.cursor();
         b.provision(&[
             "--policy-name",
             "set-route-tag",
@@ -15705,8 +16206,7 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
             "set-route-tag",
         ])
         .await?;
-        b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
-            .await?;
+        b.wait_pat(applied, &in_place_pat(), 30).await?;
         log(format!(
             "router-b lists {REDISTRIBUTE_PREFIX} with tag {tag}"
         ));
@@ -15716,11 +16216,10 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     // The tag 9 path only goes once router-a, which holds tag 5, sends the
     // route again (route refresh): a tag on the wire would show here.
     log("reverting router-b's import policy: no tag, and not router-a's 5");
-    refresh_gap().await;
-    let applied = b.count(&in_place(IP_A.s(), "import"));
+    w.a()?.wait_refresh_burst(IP_B.s()).await?;
+    let applied = b.events.cursor();
     b.provision::<&str>(&[]).await?;
-    b.wait_new(&in_place(IP_A.s(), "import"), applied, 30)
-        .await?;
+    b.wait_pat(applied, &in_place_pat(), 30).await?;
     expect_route_tag(b, REDISTRIBUTE_PREFIX, Some(IP_A.s()), None).await?;
 
     log("restoring router-b's config and router-a's untagged redistribution");
@@ -15744,9 +16243,9 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
     a.wait_route_pat(removed_n, &removed, 60).await?;
     // The tag change re-sends the route: waited for here, so that UPDATE does
     // not land in the next phase's quiet window.
-    let learned_n = b.count_fresh(&learned()).await;
+    let learned_n = b.count_route(&learned_pat());
     a.provision(&redistribute()).await?;
-    b.wait_new(&learned(), learned_n, 60).await?;
+    b.wait_n_route(&learned_pat(), learned_n, 60).await?;
     expect_route_tag(a, REDISTRIBUTE_PREFIX, None, None).await?;
     a.assert_no_flap(&flaps_a).await?;
     b.assert_no_flap(&flaps_b).await
@@ -15756,28 +16255,28 @@ pub async fn bgp_route_tag(w: &mut World) -> anyhow::Result<()> {
 /// with `flags` and the 2-byte value `0102` (hex `"0102"`).
 async fn expect_unknown_attribute(r: &Router, prefix: &str, flags: u8) -> anyhow::Result<()> {
     let want = serde_json::json!([{"attr_type": 153, "flags": flags, "value": "0102"}]);
-    let mut last = String::new();
-    for _ in 0..30 {
-        last = r
-            .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
-            .await?;
-        let json: serde_json::Value = serde_json::from_str(&last)?;
-        let hit = json.as_array().into_iter().flatten().any(|inst| {
-            inst["result"]["items"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|rt| rt["prefix"] == prefix && rt["unknown_attributes"] == want)
-        });
-        if hit {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: GET /v1/bgp/routes never listed {prefix} with attribute 153 flags {flags:#x}: {last}",
-        r.name()
+    crate::poll::until(
+        30,
+        &format!(
+            "{}: GET /v1/bgp/routes never listed {prefix} with attribute 153 flags {flags:#x}",
+            r.name()
+        ),
+        || async {
+            let last = r
+                .rest_expect(Method::GET, "/v1/bgp/routes", None, 200)
+                .await?;
+            let json: serde_json::Value = serde_json::from_str(&last)?;
+            let hit = json.as_array().into_iter().flatten().any(|inst| {
+                inst["result"]["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|rt| rt["prefix"] == prefix && rt["unknown_attributes"] == want)
+            });
+            Ok(hit.then_some(()))
+        },
     )
+    .await
 }
 
 /// Replaces router-g with an ExaBGP running `conf`.
@@ -15833,9 +16332,15 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
     start_gobgp(w, &["ipv4-unicast", "ipv6-unicast"]).await?;
     let a = w.a()?;
     a.established().await?;
-    a.wait(&format!(
-        "address families negotiated peer={IP_G} families=\\[.*\"ipv6\""
-    ))
+    // start-ok: `w.start(A, ..)` made router-a just now: one session, one such event.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "address-families-negotiated",
+            &[kv("peer", IP_G.s()), kv("families", "~\"ipv6\"")],
+        ),
+        60,
+    )
     .await?;
 
     log("GoBGP announces an IPv6 prefix over the IPv4 session: learned, not installed (warn once)");
@@ -15854,9 +16359,15 @@ pub async fn bgp_v6_over_v4(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait(&format!(
-        "ipv6 route over an ipv4 next hop not installed: .* prefix={V6_OVER_V4_PREFIX}"
-    ))
+    // start-ok: one such prefix, announced above in this phase.
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "ipv6-route-over-ipv4-next-hop-not-installed",
+            &[kv("prefix", V6_OVER_V4_PREFIX)],
+        ),
+        60,
+    )
     .await?;
     a.assert_count_route(
         &crate::events::RouteQ::new(V6_OVER_V4_PREFIX, true),
@@ -15932,10 +16443,11 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
         "--inner-vlan",
         "200:1200",
     ]));
+    let cur = a.events.cursor();
     a.provision_flags(&flags).await?;
     let vxlan = format!("vx{EVPN_VNI}");
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "vxlan-device-ready",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -15945,9 +16457,14 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&format!(
-        "vxlan port vlans applied port={vxlan} vlans=\\[100, 200\\]"
-    ))
+    a.wait_pat(
+        cur,
+        pat(
+            "vxlan-port-vlans-applied",
+            &[kv("port", &vxlan), kv("vlans", "[100, 200]")],
+        ),
+        60,
+    )
     .await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     let vlans = netns_a(w, &["bridge", "vlan", "show", "dev", &vxlan]).await?;
@@ -16011,8 +16528,11 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
             "vxlan mac removed domain={EVPN_DOMAIN} mac={EVPN_REMOTE_MAC} vtep={IP_G}"
         )],
     );
-    let unlinked = format!("remote mac installed domain={EVPN_DOMAIN} mac={EVPN_EXTRA_MAC}");
-    let unlinked_base = a.count(&unlinked);
+    let unlinked = crate::events::RouteQ::keys(
+        "remote-mac-installed",
+        [format!("domain={EVPN_DOMAIN} mac={EVPN_EXTRA_MAC}")],
+    );
+    let unlinked_base = a.count_route(&unlinked);
     gobgp_owned(w, route("add", "macadv", EVPN_REMOTE_MAC, TAG_100)).await?;
     gobgp_owned(w, route("add", "macadv", EVPN_REMOTE_MAC, TAG_200)).await?;
     // A tag no inner VLAN is linked to names nothing here.
@@ -16020,8 +16540,21 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
     a.wait_n_route(&on_vlan(100), 0, 60).await?;
     a.wait_n_route(&on_vlan(200), 0, 60).await?;
     a.wait_n_route(&vx_installed, 0, 60).await?;
-    // quiet: the unlinked MAC is the last route sent; no later marker.
-    a.assert_quiet(&unlinked, unlinked_base, 5).await?;
+    // The unlinked MAC logs nothing: a MAC of a linked tag sent after it on the same session
+    // is the barrier (`nos-fdbd` takes the pushes in order).
+    gobgp_owned(w, route("add", "macadv", ESI_BARRIER_MAC, TAG_100)).await?;
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "remote-mac-installed",
+            [format!(
+                "domain={EVPN_DOMAIN} mac={ESI_BARRIER_MAC} vtep={IP_G} vlan=100"
+            )],
+        ),
+        0,
+        60,
+    )
+    .await?;
+    a.assert_count_route(&unlinked, unlinked_base)?;
 
     log("kernel read-back: a bridge entry per VLAN, one VXLAN entry with the VTEP");
     let fdb = netns_a(w, &["bridge", "fdb", "show", "dev", &vxlan]).await?;
@@ -16037,7 +16570,8 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
     if mine
         .iter()
         .filter(|l| l.contains(&format!("dst {IP_G}")))
-        .count()
+        .map(|_| 1)
+        .sum::<usize>()
         != 1
     {
         bail!("{EVPN_REMOTE_MAC} needs exactly one VXLAN entry via {IP_G}: {fdb}");
@@ -16083,6 +16617,7 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
 
     log("local -> BGP: the same MAC pinned in each inner VLAN is one Type-2 per tag");
     let access = format!("eth0.{OUTER}");
+    let pin_cur = a.events.cursor();
     for vlan in ["100", "200"] {
         netns_a(
             w,
@@ -16100,9 +16635,19 @@ pub async fn evpn_qinvni(w: &mut World) -> anyhow::Result<()> {
             ],
         )
         .await?;
-        a.wait(&format!(
-            "local mac learned domain={EVPN_DOMAIN} mac={EVPN_LOCAL_MAC} port={access} vlan={vlan}"
-        ))
+        a.wait_pat(
+            pin_cur,
+            pat(
+                "local-mac-learned",
+                &[
+                    kv("domain", EVPN_DOMAIN),
+                    kv("mac", EVPN_LOCAL_MAC),
+                    kv("port", &access),
+                    kv("vlan", vlan),
+                ],
+            ),
+            60,
+        )
         .await?;
     }
     for tag in [TAG_100, TAG_200] {

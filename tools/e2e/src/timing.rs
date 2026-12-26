@@ -17,10 +17,6 @@ pub fn add_wait(d: Duration) {
     WAITS_MS.fetch_add(ms(d), Ordering::Relaxed);
 }
 
-pub fn add_quiet(d: Duration) {
-    QUIET_MS.fetch_add(ms(d), Ordering::Relaxed);
-}
-
 /// `(waits, quiet)` since the last call, and resets both.
 pub fn take() -> (Duration, Duration) {
     (
@@ -60,8 +56,7 @@ mod tests {
         let _ = take();
         add_wait(Duration::from_millis(1500));
         add_wait(Duration::from_millis(500));
-        add_quiet(Duration::from_secs(3));
-        assert_eq!(take(), (Duration::from_secs(2), Duration::from_secs(3)));
+        assert_eq!(take(), (Duration::from_secs(2), Duration::ZERO));
         assert_eq!(take(), (Duration::ZERO, Duration::ZERO));
     }
 

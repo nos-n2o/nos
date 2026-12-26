@@ -120,6 +120,7 @@ fn peer(up: bool) -> PeerSummary {
         as_override: false,
         remove_private_as: None,
         default_originate: None,
+        refresh_tokens: None,
         ao_current_key: None,
         ao_rnext_key: None,
         ao_packets_good: None,

@@ -371,6 +371,7 @@ impl FullStaging {
                     info!(table = %table,
                         routes = r.len(),
                         parts,
+                        evt = "rib-chunked-evpn-snapshot-assembled",
                         "assembled chunked evpn route snapshot"
                     );
                 }
@@ -386,7 +387,7 @@ impl FullStaging {
                             info!(table = %table,
                                 routes = all.len(),
                                 parts,
-                                "assembled chunked vpn route snapshot"
+                                evt = "assembled-chunked-vpn-route-snapshot", "assembled chunked vpn route snapshot"
                             );
                             out.push(VpnRouteUpdate::Full(all));
                         }
@@ -408,6 +409,7 @@ impl FullStaging {
                                 routes = all.len(),
                                 parts,
                                 instance = %instance,
+                                evt = "ospf-route-snapshot-assembled",
                                 "assembled chunked ospf route snapshot"
                             );
                             out.push(OspfRouteUpdate::Full(all));
@@ -457,7 +459,7 @@ impl FullStaging {
                         table = %table,
                         routes = all.len(),
                         parts,
-                        "assembled chunked bgp route snapshot"
+                        evt = "assembled-chunked-bgp-route-snapshot", "assembled chunked bgp route snapshot"
                     );
                     out.push(BgpRouteUpdate::Full(all));
                 }
@@ -756,7 +758,7 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
         return;
     };
     if let Err(e) = result {
-        error!(table = %ctx.table, error = %e, "failed to apply vpn-pushed routes to kernel");
+        error!(table = %ctx.table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply vpn-pushed routes to kernel");
         ctx.kernel.mark_dirty();
     }
     drop(gate);
@@ -894,7 +896,7 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
         drop(guard);
         info!(table = %ctx.table, prefixes = routes.len(), evt = "applying-bgp-pushed-routes-to-kernel", "applying bgp-pushed routes to kernel");
         if let Err(e) = ctx.driver.apply(&ctx.table, &routes).await {
-            error!(table = %ctx.table, error = %e, "failed to apply bgp-pushed routes to kernel");
+            error!(table = %ctx.table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply bgp-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
         if ctx
@@ -1038,7 +1040,7 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
         drop(guard);
         info!(table = %ctx.table, prefixes = routes.len(), "applying {label}-pushed routes to kernel");
         if let Err(e) = ctx.driver.apply(&ctx.table, &routes).await {
-            error!(table = %ctx.table, error = %e, "failed to apply {label}-pushed routes to kernel");
+            error!(table = %ctx.table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply {label}-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
         // The same e2e clock as `reconcile::apply_to_kernel` (#2035).
@@ -1091,10 +1093,10 @@ pub(crate) async fn apply_deltas(
 ) {
     let held = rib.read().await.filter_kernel_deltas(&mut deltas);
     for prefix in held {
-        info!(table = %table, %prefix, "route held back: connected link down");
+        info!(table = %table, %prefix, evt = "route-held-back-link-down", "route held back: connected link down");
     }
     if let Err(e) = driver.apply_delta(table, &deltas).await {
-        error!(table = %table, error = %e, "{failed}");
+        error!(table = %table, error = %e, evt = "rib-kernel-apply-failed", "{failed}");
         kernel.mark_dirty();
     }
     if !deltas.is_empty() {

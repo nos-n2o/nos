@@ -913,7 +913,7 @@ async fn classify_inbound(
             None
         }
         BgpMessage::RouteRefresh(rr) => {
-            resend_loc_rib(rr, state, peer, bgp_rib, refresh).await;
+            resend_loc_rib(rr, state, peer, bgp_rib, refresh, slot.counters()).await;
             None
         }
         BgpMessage::EndOfRib { afi, safi } => {
@@ -939,9 +939,6 @@ async fn classify_inbound(
 #[derive(Default)]
 struct RefreshState {
     stale_until: HashMap<AddressFamily, Instant>,
-    /// One limiter per family (#629): a policy change asks for every
-    /// negotiated family at once, which one shared burst of 2 would cut off.
-    limiter: HashMap<AddressFamily, crate::refresh_limit::RefreshLimiter>,
 }
 
 /// RFC 2918 inbound: re-send the Loc-RIB for the requested address family.
@@ -952,6 +949,7 @@ async fn resend_loc_rib(
     peer: &PeerContext,
     bgp_rib: &SharedRib,
     refresh: &mut RefreshState,
+    counters: &PeerCounters,
 ) {
     if !matches!(state, State::Established(_)) {
         debug!(
@@ -984,19 +982,17 @@ async fn resend_loc_rib(
     let mut rib = bgp_rib.lock().await;
     match rr.subtype {
         message::REFRESH_REQUEST => {
-            if refresh
-                .limiter
-                .entry(family)
-                .or_default()
-                .allow(Instant::now())
-            {
+            // One limiter per family (#629): a policy change asks for every
+            // negotiated family at once, which one shared burst of 2 would cut off.
+            if counters.refresh_allow(family) {
                 rib.resend_all(peer.remote_address, family, remote.enhanced_refresh);
                 info!(peer = %peer.remote_address, afi = rr.afi,
                     evt = "bgp-received-route-refresh-resending-loc-rib", "bgp: received route refresh, resending loc-rib"
                 );
             } else {
-                debug!(
+                info!(
                     peer = %peer.remote_address, afi = rr.afi,
+                    evt = "refresh-dropped",
                     "bgp: route refresh rate-limited, not resending"
                 );
             }
@@ -1015,8 +1011,8 @@ async fn resend_loc_rib(
         message::REFRESH_EORR if remote.enhanced_refresh => {
             rib.end_refresh_in(peer.remote_address, family);
             rib.retention_eorr(peer.remote_address, family);
-            refresh.stale_until.remove(&family);
-            debug!(peer = %peer.remote_address, afi = rr.afi, evt = "bgp-received-eorr", "bgp: received EoRR");
+            let stale_timer_cancelled = refresh.stale_until.remove(&family).is_some();
+            debug!(peer = %peer.remote_address, afi = rr.afi, stale_timer_cancelled, evt = "bgp-received-eorr", "bgp: received EoRR");
         }
         subtype => debug!(
             peer = %peer.remote_address, subtype,
@@ -1531,7 +1527,7 @@ async fn expire_stale(cx: &SessionCtx<'_>, stale_until: &mut HashMap<AddressFami
         stale_until.remove(&family);
         warn!(
             peer = %peer.remote_address, afi = afi_of(family),
-            "bgp: route refresh stale timer expired, purging stale routes"
+            evt = "route-refresh-stale-timer-expired", "bgp: route refresh stale timer expired, purging stale routes"
         );
         rib.end_refresh_in(peer.remote_address, family);
     }
@@ -1747,7 +1743,7 @@ async fn report_established(
         .collect();
     info!(peer = %peer.remote_address,
         families = ?AddressFamily::ALL.into_iter().filter(|f| negotiated_afs.contains(f)).map(|f| f.as_str()).collect::<Vec<_>>(),
-        "address families negotiated"
+        evt = "address-families-negotiated", "address families negotiated"
     );
     // RFC 7911 §5: each direction on its own — the
     // decoder reads ids only where we receive them, the
@@ -2024,6 +2020,7 @@ pub async fn run(
     let mut mrai = crate::mrai::Mrai::new(peer.mrai);
     // RFC 7313 §4 stale-route deadlines, per family; die with the session.
     let mut refresh = RefreshState::default();
+    slot.counters().refresh_reset();
 
     let (read_half, write_half) = stream.into_split();
     let mut reader = FramedRead::new(read_half, BgpCodec::default());

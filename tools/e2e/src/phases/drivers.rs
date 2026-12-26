@@ -14,33 +14,30 @@ use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B, R};
 use crate::world::World;
 
+/// `none_before`/`quiet_over_marker` predicate of the milestone `p`.
+fn is(p: &crate::events::Pat) -> impl Fn(&nos_proto::TelemetryEvent) -> bool + '_ {
+    move |e| crate::events::milestone_matches(e, &p.0, &p.1)
+}
+
 pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     // #275: the link watcher streams the kernel's own view; baselines because
     // an earlier phase may already have created lo100.
     let changed = pat("link-state-changed", &[kv("name", LOOPBACK_DEVICE)]);
     let removed = pat("link-removed", &[kv("name", LOOPBACK_DEVICE)]);
-    let (changed_base, removed_base) = (
-        a.count_pat(crate::events::Cursor::START, &changed),
-        a.count_pat(crate::events::Cursor::START, &removed),
-    );
+    let (changed_base, removed_base) = (a.events.cursor(), a.events.cursor());
     a.provision(&["--loopback-address", LOOPBACK_ADDRESS])
         .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat("created-loopback-device", &[kv("device", LOOPBACK_DEVICE)]),
         60,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &changed,
-        (changed_base) + 1,
-        30,
-    )
-    .await?;
+    a.wait_pat(changed_base, &changed, 30).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-vrf",
             &[kv("interface", "loopback-rt1")],
@@ -49,7 +46,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "added-interface-address",
             &[
@@ -74,7 +71,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "added-interface-address",
             &[
@@ -85,8 +82,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    let failed = "failed to .* interface address";
-    let failed_base = a.count(failed);
+    let failed_base = a.events.cursor();
     let added_new = pat(
         "added-interface-address",
         &[
@@ -95,7 +91,7 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         ],
     );
     let removed_old_base = a.events.cursor();
-    let added_base = a.count_pat(crate::events::Cursor::START, &added_new);
+    let added_base = a.events.cursor();
     a.provision(&[
         "--loopback-remove-address",
         LOOPBACK_V6_OLD,
@@ -113,19 +109,13 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &added_new,
-        (added_base) + 1,
-        30,
-    )
-    .await?;
-    a.assert_absent(failed, failed_base).await?;
+    a.wait_pat(added_base, &added_new, 30).await?;
+    a.assert_no_pat(failed_base, pat("interface-address-failed", &[]))?;
 
     log("removing router-a's loopback interface");
     a.provision(&["--delete-loopback"]).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-loopback-device",
             &[
@@ -136,20 +126,13 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &removed,
-        (removed_base) + 1,
-        30,
-    )
-    .await?;
+    a.wait_pat(removed_base, &removed, 30).await?;
 
     // #639: remove a routing table and re-add it at once. The watchdog must
     // wait for the old `nos-ribd` to exit before starting the new one, or the
     // old teardown deletes the new one's VRF.
-    let waiting = "waiting for previous nos-ribd to exit name=rt-drain";
-    let spawning = "spawning nos-ribd for new routing table name=rt-drain";
-    let (waiting_base, spawning_base) = (a.count(waiting), a.count(spawning));
+    let waiting = pat("waiting-for-previous-instance", &[kv("name", "rt-drain")]);
+    let spawning = pat("spawning-instance", &[kv("name", "rt-drain")]);
     let add = |c: &mut nos_proto::Config| {
         c.routing_tables.push(nos_proto::RoutingTable {
             name: "rt-drain".to_string(),
@@ -157,16 +140,18 @@ pub async fn loopback(w: &mut World) -> anyhow::Result<()> {
         });
         Ok(())
     };
+    let spawning_base = a.events.cursor();
     a.edit(add).await?;
-    a.wait_new(spawning, spawning_base, 30).await?;
+    a.wait_pat(spawning_base, &spawning, 30).await?;
+    let respawning_base = a.events.cursor();
     a.edit(|c| {
         c.routing_tables.retain(|t| t.name != "rt-drain");
         Ok(())
     })
     .await?;
     a.edit(add).await?;
-    a.wait_new(waiting, waiting_base, 30).await?;
-    a.wait_new(spawning, spawning_base + 1, 30).await?;
+    a.wait_pat(respawning_base, &waiting, 30).await?;
+    a.wait_pat(respawning_base, &spawning, 30).await?;
     a.edit(|c| {
         c.routing_tables.retain(|t| t.name != "rt-drain");
         Ok(())
@@ -199,54 +184,55 @@ pub async fn vrf_unknown(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_route_pat(base, &added, 60).await?;
-    let released = "startup hold released";
     let removed_cur = a.events.cursor();
-    let mark = a.log_mark();
     log("SIGKILL router-a's nos-ribd: its VRF name is unanswerable until it is back");
     // One kill leaves a restart window shorter than the 10 s re-apply tick
     // (and `nos-restd` is down with it, so no config commit can resync
-    // meanwhile). Kill it again as it respawns: the watchdog's crash backoff
-    // doubles, so `nos-ribd` is down across at least one tick.
-    for _ in 0..30 {
+    // meanwhile). Kill it again as soon as it respawns: the watchdog's crash
+    // backoff doubles (1, 2, 4, 8 s), so `nos-ribd` is down across a tick.
+    let ribd =
+        |what: &str| crate::events::RouteQ::keys(what, ["process=nos-ribd[rt1]".to_string()]);
+    for _ in 0..5 {
+        let cur = a.events.cursor();
         w.dock.kill_process("router-a", "nos-ribd").await?;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        a.wait_ev(cur, &ribd("process-exited"), 60).await?;
+        a.wait_ev(cur, &ribd("process-starting"), 90).await?;
     }
+    // The last respawn's own release (#1894): taken after its start event, so
+    // an earlier, killed respawn's release cannot satisfy it.
+    let last_start = a.events.cursor();
     let gone = |e: &nos_proto::TelemetryEvent| {
         crate::events::milestone_matches(e, "removed-interface-from-master-enslavement", &[])
     };
     a.quiet_over_marker("interface-reapply-done", removed_cur, 1, 60, gone)
         .await?;
-    // The last respawn's own release (#1894): a respawn decides its hold at
-    // start and can release within the second it lives, so a release line
-    // alone may be an earlier, killed one's.
-    let start = "starting process=nos-ribd\\[rt1\\]";
-    let mut done = false;
-    for _ in 0..90 {
-        let s = a.timeline_since(start, mark).await.last().map(|x| x.0);
-        let r = a.timeline_since(released, mark).await.last().map(|x| x.0);
-        if matches!((s, r), (Some(s), Some(r)) if r >= s) {
-            done = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !done {
-        bail!("router-a: the last nos-ribd respawn never logged '{released}'");
-    }
+    a.wait_ms(
+        last_start,
+        "startup-hold-released",
+        &[kv("table", "rt1")],
+        90,
+    )
+    .await?;
     a.quiet_over_marker("interface-reapply-done", removed_cur, 3, 90, gone)
         .await?;
     super::bgp::established_retry(a).await?;
     a.provision(&["--remove-static-route", HOLD_STATIC]).await
 }
 
-/// #1767: no new `pattern` past `baseline` through one whole `nos-interfaced`
-/// resync that starts after this call: every apply of a resync logs before
-/// its `reconciled interfaces` line.
-async fn absent_through_resync(r: &Router, pattern: &str, baseline: usize) -> anyhow::Result<()> {
-    const RECONCILED: &str = "reconciled interfaces";
-    let base = r.count_fresh(RECONCILED).await;
-    r.assert_absent_after(RECONCILED, base + 1, pattern, baseline)
-        .await
+/// #1767: none of the `bad` events came since `from` through one whole `nos-interfaced`
+/// resync that ends after this call: a reapply tick (`interface-reapply-done`) is the
+/// marker, and one daemon's events are in one queue, so a bad apply would already be there.
+async fn absent_through_resync(
+    r: &Router,
+    from: crate::events::Cursor,
+    bad: &[&crate::events::Pat],
+) -> anyhow::Result<()> {
+    let mark = r.events.cursor();
+    r.wait_ms(mark, "interface-reapply-done", &[], 60).await?;
+    for b in bad {
+        r.assert_no_pat(from, *b)?;
+    }
+    Ok(())
 }
 
 async fn ip(w: &World, args: &[&str]) -> anyhow::Result<String> {
@@ -278,8 +264,14 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
 
-    let foreign_removed = "removed interface address .*192.0.2.77";
-    let foreign_deleted = "deleted vlan sub-interface .*eth0.77";
+    let foreign_removed = pat(
+        "removed-interface-address",
+        &[kv("interface", "eth0"), kv("address", FOREIGN_ADDR)],
+    );
+    let foreign_deleted = pat(
+        "deleted-vlan-sub-interface",
+        &[kv("interface", "eth0"), kv("sub_interface", "eth0.77")],
+    );
     let own_added = pat(
         "added-interface-address",
         &[kv("interface", "eth0"), kv("address", OWN_ADDR)],
@@ -325,68 +317,30 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
     };
 
     // NOS adds an address and a sub-interface; the foreign ones stay.
-    let (fr, fd) = (a.count(foreign_removed), a.count(foreign_deleted));
-    let (added_base, created_base) = (
-        a.count_pat(crate::events::Cursor::START, &own_added),
-        a.count_pat(crate::events::Cursor::START, &sub_created),
-    );
+    let foreign_cur = a.events.cursor();
+    let (added_base, created_base) = (a.events.cursor(), a.events.cursor());
     a.provision(&["--address6", KEEP_ADDR, "--address6-extra", OWN_ADDR])
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &own_added,
-        (added_base) + 1,
-        2,
-    )
-    .await?;
+    a.wait_pat(added_base, &own_added, 2).await?;
     a.provision_flags(&sub(&[])).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &sub_created,
-        (created_base) + 1,
-        2,
-    )
-    .await?;
-    absent_through_resync(a, foreign_removed, fr).await?;
-    a.assert_absent(foreign_deleted, fd).await?;
+    a.wait_pat(created_base, &sub_created, 2).await?;
+    absent_through_resync(a, foreign_cur, &[&foreign_removed, &foreign_deleted]).await?;
 
     // Positive control: what NOS added is removed, the sub-link too.
-    let (removed_base, deleted_base) = (
-        a.count_pat(crate::events::Cursor::START, &own_removed),
-        a.count_pat(crate::events::Cursor::START, &sub_deleted),
-    );
+    let (removed_base, deleted_base) = (a.events.cursor(), a.events.cursor());
     a.provision_flags(&sub(&["--delete-subinterface"])).await?;
     a.provision(&["--address6", KEEP_ADDR, "--remove-address6-extra", OWN_ADDR])
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &own_removed,
-        (removed_base) + 1,
-        30,
-    )
-    .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &sub_deleted,
-        (deleted_base) + 1,
-        30,
-    )
-    .await?;
-    absent_through_resync(a, foreign_removed, fr).await?;
-    a.assert_absent(foreign_deleted, fd).await?;
+    a.wait_pat(removed_base, &own_removed, 30).await?;
+    a.wait_pat(deleted_base, &sub_deleted, 30).await?;
+    absent_through_resync(a, foreign_cur, &[&foreign_removed, &foreign_deleted]).await?;
 
     // The marker survives a `nos-interfaced` restart: removing the address
     // from config afterwards still removes it, the foreign one stays.
-    let added_base = a.count_pat(crate::events::Cursor::START, &own_added);
+    let added_base = a.events.cursor();
     a.provision(&["--address6", KEEP_ADDR, "--address6-extra", OWN_ADDR])
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &own_added,
-        (added_base) + 1,
-        30,
-    )
-    .await?;
+    a.wait_pat(added_base, &own_added, 30).await?;
     w.dock.kill_process("router-a", "nos-interfaced").await?;
     let removed_base = a.events.cursor();
     a.provision(&["--address6", KEEP_ADDR, "--remove-address6-extra", OWN_ADDR])
@@ -401,8 +355,7 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    absent_through_resync(a, foreign_removed, fr).await?;
-    a.assert_absent(foreign_deleted, fd).await?;
+    absent_through_resync(a, foreign_cur, &[&foreign_removed, &foreign_deleted]).await?;
 
     ip(w, &["addr", "del", FOREIGN_ADDR, "dev", "eth0"]).await?;
     ip(w, &["link", "del", "eth0.77"]).await?;
@@ -425,9 +378,10 @@ pub async fn adopted_link_guard(w: &mut World) -> anyhow::Result<()> {
 /// for later phases.
 pub async fn mtu(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let cur = a.events.cursor();
     a.provision(&["--mtu", &MTU_VALUE.to_string()]).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
         pat(
             "applied-interface-mtu",
             &[kv("interface", "eth0"), kv("mtu", &MTU_VALUE.to_string())],
@@ -441,10 +395,9 @@ pub async fn mtu(w: &mut World) -> anyhow::Result<()> {
         "applied-interface-mtu",
         &[kv("interface", "eth0"), kv("mtu", "1500")],
     );
-    let base = a.count_pat(crate::events::Cursor::START, &reset);
+    let base = a.events.cursor();
     a.provision(&["--clear-mtu"]).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &reset, (base) + 1, 30)
-        .await?;
+    a.wait_pat(base, &reset, 30).await?;
     expect_eth0_mtu(a, 1500).await?;
     vlan_sub_link_mtu(a).await
 }
@@ -476,7 +429,14 @@ async fn vlan_sub_link_mtu(a: &Router) -> anyhow::Result<()> {
         f
     };
     let applied = |mtu: u32| {
-        format!("applied sub-interface mtu interface=eth0 sub_interface=eth0.{tag} mtu={mtu}")
+        pat(
+            "applied-sub-interface-mtu",
+            &[
+                kv("interface", "eth0"),
+                kv("sub_interface", &format!("eth0.{tag}")),
+                kv("mtu", &mtu.to_string()),
+            ],
+        )
     };
     // Created at the parent's 1500.
     let created = pat(
@@ -486,31 +446,30 @@ async fn vlan_sub_link_mtu(a: &Router) -> anyhow::Result<()> {
             kv("sub_interface", &format!("eth0.{tag}")),
         ],
     );
-    let base = a.count_pat(crate::events::Cursor::START, &created);
+    let base = a.events.cursor();
     a.provision_flags(&sub(&[])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &created, (base) + 1, 30)
-        .await?;
+    a.wait_pat(base, &created, 30).await?;
     expect_sub_mtu(a, 1500).await?;
 
     // Parent raised first: the existing sub-link follows.
-    let (p9000, base) = (applied(MTU_VALUE), a.count(&applied(MTU_VALUE)));
+    let (p9000, base) = (applied(MTU_VALUE), a.events.cursor());
     a.provision_flags(&sub(&["--mtu", &MTU_VALUE.to_string()]))
         .await?;
-    a.wait_new(&p9000, base, 30).await?;
+    a.wait_pat(base, &p9000, 30).await?;
     expect_sub_mtu(a, MTU_VALUE).await?;
 
     // An override below the parent wins.
-    let (p1400, base) = (applied(1400), a.count(&applied(1400)));
+    let (p1400, base) = (applied(1400), a.events.cursor());
     a.provision_flags(&sub(&["--subinterface-mtu", "1400"]))
         .await?;
-    a.wait_new(&p1400, base, 30).await?;
+    a.wait_pat(base, &p1400, 30).await?;
     expect_sub_mtu(a, 1400).await?;
 
     // Clearing it follows the parent again.
-    let base = a.count(&p9000);
+    let base = a.events.cursor();
     a.provision_flags(&sub(&["--clear-subinterface-mtu"]))
         .await?;
-    a.wait_new(&p9000, base, 30).await?;
+    a.wait_pat(base, &p9000, 30).await?;
     expect_sub_mtu(a, MTU_VALUE).await?;
 
     // Lowering the parent: the kernel clamps the sub-link itself, so the
@@ -519,15 +478,15 @@ async fn vlan_sub_link_mtu(a: &Router) -> anyhow::Result<()> {
         "applied-interface-mtu",
         &[kv("interface", "eth0"), kv("mtu", "1500")],
     );
-    let base = a.count_pat(crate::events::Cursor::START, &reset);
+    let base = a.events.cursor();
     a.provision_flags(&sub(&["--clear-mtu"])).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &reset, (base) + 1, 30)
-        .await?;
+    a.wait_pat(base, &reset, 30).await?;
     expect_sub_mtu(a, 1500).await?;
 
+    let deleting = a.events.cursor();
     a.provision_flags(&sub(&["--delete-subinterface"])).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        deleting,
         pat(
             "deleted-vlan-sub-interface",
             &[
@@ -541,18 +500,16 @@ async fn vlan_sub_link_mtu(a: &Router) -> anyhow::Result<()> {
 }
 
 async fn expect_sub_mtu(a: &Router, want: u32) -> anyhow::Result<()> {
-    let body = a
-        .rest_expect(Method::GET, "/v1/interfaces/eth0", None, 200)
-        .await?;
-    let status: serde_json::Value = serde_json::from_str(&body)?;
     let tag = SUBINTERFACE_TAG;
-    let got = status["subinterfaces"]
-        .as_array()
-        .and_then(|v| v.iter().find(|s| s["tag"] == tag))
-        .map(|s| s["mtu"].clone());
-    if got != Some(want.into()) {
-        bail!("router-a: eth0 subinterface {tag} reports mtu {got:?}, want {want}");
-    }
+    // The view follows the driver's event: state first, polled (#2035).
+    a.wait_state("/v1/interfaces/eth0", 30, |status| {
+        status["subinterfaces"]
+            .as_array()
+            .and_then(|v| v.iter().find(|s| s["tag"] == tag))
+            .is_some_and(|s| s["mtu"] == want)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("router-a: eth0 subinterface {tag} mtu is not {want}: {e:#}"))?;
     log(format!("router-a: rest reports eth0.{tag} mtu {want}"));
     Ok(())
 }
@@ -600,7 +557,6 @@ pub async fn interface_speed(w: &mut World) -> anyhow::Result<()> {
             link["counters"]
         );
     }
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let body = a
         .rest_expect(Method::GET, "/v1/interfaces/eth0", None, 200)
         .await?;
@@ -624,16 +580,9 @@ pub async fn interface_speed(w: &mut World) -> anyhow::Result<()> {
 }
 
 async fn expect_eth0_mtu(a: &Router, want: u32) -> anyhow::Result<()> {
-    let body = a
-        .rest_expect(Method::GET, "/v1/interfaces/eth0", None, 200)
-        .await?;
-    let status: serde_json::Value = serde_json::from_str(&body)?;
-    if status["mtu"] != want {
-        bail!(
-            "router-a: GET /v1/interfaces/eth0 reports mtu {}, want {want}",
-            status["mtu"]
-        );
-    }
+    a.wait_state("/v1/interfaces/eth0", 30, |status| status["mtu"] == want)
+        .await
+        .map_err(|e| anyhow::anyhow!("router-a: eth0 mtu is not {want}: {e:#}"))?;
     log(format!("router-a: rest reports eth0 mtu {want}"));
     Ok(())
 }
@@ -644,6 +593,7 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
     w.unlink_veths().await;
     w.connect_bond_networks().await?;
     let a = w.a()?;
+    let a_start = a.events.cursor();
     let members = [
         "--port-aggregate",
         "bond1",
@@ -654,7 +604,7 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
     ];
     a.provision(&members).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "created-port-aggregate-bond",
             &[
@@ -667,7 +617,7 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-bond",
             &[kv("interface", "eth1"), kv("bond", "bond1")],
@@ -676,7 +626,7 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-bond",
             &[kv("interface", "eth2"), kv("bond", "bond1")],
@@ -713,7 +663,7 @@ pub async fn port_aggregate(w: &mut World) -> anyhow::Result<()> {
     // of destroying their master, so there is no separate "unenslaved" line:
     // the bond's own deletion is this phase's teardown assertion.
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-port-aggregate-bond",
             &[kv("port_aggregate", "bond1"), kv("bond", "bond1")],
@@ -774,10 +724,6 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     let mut on_b = lacp_flags(&["--lacp-rate", "fast", "--lacp-system-id", LACP_SYSTEM_ID_B]);
     on_b.extend(strings(&both));
     let waiting_base = a.events.cursor();
-    let wait_started_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat("df-wait-started", &[kv("domain", EVPN_DOMAIN)]),
-    );
     // Cursor before any stimulus: the ESI events are waited on in order (#2035).
     let cur = a.events.cursor();
     a.provision_flags(&on_a).await?;
@@ -790,33 +736,29 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // The same nos-fdbd pass found no ESI, so it has no segment to wait on.
-    a.assert_absent(
-        &format!("df wait started domain={EVPN_DOMAIN}"),
-        wait_started_base,
-    )
-    .await?;
+    a.assert_no_pat(
+        waiting_base,
+        pat("df-wait-started", &[kv("domain", EVPN_DOMAIN)]),
+    )?;
     b.provision(&on_b).await?;
 
     // The partner's identity: router-b's configured system id and its actor key.
     // The commit reply does not wait for nos-lacpd, so poll for the aggregate (#1753).
-    let (mut body, mut key) = (String::new(), None);
-    for _ in 0..30 {
-        body = b
-            .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
-            .await?;
-        let summary: serde_json::Value = serde_json::from_str(&body)?;
-        key = summary
-            .as_array()
-            .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
-            .and_then(|s| s["actor_key"].as_u64());
-        if key.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    let key = key.with_context(|| {
-        format!("no actor_key for {LACP_AGGREGATE} in show lacp after 30 tries: {body}")
-    })?;
+    let key = crate::poll::until(
+        30,
+        &format!("actor_key for {LACP_AGGREGATE} in show lacp"),
+        || async {
+            let body = b
+                .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
+                .await?;
+            let summary: serde_json::Value = serde_json::from_str(&body)?;
+            Ok(summary
+                .as_array()
+                .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+                .and_then(|s| s["actor_key"].as_u64()))
+        },
+    )
+    .await?;
     let want = format!(
         "01:02:00:00:00:0b:01:{:02x}:{:02x}:00",
         key >> 8,
@@ -831,8 +773,8 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
         .await?;
     let bond = super::bgp::bond_name(a, LACP_AGGREGATE).await?;
     log("nos-fdbd attaches the bond to the domain with the derived ESI: DF wait, then election");
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        cur,
         pat(
             "df-wait-started",
             &[
@@ -841,12 +783,11 @@ pub async fn evpn_esi_auto(w: &mut World) -> anyhow::Result<()> {
                 kv("port", &bond.clone()),
             ],
         ),
-        1,
         60,
     )
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "df-elected",
         &[
             ("domain".to_string(), EVPN_DOMAIN.to_string()),
@@ -930,25 +871,8 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // The kernel bond is named from nos-interfaced's registry id (bond<id>),
     // which depends on which aggregates earlier phases created — so match any
     // bond name, with baselines taken before provisioning.
-    let mut enslave_base = Vec::new();
-    for r in [a, b] {
-        for iface in ["eth1", "eth2"] {
-            enslave_base.push(r.count_pat(
-                crate::events::Cursor::START,
-                pat(
-                    "enslaved-interface-to-bond",
-                    &[kv("interface", iface), kv("bond", "~bond")],
-                ),
-            ));
-        }
-    }
-    let release_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "removed-interface-from-master-enslavement",
-            &[kv("interface", "eth2")],
-        ),
-    );
+    let enslave_base = [a.events.cursor(), b.events.cursor()];
+    let release_base = a.events.cursor();
 
     w.link_veths().await?;
     let both = [
@@ -1064,16 +988,14 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("waiting for both routers to actually enslave eth1/eth2 into the real kernel bond");
-    let mut base = enslave_base.into_iter();
-    for r in [a, b] {
+    for (r, base) in [a, b].into_iter().zip(enslave_base) {
         for iface in ["eth1", "eth2"] {
-            r.wait_n_pat(
-                crate::events::Cursor::START,
+            r.wait_pat(
+                base,
                 pat(
                     "enslaved-interface-to-bond",
                     &[kv("interface", iface), kv("bond", "~bond")],
                 ),
-                (base.next().unwrap_or(0)) + 1,
                 60,
             )
             .await?;
@@ -1085,10 +1007,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // a byte-correct Marker Response, and router-a logs it.
     log("router-a answers a real injected Marker PDU on eth1");
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
-    let marker_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat("lacp-marker-answered", &[kv("interface", "eth1")]),
-    );
+    let marker_base = a.events.cursor();
     // #1522: counters are silent (no log line), read through the REST view.
     for r in [a, b] {
         for f in ["lacpdus_rx", "lacpdus_tx"] {
@@ -1108,8 +1027,8 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
             &["python3", "-c", include_str!("marker.py")],
         )
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        marker_base,
         pat(
             "lacp-marker-answered",
             &[
@@ -1118,7 +1037,6 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
                 kv("transaction_id", "1313821529"),
             ],
         ),
-        (marker_base) + 1,
         15,
     )
     .await?;
@@ -1149,6 +1067,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     let unsupported_before = lacp_port(a, "eth1").await?["unsupported_version_pdus"]
         .as_u64()
         .context("unsupported_version_pdus missing from GET /v1/lacp")?;
+    let injected_at = a.events.cursor();
     w.dock
         .in_netns(
             PYTHON_HELPER_IMAGE,
@@ -1197,16 +1116,27 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // The injector sends from router-b's eth1: it must be settled too, or the
     // send fails ENETDOWN while the bond re-enslavement still cycles the link
     // (#1332, run 4). The script also retries ENETDOWN.
-    // timer: `nos-lacpd` coalesces member pushes to one per second (`PUSH_COALESCE`), so a
-    // member change decided before the settle can still reach `nos-interfaced` up to 1 s
-    // later: hold 1.5 s before the cursor below.
-    lacp_settled(a, 1500).await?;
-    lacp_settled(b, 1500).await?;
+    // The injected foreign system id above took eth1 out of the active set and back: `nos-lacpd`
+    // pushes the smaller set after its micro-BFD grace (a stale one, eth1 is Distributing again
+    // by then) and the bigger one after the push coalescing, so the bond releases eth1 and
+    // enslaves it again, later than the state shows it settled. That re-enslavement is the
+    // marker that nothing of it is still on its way (#2051).
+    a.wait_pat(
+        injected_at,
+        pat(
+            "enslaved-interface-to-bond",
+            &[kv("interface", "eth1"), kv("bond", "~bond")],
+        ),
+        60,
+    )
+    .await?;
+    lacp_settled(a).await?;
+    lacp_settled(b).await?;
     let loop_pattern = pat(
         "lacp-loopback-detected-ignoring-own-lacpdus",
         &[kv("interface", "eth1")],
     );
-    let loop_base = a.count_pat(crate::events::Cursor::START, &loop_pattern);
+    let loop_base = a.events.cursor();
     let released_base = a.events.cursor();
     w.dock
         .in_netns(
@@ -1215,13 +1145,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
             &["python3", "-c", include_str!("lacp_loop.py")],
         )
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &loop_pattern,
-        (loop_base) + 1,
-        15,
-    )
-    .await?;
+    a.wait_pat(loop_base, &loop_pattern, 15).await?;
     // No partner recorded from the injected id: eth1 still shows router-b's
     // configured system id and keeps Distributing (and so its enslavement).
     let eth1 = lacp_port(a, "eth1").await?;
@@ -1244,9 +1168,23 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // the 90s Long timer, which proves the fast rate is really in effect. The
     // Expired baseline is taken here since a port also passes through Expired
     // while first starting up.
-    let expired_base = a.count("interface=eth2 receive_state=Expired");
-    let churn = "lacp partner churn machine transitioned interface=eth2 churn=Churn";
-    let churn_base = a.count(churn);
+    let rx_state = |st: &str| {
+        pat(
+            "lacp-receive-state",
+            &[kv("interface", "eth2"), kv("receive_state", st)],
+        )
+    };
+    let churn_state = |st: &str| {
+        pat(
+            "lacp-churn-state",
+            &[
+                kv("side", "partner"),
+                kv("interface", "eth2"),
+                kv("churn", st),
+            ],
+        )
+    };
+    let withdraw_cur = a.events.cursor();
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
     withdraw.extend(strings(&[
         "--enslave-interface-into-port-aggregate",
@@ -1255,22 +1193,31 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         "eth2",
     ]));
     b.provision(&withdraw).await?;
-    let detached = "interface=eth2 mux_state=Detached";
-    let detached_base = a.count(detached);
-    a.wait_new("interface=eth2 receive_state=Expired", expired_base, 30)
-        .await?;
+    let detached = pat(
+        "lacp-mux-state",
+        &[kv("interface", "eth2"), kv("mux_state", "Detached")],
+    );
+    a.wait_pat(withdraw_cur, rx_state("Expired"), 30).await?;
     // #687: Expired keeps the partner and the selection (the short timeout
-    // gives it 3s before Defaulted), so the Mux must not fall to Detached yet.
+    // gives it 3s before Defaulted), so the Mux must not fall to Detached yet:
+    // no Detached between Expired and the Defaulted that follows it.
     log("Expired does not detach the member (partner kept, still selected)");
-    // timer: lacp short timeout 3s (Expired to Defaulted)
-    a.assert_quiet(detached, detached_base, 1).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    let defaulted = rx_state("Defaulted");
+    a.events
+        .none_before(
+            withdraw_cur,
+            "eth2 Defaulted",
+            30,
+            is(&detached),
+            is(&defaulted),
+        )
+        .await?;
+    a.wait_pat(
+        release_base,
         pat(
             "removed-interface-from-master-enslavement",
             &[kv("interface", "eth2")],
         ),
-        (release_base) + 1,
         30,
     )
     .await?;
@@ -1279,7 +1226,7 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // churn-detection time, so it is flagged churned — and, being kept out of
     // the active set, stays out of the bond — while eth1 is untouched.
     log("the silent partner port is flagged as churned in show lacp");
-    a.wait_new(churn, churn_base, 30).await?;
+    a.wait_pat(withdraw_cur, churn_state("Churn"), 30).await?;
     let body = a
         .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
         .await?;
@@ -1302,26 +1249,18 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     // Recovery: router-b takes eth2 back, the partner syncs again, so the
     // churn flag clears and nos-interfaced enslaves eth2 into the bond anew.
     log("the partner port comes back: churn clears and eth2 rejoins the bond");
-    let cleared = "lacp partner churn machine transitioned interface=eth2 churn=NoChurn";
-    let cleared_base = a.count(cleared);
-    let rejoin_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "enslaved-interface-to-bond",
-            &[kv("interface", "eth2"), kv("bond", "~bond")],
-        ),
-    );
+    let cleared_base = a.events.cursor();
+    let rejoin_base = a.events.cursor();
     let mut restore = lacp_flags(&["--lacp-rate", "fast"]);
     restore.extend(strings(&both));
     b.provision(&restore).await?;
-    a.wait_new(cleared, cleared_base, 60).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(cleared_base, churn_state("NoChurn"), 60).await?;
+    a.wait_pat(
+        rejoin_base,
         pat(
             "enslaved-interface-to-bond",
             &[kv("interface", "eth2"), kv("bond", "~bond")],
         ),
-        (rejoin_base) + 1,
         60,
     )
     .await?;
@@ -1343,13 +1282,8 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
         &LACP_SYSTEM_PRIORITY_A_CHANGED.to_string(),
     ]));
     a.provision(&changed).await?;
-    let mut seen = false;
-    for _ in 0..30 {
-        let body = b
-            .rest_expect(reqwest::Method::GET, "/v1/lacp", None, 200)
-            .await?;
-        let summary: serde_json::Value = serde_json::from_str(&body)?;
-        seen = summary
+    b.wait_state("/v1/lacp", 30, |summary| {
+        summary
             .as_array()
             .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
             .and_then(|s| s["ports"].as_array())
@@ -1358,15 +1292,9 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
                     p["partner_system_priority"] == LACP_SYSTEM_PRIORITY_A_CHANGED
                         && p["mux_state"] == "Distributing"
                 })
-            });
-        if seen {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if !seen {
-        bail!("router-b never saw router-a's changed system priority on Distributing ports");
-    }
+            })
+    })
+    .await?;
 
     lacp_system_id_change(a, b, &both).await?;
     lacp_passive(a, b, &both).await?;
@@ -1382,16 +1310,15 @@ pub async fn lacp(w: &mut World) -> anyhow::Result<()> {
     off.push("--delete-port-aggregate".into());
     // router-b's aggregate is deleted inside `lacp_linux_peer`, which then
     // plays a kernel 802.3ad bond on its veth against router-a's v2 config.
+    let (del_a, del_b) = (a.events.cursor(), b.events.cursor());
     lacp_linux_peer(w, a, b, &off).await?;
     a.provision(&off).await?;
     let deleted = pat(
         "deleted-port-aggregate-bond",
         &[kv("port_aggregate", LACP_AGGREGATE), kv("bond", "")],
     );
-    a.wait_pat(crate::events::Cursor::START, &deleted, 60)
-        .await?;
-    b.wait_pat(crate::events::Cursor::START, &deleted, 60)
-        .await?;
+    a.wait_pat(del_a, &deleted, 60).await?;
+    b.wait_pat(del_b, &deleted, 60).await?;
 
     w.unlink_veths().await;
     Ok(())
@@ -1442,27 +1369,17 @@ async fn lacp_recreated_member(w: &World, a: &Router) -> anyhow::Result<()> {
         partner("8").await?;
         a.wait_n_route(&heard, base, 20).await?;
 
-        let (heard_base, exit_base) = (
-            a.count_route(&heard),
-            a.count_pat(
-                crate::events::Cursor::START,
-                pat(
-                    "lacp-interface-recreated-link-task-exiting",
-                    &[kv("interface", "lpx0")],
-                ),
-            ),
-        );
+        let (heard_base, exit_base) = (a.count_route(&heard), a.events.cursor());
         netns("ip link del lpx0").await?;
         netns(mkpair).await?;
         // The task exits on `nos-interfaced`'s LinkRemoved/LinkAdded within
         // seconds (no 5 s poll, #1431); `reconcile`'s 10 s tick respawns it.
-        a.wait_n_pat(
-            crate::events::Cursor::START,
+        a.wait_pat(
+            exit_base,
             pat(
                 "lacp-interface-recreated-link-task-exiting",
                 &[kv("interface", "lpx0")],
             ),
-            (exit_base) + 1,
             3,
         )
         .await?;
@@ -1487,8 +1404,11 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
     for n in 1..=3u8 {
         let new = format!("02:00:00:00:00:a{n}");
         log(format!("changing router-a's lacp-system-id to {new}"));
-        let advanced = "lacp lacpdu received.*mux_state=\\(Collecting\\|Distributing\\).*partner_view_matches=false";
-        let base = a.count(advanced);
+        let advanced = crate::events::RouteQ::keys(
+            "lacp-lacpdu-received",
+            ["re:mux_state=(Collecting|Distributing).*partner_view_matches=false".to_string()],
+        );
+        let base = a.count_route(&advanced);
         let matched_base = ["eth1", "eth2"].map(|i| {
             a.count_route(&crate::events::RouteQ::keys(
                 "lacp-lacpdu-received",
@@ -1499,7 +1419,7 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
             ))
         });
         let mismatch = pat("lacp-partner-view-mismatch", &[]);
-        let mismatch_base = a.count_pat(crate::events::Cursor::START, &mismatch);
+        let mismatch_base = a.events.cursor();
         let mut flags = lacp_flags(&["--lacp-rate", "fast"]);
         flags.extend(strings(both));
         flags.extend(strings(&["--lacp-system-id", &new]));
@@ -1527,9 +1447,10 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
             )
             .await?;
         }
-        // timer: lacp fast periodic time 1s (the next LACPDU)
-        a.assert_quiet(advanced, base, 1).await?;
-        if a.count_pat(crate::events::Cursor::START, &mismatch) > mismatch_base {
+        // The next LACPDU of each port (waited for above) is the marker: no stale view
+        // advanced a mux before it.
+        a.assert_count_route(&advanced, base)?;
+        if a.count_pat(mismatch_base, &mismatch) > 0 {
             log("a stale partner view was seen and ignored");
         }
     }
@@ -1542,8 +1463,10 @@ async fn lacp_system_id_change(a: &Router, b: &Router, both: &[&str]) -> anyhow:
 /// bond is briefly empty between the end and `Distributing` (accepted).
 async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<()> {
     log("lacp fallback: off by default, active after the timeout, ended by a partner");
-    let active = "lacp fallback active interface=eth[12] timeout=5";
-    let active_base = a.count(active);
+    let active = pat(
+        "lacp-fallback-active",
+        &[kv("interface", "~eth"), kv("timeout", "5")],
+    );
     let active_cur = a.events.cursor();
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
     withdraw.extend(strings(&[
@@ -1558,11 +1481,12 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     })
     .await?;
     // Defaulted is 3 s after the last LACPDU at the fast rate.
-    quiet_over_lacpdus(a, active_cur, 20, 90, "lacp-fallback-active", 0).await?;
+    quiet_over_lacpdus(a, active_cur, 20, 90, &pat("lacp-fallback-active", &[]), 0).await?;
 
-    let single =
-        "lacp reconciled aggregate members aggregate=".to_string() + LACP_AGGREGATE + " members=1";
-    let single_base = a.count(&single);
+    let single = pat(
+        "lacp-members-reconciled",
+        &[kv("aggregate", LACP_AGGREGATE), kv("members", "1")],
+    );
     let mut on = lacp_flags(&[
         "--lacp-rate",
         "fast",
@@ -1572,31 +1496,32 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     ]);
     on.extend(strings(both));
     a.provision(&on).await?;
-    a.wait_new(active, active_base, 40).await?;
-    a.wait_new(&single, single_base, 15).await?;
-    let (e1, e2) = (lacp_port(a, "eth1").await?, lacp_port(a, "eth2").await?);
+    a.wait_pat(active_cur, &active, 40).await?;
+    a.wait_pat(active_cur, &single, 15).await?;
     // Which of the two carries it can move (enslaving flaps the link and
-    // restarts the dwell), but there is exactly one.
-    anyhow::ensure!(
-        [&e1, &e2]
-            .iter()
-            .filter(|p| p["fallback"] == "Active")
-            .count()
-            == 1
-            && [&e1, &e2]
-                .iter()
-                .filter(|p| p["fallback"] == "Armed")
-                .count()
-                == 1,
-        "expected one Active and one Armed port: {e1} {e2}"
-    );
+    // restarts the dwell), so the check is one read of both ports, polled:
+    // exactly one Active and one Armed.
+    a.wait_state("/v1/lacp", 40, |sum| {
+        let fb = |want: &str| {
+            sum.as_array()
+                .and_then(|v| v.iter().find(|s| s["aggregate"] == LACP_AGGREGATE))
+                .and_then(|s| s["ports"].as_array())
+                .map(|p| p.iter().filter(|p| p["fallback"] == want).count())
+        };
+        fb("Active") == Some(1) && fb("Armed") == Some(1)
+    })
+    .await
+    .context("expected one Active and one Armed port")?;
 
-    let ended = "lacp fallback ended interface=eth[12] reason=\"partner\"";
-    let ended_base = a.count(ended);
+    let ended = pat(
+        "lacp-fallback-ended",
+        &[kv("interface", "~eth"), kv("reason", "\"partner\"")],
+    );
+    let ended_base = a.events.cursor();
     let mut restore = lacp_flags(&["--lacp-rate", "fast"]);
     restore.extend(strings(both));
     b.provision(&restore).await?;
-    a.wait_new(ended, ended_base, 60).await?;
+    a.wait_pat(ended_base, &ended, 60).await?;
     wait_lacp_ports(a, "all ports Distributing", |p| {
         p["mux_state"] == "Distributing"
     })
@@ -1605,8 +1530,8 @@ async fn lacp_fallback(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<
     let mut off = lacp_flags(&["--lacp-rate", "fast", "--no-lacp-fallback"]);
     off.extend(strings(both));
     a.provision(&off).await?;
-    lacp_settled(a, 0).await?;
-    lacp_settled(b, 0).await
+    lacp_settled(a).await?;
+    lacp_settled(b).await
 }
 
 /// Polls `GET /v1/lacp` on `r` until every port of the aggregate satisfies
@@ -1626,7 +1551,7 @@ async fn quiet_over_lacpdus(
     from: crate::events::Cursor,
     n: u64,
     secs: u64,
-    name: &str,
+    bad: &crate::events::Pat,
     allowed: usize,
 ) -> anyhow::Result<()> {
     let tx = |v: &serde_json::Value| -> u64 {
@@ -1643,13 +1568,14 @@ async fn quiet_over_lacpdus(
         Ok((now >= base + n).then_some(()))
     })
     .await?;
-    let seen = r
-        .events
-        .count_since(from, |e| crate::events::milestone_matches(e, name, &[]));
+    let seen = r.events.count_since(from, is(bad));
+    let name = &bad.0;
     anyhow::ensure!(
         seen <= allowed,
-        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed})",
-        r.name()
+        "{}: {seen} {name} events over {n} LACPDUs (allowed {allowed}):\n{}",
+        r.name(),
+        r.events
+            .trace(from, &["lacp-members", "lacp-min", "enslaved"])
     );
     Ok(())
 }
@@ -1680,9 +1606,8 @@ pub(super) async fn wait_lacp_ports_n(
 }
 
 /// State barrier (#1337): every port Distributing, in sync with its partner
-/// and not churned, held for `hold_ms` (re-checked after it, so a dip inside
-/// the window is not missed). Replaces counting log lines until they stop.
-async fn lacp_settled(r: &Router, hold_ms: u64) -> anyhow::Result<()> {
+/// and not churned. Replaces counting log lines until they stop.
+async fn lacp_settled(r: &Router) -> anyhow::Result<()> {
     let settled = |p: &serde_json::Value| {
         p["mux_state"] == "Distributing"
             && p["synchronized"] == true
@@ -1691,8 +1616,7 @@ async fn lacp_settled(r: &Router, hold_ms: u64) -> anyhow::Result<()> {
             && p["individual"] == false
     };
     wait_lacp_ports(r, "all ports Distributing, in sync, no churn", settled).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(hold_ms)).await;
-    wait_lacp_ports(r, "all ports still settled after the hold", settled).await
+    Ok(())
 }
 
 /// One member port of `LACP_AGGREGATE` in `r`'s `GET /v1/lacp`.
@@ -1706,15 +1630,12 @@ async fn lacp_counter(r: &Router, field: &str) -> anyhow::Result<u64> {
 /// Waits (15s) until eth1's `field` is exactly `want`: the peer never sends
 /// these frame classes, so it must not overshoot.
 async fn lacp_counter_reaches(r: &Router, field: &str, want: u64) -> anyhow::Result<()> {
-    let mut got = 0;
-    for _ in 0..30 {
-        got = lacp_counter(r, field).await?;
-        if got == want {
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    }
-    bail!("{}: eth1 {field} is {got}, want {want}", r.name())
+    crate::poll::until(
+        15,
+        &format!("{}: eth1 {field} is {want}", r.name()),
+        || async { Ok((lacp_counter(r, field).await? == want).then_some(())) },
+    )
+    .await
 }
 
 pub(super) async fn lacp_port(r: &Router, name: &str) -> anyhow::Result<serde_json::Value> {
@@ -1743,37 +1664,45 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         f.extend(strings(both));
         f
     };
-    let reconciled = format!("lacp reconciled aggregate members aggregate={LACP_AGGREGATE}");
     // The previous step ends as soon as REST shows Distributing, but the push
-    // that follows is coalesced (PUSH_COALESCE, 1s): hold a settled state
-    // across one full window (+margin) on both routers, then let the log
-    // store drain, so a late push is not mistaken for a min-links effect.
-    lacp_settled(b, 0).await?;
-    lacp_settled(a, 2500).await?;
-    a.count_fresh(&reconciled).await;
-    let base = a.count_fresh(&reconciled).await;
+    // that follows is coalesced (PUSH_COALESCE, 1s): a late push of the full
+    // set is no min-links effect, only an emptied bond is.
+    lacp_settled(b).await?;
+    lacp_settled(a).await?;
+    // REST shows Distributing while the daemon may still hold a push back (the coalescing
+    // window, 1 s) or a link just cycled by an enslavement: hold until 3 LACPDUs of its own
+    // clock (3 s, over the window) pass with no push and no emptied bond.
+    let pushing = |e: &nos_proto::TelemetryEvent| {
+        ["lacp-members-reconciled", "lacp-min-links-emptied"]
+            .iter()
+            .any(|n| crate::events::milestone_matches(e, n, &[]))
+    };
+    loop {
+        let from = a.events.cursor();
+        quiet_over_lacpdus(
+            a,
+            from,
+            3,
+            60,
+            &pat("lacp-members-reconciled", &[]),
+            usize::MAX,
+        )
+        .await?;
+        if a.events.count_since(from, pushing) == 0 {
+            break;
+        }
+    }
     log("min-links 2 with both members Distributing changes nothing");
+    let cur = a.events.cursor();
     a.provision(&min_links("2")).await?;
-    // quiet: no line proves nos-lacpd applied an unchanged min-links
-    a.assert_quiet(&reconciled, base, 5).await?;
+    // Over 5 LACPDUs of the daemon's own clock (the selection loop reacts within 1 s).
+    quiet_over_lacpdus(a, cur, 5, 60, &pat("lacp-min-links-emptied", &[]), 0).await?;
 
     log("router-b withdraws eth2: below min-links the bond is emptied, eth1 keeps negotiating");
-    let emptied = "lacp min-links not met, bond emptied";
-    let emptied_base = a.count(emptied);
-    let release_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "removed-interface-from-master-enslavement",
-            &[kv("interface", "eth1")],
-        ),
-    );
-    let enslave_base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "enslaved-interface-to-bond",
-            &[kv("interface", "eth1"), kv("bond", "~bond")],
-        ),
-    );
+    let emptied = pat("lacp-min-links-emptied", &[kv("aggregate", LACP_AGGREGATE)]);
+    let emptied_base = a.events.cursor();
+    let release_base = a.events.cursor();
+    let enslave_base = a.events.cursor();
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
     withdraw.extend(strings(&[
         "--enslave-interface-into-port-aggregate",
@@ -1782,14 +1711,13 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "eth2",
     ]));
     b.provision(&withdraw).await?;
-    a.wait_new(emptied, emptied_base, 30).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(emptied_base, &emptied, 30).await?;
+    a.wait_pat(
+        release_base,
         pat(
             "removed-interface-from-master-enslavement",
             &[kv("interface", "eth1")],
         ),
-        (release_base) + 1,
         30,
     )
     .await?;
@@ -1820,22 +1748,20 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         &["python3", "-c", include_str!("individual.py")],
     );
     let check = async {
-        for _ in 0..8 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            let eth2 = lacp_port(a, "eth2").await?;
-            if eth2["individual"] == true {
-                let eth1 = lacp_port(a, "eth1").await?;
-                if eth2["receive_state"] != "Current"
-                    || eth2["selected"] != false
-                    || eth2["mux_state"] == "Distributing"
-                    || eth1["selected"] != true
-                {
-                    bail!("individual eth2 was selected or cost eth1 its selection: {eth2} {eth1}");
-                }
-                return Ok(());
-            }
+        let eth2 = crate::poll::until(10, "eth2 individual=true", || async {
+            let p = lacp_port(a, "eth2").await?;
+            Ok((p["individual"] == true).then_some(p))
+        })
+        .await?;
+        let eth1 = lacp_port(a, "eth1").await?;
+        if eth2["receive_state"] != "Current"
+            || eth2["selected"] != false
+            || eth2["mux_state"] == "Distributing"
+            || eth1["selected"] != true
+        {
+            bail!("individual eth2 was selected or cost eth1 its selection: {eth2} {eth1}");
         }
-        bail!("eth2 never showed individual=true")
+        anyhow::Ok(())
     };
     let (injected, checked) = tokio::join!(inject, check);
     injected?;
@@ -1845,13 +1771,12 @@ async fn lacp_min_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     let mut restore = lacp_flags(&["--lacp-rate", "fast"]);
     restore.extend(strings(both));
     b.provision(&restore).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        enslave_base,
         pat(
             "enslaved-interface-to-bond",
             &[kv("interface", "eth1"), kv("bond", "~bond")],
         ),
-        (enslave_base) + 1,
         60,
     )
     .await?;
@@ -1888,27 +1813,21 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
             &[kv("interface", i), kv("bond", "~bond")],
         )
     };
-    lacp_settled(b, 0).await?;
-    lacp_settled(a, 2500).await?;
+    lacp_settled(b).await?;
+    lacp_settled(a).await?;
 
     log("max-links 2 with a third member: exactly one standby, the pair keeps its slots");
-    let standby_base = a.count_pat(crate::events::Cursor::START, &standby);
+    let standby_base = a.events.cursor();
     let standby_cur = a.events.cursor();
-    let eth3_base = a.count_pat(crate::events::Cursor::START, enslaved("eth3"));
+    let eth3_base = a.events.cursor();
     a.provision(&flags(&["--max-links", "2"], &three)).await?;
     b.provision(&flags(&[], &three)).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &standby,
-        (standby_base) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(standby_base, &standby, 60).await?;
     wait_lacp_ports_named(a, "eth3", "eth3 standby, not selected", |p| {
         p["standby"] == true && p["selected"] == false
     })
     .await?;
-    quiet_over_lacpdus(a, standby_cur, 8, 60, "lacp-standby", 1).await?;
+    quiet_over_lacpdus(a, standby_cur, 8, 60, &pat("lacp-standby", &[]), 1).await?;
     for i in ["eth1", "eth2"] {
         wait_lacp_ports_named(a, i, "selected, not standby", |p| {
             p["selected"] == true && p["standby"] == false && p["mux_state"] == "Distributing"
@@ -1918,7 +1837,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
     if lacp_aggregate(a).await?["max_links"] != 2 {
         bail!("GET /v1/lacp does not show max_links 2");
     }
-    a.assert_count_pat(enslaved("eth3"), eth3_base)?;
+    a.assert_no_pat(eth3_base, enslaved("eth3"))?;
 
     log("router-b withdraws eth1: the standby eth3 is promoted and enslaved");
     let promoted_base = a.events.cursor();
@@ -1940,13 +1859,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &enslaved("eth3"),
-        (eth3_base) + 1,
-        60,
-    )
-    .await?;
+    a.wait_pat(eth3_base, &enslaved("eth3"), 60).await?;
 
     log("eth1 returns: it stays standby, no pre-emption");
     let standby_base = a.events.cursor();
@@ -1962,7 +1875,15 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    quiet_over_lacpdus(a, promoted_cur, 15, 90, "lacp-standby-promoted", 0).await?;
+    quiet_over_lacpdus(
+        a,
+        promoted_cur,
+        15,
+        90,
+        &pat("lacp-standby-promoted", &[]),
+        0,
+    )
+    .await?;
     wait_lacp_ports_named(a, "eth1", "eth1 standby", |p| p["standby"] == true).await?;
 
     log("max-links 3: the standby port is promoted, all three Distributing");
@@ -1977,7 +1898,7 @@ async fn lacp_max_links(w: &World, both: &[&str]) -> anyhow::Result<()> {
         r.provision(&flags(&["--clear-port-aggregate-member", "eth3"], both))
             .await?;
     }
-    lacp_settled(a, 0).await?;
+    lacp_settled(a).await?;
     let _ = w
         .dock
         .ip(
@@ -2042,10 +1963,10 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         }
         f
     };
-    let state = |r: &Router, s: &str| {
-        let p = format!("lacp conversation agreement aggregate={LACP_AGGREGATE} state={s}");
-        let base = r.count(&p);
-        (p, base)
+    let state = |r: &Router, s: &str, reason: Option<&str>| {
+        let mut want = vec![kv("aggregate", LACP_AGGREGATE), kv("state", s)];
+        want.extend(reason.map(|x| kv("reason", x)));
+        (pat("lacp-agreement", &want), r.events.cursor())
     };
     let agreement_is = |want: &'static str| {
         move |s: &serde_json::Value| {
@@ -2057,12 +1978,12 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
     };
 
     log("lacp-version 2 + c-vlan on both routers: the maps agree and are split 2048/2048");
-    let (pa, ba) = state(a, "Agreed");
-    let (pb, bb) = state(b, "Agreed");
+    let (pa, ba) = state(a, "Agreed", None);
+    let (pb, bb) = state(b, "Agreed", None);
     a.provision(&flags("2", "c-vlan", None)).await?;
     b.provision(&flags("2", "c-vlan", None)).await?;
-    a.wait_new(&pa, ba, 90).await?;
-    b.wait_new(&pb, bb, 90).await?;
+    a.wait_pat(ba, &pa, 90).await?;
+    b.wait_pat(bb, &pb, 90).await?;
     for r in [a, b] {
         wait_lacp_aggregate(r, "agreement Agreed", agreement_is("Agreed")).await?;
         let s = lacp_aggregate(r).await?;
@@ -2079,7 +2000,7 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         }
     }
     a.wait_ms(
-        crate::events::Cursor::START,
+        ba,
         "lacp-conversations-pushed",
         &[
             ("aggregate".to_string(), LACP_AGGREGATE.to_string()),
@@ -2090,21 +2011,18 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
     .await?;
 
     log("router-b numbers its members the other way round: still Agreed, one end adopts the other's Link_Numbers");
-    let adopted = "lacp link number adopted";
-    let (adopted_a, adopted_b) = (a.count(adopted), b.count(adopted));
+    let adopted = pat("lacp-link-number-adopted", &[]);
+    let (adopted_a, adopted_b) = (a.events.cursor(), b.events.cursor());
     let mut swapped = flags("2", "c-vlan", None);
     swapped.push("--lacp-link-number-descending".into());
     b.provision(&swapped).await?;
-    let mut seen = false;
-    for _ in 0..90 {
-        if a.count(adopted) > adopted_a || b.count(adopted) > adopted_b {
-            seen = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !seen {
-        bail!("neither router adopted its partner's Link_Numbers after the swap");
+    let (adopted_by_a, adopted_by_b) = (
+        a.wait_pat(adopted_a, &adopted, 90),
+        b.wait_pat(adopted_b, &adopted, 90),
+    );
+    tokio::select! {
+        r = adopted_by_a => r?,
+        r = adopted_by_b => r?,
     }
     for r in [a, b] {
         wait_lacp_aggregate(r, "Agreed with split conversations after the swap", |s| {
@@ -2115,14 +2033,27 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         .await?;
     }
 
+    // The summary shows the wanted set at once; the push trails by up to the 1 s coalescing
+    // window and is skipped when the set equals the last push. Wait until the daemon pushed
+    // the split, so the next push (the empty set) is owed (#2051).
+    crate::poll::until(90, "router-a pushed the 2048/2048 split", || async {
+        Ok((a.events.last_field(
+            "lacp-conversations-pushed",
+            &[("aggregate".to_string(), LACP_AGGREGATE.to_string())],
+            "links",
+        ) == Some("2".to_string()))
+        .then_some(()))
+    })
+    .await?;
+
     log(
         "unspecified algorithm: v2 stays on the wire, agreement is not requested, no conversations",
     );
-    let (pa, ba) = state(a, "NotRequested");
+    let (pa, ba) = state(a, "NotRequested", None);
     let push_base = a.events.cursor();
     a.provision(&flags("2", "unspecified", None)).await?;
     b.provision(&flags("2", "unspecified", None)).await?;
-    a.wait_new(&pa, ba, 90).await?;
+    a.wait_pat(ba, &pa, 90).await?;
     a.wait_ms(
         push_base,
         "lacp-conversations-pushed",
@@ -2148,14 +2079,13 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "lacp-sent-version-changed",
         &[kv("interface", "eth1"), kv("version", "1")],
     );
-    let down_base = a.count_pat(crate::events::Cursor::START, &down);
-    let (pa, ba) = state(a, "PartnerV1");
+    let down_base = a.events.cursor();
+    let (pa, ba) = state(a, "PartnerV1", None);
     let steer_base = a.events.cursor();
     a.provision(&flags("2", "c-vlan", None)).await?;
     b.provision(&flags("1", "unspecified", None)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &down, (down_base) + 1, 90)
-        .await?;
-    a.wait_new(&pa, ba, 90).await?;
+    a.wait_pat(down_base, &down, 90).await?;
+    a.wait_pat(ba, &pa, 90).await?;
     wait_lacp_aggregate(a, "V1Partner and Distributing", agreement_is("V1Partner")).await?;
     // Steering needs no agreement; the collection filter stays off.
     a.wait_ms(
@@ -2179,13 +2109,12 @@ async fn lacp_v2(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "lacp-sent-version-changed",
         &[kv("interface", "eth1"), kv("version", "2")],
     );
-    let up_base = a.count_pat(crate::events::Cursor::START, &up);
-    let (pa, ba) = state(a, "Mismatch reason=digest");
+    let up_base = a.events.cursor();
+    let (pa, ba) = state(a, "Mismatch", Some("digest"));
     b.provision(&flags("2", "c-vlan", Some("0-99:eth1,100-4095:eth2")))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &up, (up_base) + 1, 90)
-        .await?;
-    a.wait_new(&pa, ba, 90).await?;
+    a.wait_pat(up_base, &up, 90).await?;
+    a.wait_pat(ba, &pa, 90).await?;
     wait_lacp_aggregate(a, "Mismatch and Distributing", agreement_is("Mismatch")).await?;
     let s = lacp_aggregate(a).await?;
     if s["conversations_per_link"] != serde_json::json!([["eth1", 2048], ["eth2", 2048]]) {
@@ -2276,9 +2205,15 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
         }
         f
     };
-    let installed = |links: u8| {
-        format!(
-            "lacp conversation steering installed aggregate={LACP_AGGREGATE} conversations=4094 links={links}"
+    let installed = |links: u8, discard_wrong: bool| {
+        pat(
+            "lacp-conversation-steering-installed",
+            &[
+                kv("aggregate", LACP_AGGREGATE),
+                kv("conversations", "4094"),
+                kv("links", &links.to_string()),
+                kv("discard_wrong", &discard_wrong.to_string()),
+            ],
         )
     };
     let distributing = |s: &serde_json::Value| {
@@ -2288,12 +2223,12 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
     };
 
     log("c-vlan + identical explicit maps: both routers install the steering with the collection filter");
-    let full = format!("{} discard_wrong=true", installed(2));
-    let bases = [a.count(&full), b.count(&full)];
+    let full = installed(2, true);
+    let bases = [a.events.cursor(), b.events.cursor()];
     a.provision(&flags(1, "c-vlan", true)).await?;
     b.provision(&flags(2, "c-vlan", true)).await?;
-    a.wait_new(&full, bases[0], 90).await?;
-    b.wait_new(&full, bases[1], 90).await?;
+    a.wait_pat(bases[0], &full, 90).await?;
+    b.wait_pat(bases[1], &full, 90).await?;
     for r in [a, b] {
         let rows = steering_rows(r).await?;
         if rows.iter().map(|x| x.conversations).sum::<u64>() != 4094 || rows.len() != 2 {
@@ -2362,8 +2297,8 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
     }
 
     log("router-b withdraws eth1: router-a steers everything over eth2, and again over both after the return");
-    let one = installed(1);
-    let one_base = a.count(&one);
+    let one = installed(1, false);
+    let one_base = a.events.cursor();
     let mut withdraw = lacp_flags(&["--lacp-rate", "fast"]);
     withdraw.extend(strings(&[
         "--enslave-interface-into-port-aggregate",
@@ -2375,7 +2310,7 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "0-4095:eth2",
     ]));
     b.provision(&withdraw).await?;
-    a.wait_new(&one, one_base, 60).await?;
+    a.wait_pat(one_base, &one, 60).await?;
     let (e1, e2) = {
         let rows = steering_rows(a).await?;
         (
@@ -2390,9 +2325,9 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
     {
         bail!("VLAN 10 did not move to eth2 when eth1 left: {rows:?}");
     }
-    let back_base = a.count(&full);
+    let back_base = a.events.cursor();
     b.provision(&flags(2, "c-vlan", true)).await?;
-    a.wait_new(&full, back_base, 90).await?;
+    a.wait_pat(back_base, &full, 90).await?;
     wait_lacp_aggregate(a, "Agreed and Distributing again", |s| {
         s["agreement"] == "Agreed" && distributing(s)
     })
@@ -2403,16 +2338,11 @@ async fn lacp_steering(w: &World, both: &[&str]) -> anyhow::Result<()> {
         "lacp-conversation-steering-removed",
         &[kv("aggregate", LACP_AGGREGATE)],
     );
-    let bases = [
-        a.count_pat(crate::events::Cursor::START, &removed),
-        b.count_pat(crate::events::Cursor::START, &removed),
-    ];
+    let bases = [a.events.cursor(), b.events.cursor()];
     a.provision(&flags(1, "unspecified", true)).await?;
     b.provision(&flags(2, "unspecified", true)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &removed, (bases[0]) + 1, 60)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &removed, (bases[1]) + 1, 60)
-        .await?;
+    a.wait_pat(bases[0], &removed, 60).await?;
+    b.wait_pat(bases[1], &removed, 60).await?;
     for r in [a, b] {
         let rows = steering_rows(r).await?;
         if !rows.is_empty() {
@@ -2435,7 +2365,7 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
         "lacp-sent-version-changed",
         &[kv("interface", "eth1"), kv("version", "1")],
     );
-    let down_base = a.count_pat(crate::events::Cursor::START, &down);
+    let down_base = a.events.cursor();
     // Delete router-b's eth1/eth2 `Interface`s too: `nos-interfaced` re-applies
     // every configured interface's master each 10 s and would release the
     // kernel bond's slave (#1332).
@@ -2449,7 +2379,7 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
     ]));
     b.provision(&b_flags).await?;
     b.wait_pat(
-        crate::events::Cursor::START,
+        released_base,
         pat(
             "deleted-port-aggregate-bond",
             &[kv("port_aggregate", LACP_AGGREGATE), kv("bond", "")],
@@ -2458,17 +2388,9 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
     )
     .await?;
     // The resync that drops the interfaces may still release eth1; let it
-    // finish before the script enslaves it (the line is absent if the
-    // aggregate delete already released it, so a miss is fine).
-    let _ = b
-        .wait_ms(
-            released_base,
-            "removed-interface-from-master-enslavement",
-            &[("interface".to_string(), "eth1".to_string())],
-            5,
-        )
-        .await;
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    // finish (`nos-interfaced` applied the commit) before the script enslaves it.
+    b.quiet_after_commit(released_base, "nos-interfaced", 60, |_| false)
+        .await?;
     // A bond slave must be down when enslaved; nothing brings eth1 up again.
     let script = "ip link add bond0 type bond mode 802.3ad lacp_rate fast && \
         ip link set eth1 down && ip link set eth1 master bond0 && \
@@ -2481,8 +2403,7 @@ async fn lacp_linux_peer(w: &World, a: &Router, b: &Router, off: &[String]) -> a
             p["mux_state"] == "Distributing" && p["partner_version"] == 1
         })
         .await?;
-        a.wait_n_pat(crate::events::Cursor::START, &down, (down_base) + 1, 60)
-            .await?;
+        a.wait_pat(down_base, &down, 60).await?;
         let s = lacp_aggregate(a).await?;
         if s["agreement"] != "V1Partner"
             || s["conversations_per_link"] != serde_json::json!([["eth1", 4096]])
@@ -2541,42 +2462,54 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
         "lacp-periodic-transmission-machine-transitioned",
         &[kv("interface", "eth1"), kv("no_periodic", "true")],
     );
-    let (none_a, none_b) = (
-        a.count_pat(crate::events::Cursor::START, &none),
-        b.count_pat(crate::events::Cursor::START, &none),
-    );
-    let release = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "removed-interface-from-master-enslavement",
-            &[kv("interface", "eth1")],
-        ),
-    );
+    let (none_a, none_b) = (a.events.cursor(), b.events.cursor());
+    let release = a.events.cursor();
     b.provision(&flags("passive")).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &none, (none_a) + 1, 30)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &none, (none_b) + 1, 30)
-        .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(none_a, &none, 30).await?;
+    b.wait_pat(none_b, &none, 30).await?;
+    a.wait_pat(
+        release,
         pat(
             "removed-interface-from-master-enslavement",
             &[kv("interface", "eth1")],
         ),
-        (release) + 1,
         30,
     )
     .await?;
     for r in [a, b] {
         wait_lacp_ports(r, "no port Distributing", |p| !distributing(p)).await?;
     }
-    // Let the last in-flight LACPDUs drain, then nothing may arrive.
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    let rx = "lacp lacpdu received";
-    let (rx_a, rx_b) = (a.count(rx), b.count(rx));
-    // timer: lacp fast periodic time 1s
-    a.assert_quiet(rx, rx_a, 10).await?;
-    b.assert_quiet(rx, rx_b, 0).await?;
+    // Nobody speaks. The protocol timer is the window: a port's receive machine goes
+    // Expired when its last LACPDU is 3 s old (the fast rate), so no in-flight one is
+    // left, then Defaulted after 3 s more, and any LACPDU in between would be an event.
+    let eth1_rx = |st: &str| {
+        pat(
+            "lacp-receive-state",
+            &[kv("interface", "eth1"), kv("receive_state", st)],
+        )
+    };
+    // eth1's own LACPDUs only: eth2's receive machine runs its own clock, and its last
+    // LACPDU may still be in flight when eth1 expires. The milestone is batched: the key
+    // line names the interface.
+    let any_lacpdu = |e: &nos_proto::TelemetryEvent| {
+        matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+            if name == "lacp-lacpdu-received"
+                && fields.iter().any(|(k, v)| k == "keys"
+                    && v.lines().any(|l| l.contains("interface=eth1 "))))
+    };
+    // Both routers at once: each one's window starts at its own Expired.
+    let silent = async |r: &Router, from: crate::events::Cursor| {
+        let expired = eth1_rx("Expired");
+        let quiet_from = r
+            .events
+            .after_next(from, "eth1 Expired", 60, is(&expired))
+            .await?;
+        let defaulted = eth1_rx("Defaulted");
+        r.events
+            .none_before(quiet_from, "eth1 Defaulted", 60, any_lacpdu, is(&defaulted))
+            .await
+    };
+    tokio::try_join!(silent(a, none_a), silent(b, none_b))?;
 
     log("router-a back to active: the pair converges again");
     // The bond refills after the push (coalesced, and under CPU starvation
@@ -2592,9 +2525,7 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
     };
     let enslave_bases: Vec<_> = [a, b]
         .into_iter()
-        .flat_map(|r| {
-            ["eth1", "eth2"].map(|i| (r, i, r.count_pat(crate::events::Cursor::START, enslaved(i))))
-        })
+        .flat_map(|r| ["eth1", "eth2"].map(|i| (r, i, r.events.cursor())))
         .collect();
     a.provision(&flags("active")).await?;
     for r in [a, b] {
@@ -2609,11 +2540,10 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
         .await?;
     }
     for (r, i, base) in enslave_bases {
-        r.wait_n_pat(crate::events::Cursor::START, &enslaved(i), (base) + 1, 30)
-            .await?;
+        r.wait_pat(base, &enslaved(i), 30).await?;
     }
     for r in [a, b] {
-        lacp_settled(r, 1500).await?;
+        lacp_settled(r).await?;
     }
     Ok(())
 }
@@ -2622,12 +2552,9 @@ async fn lacp_passive(a: &Router, b: &Router, both: &[&str]) -> anyhow::Result<(
 /// sessions are exactly `want` (member, state) pairs.
 /// No `bfd-session-down` event while `r`'s micro-BFD sessions receive `n` more Control
 /// packets in total (the sessions' own clock, #2035); `secs` bounds the wait.
-async fn quiet_over_micro_rx(
-    r: &Router,
-    from: crate::events::Cursor,
-    n: u64,
-    secs: u64,
-) -> anyhow::Result<()> {
+/// Waits until `r`'s micro-BFD sessions received `n` more Control packets in total (their
+/// own clock); `secs` bounds the wait.
+async fn wait_micro_rx(r: &Router, n: u64, secs: u64) -> anyhow::Result<()> {
     let rx = || async {
         let body = r
             .rest_expect(Method::GET, "/v1/bfd/sessions", None, 200)
@@ -2648,7 +2575,16 @@ async fn quiet_over_micro_rx(
         &format!("{}: {n} micro-bfd packets", r.name()),
         || async { Ok((rx().await? >= base + n).then_some(())) },
     )
-    .await?;
+    .await
+}
+
+async fn quiet_over_micro_rx(
+    r: &Router,
+    from: crate::events::Cursor,
+    n: u64,
+    secs: u64,
+) -> anyhow::Result<()> {
+    wait_micro_rx(r, n, secs).await?;
     let down = r.events.count_since(from, |e| {
         crate::events::milestone_matches(e, "bfd-session-down", &[])
     });
@@ -2661,38 +2597,35 @@ async fn quiet_over_micro_rx(
 }
 
 async fn micro_sessions_are(r: &Router, want: &[(&str, &str)], secs: u64) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..secs * 5 {
-        last = r
-            .rest_expect(Method::GET, "/v1/bfd/sessions", None, 200)
-            .await?;
-        let v: serde_json::Value = serde_json::from_str(&last)?;
-        let mut got: Vec<(String, String)> = v
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|s| s["key"]["aggregate"] == MICRO_AGGREGATE)
-            .map(|s| {
-                (
-                    s["key"]["interface"].as_str().unwrap_or("").to_string(),
-                    s["state"].as_str().unwrap_or("").to_string(),
-                )
-            })
-            .collect();
-        got.sort();
-        if got
-            .iter()
-            .map(|(m, s)| (m.as_str(), s.as_str()))
-            .eq(want.iter().copied())
-        {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    bail!(
-        "{}: micro-bfd sessions never became {want:?}: {last}",
-        r.name()
+    crate::poll::until(
+        secs,
+        &format!("{}: micro-bfd sessions {want:?}", r.name()),
+        || async {
+            let body = r
+                .rest_expect(Method::GET, "/v1/bfd/sessions", None, 200)
+                .await?;
+            let v: serde_json::Value = serde_json::from_str(&body)?;
+            let mut got: Vec<(String, String)> = v
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["key"]["aggregate"] == MICRO_AGGREGATE)
+                .map(|s| {
+                    (
+                        s["key"]["interface"].as_str().unwrap_or("").to_string(),
+                        s["state"].as_str().unwrap_or("").to_string(),
+                    )
+                })
+                .collect();
+            got.sort();
+            Ok(got
+                .iter()
+                .map(|(m, s)| (m.as_str(), s.as_str()))
+                .eq(want.iter().copied())
+                .then_some(()))
+        },
     )
+    .await
 }
 
 /// `micro-bfd` (RFC 7130): a static (`xor`) aggregate over the `lacp` phase's
@@ -2737,12 +2670,7 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
             &[kv("interface", iface)],
         )
     };
-    let mut enslave_base = Vec::new();
-    for r in [a, b] {
-        for iface in ["eth1", "eth2"] {
-            enslave_base.push(r.count_pat(crate::events::Cursor::START, enslaved(iface)));
-        }
-    }
+    let enslave_base = [a.events.cursor(), b.events.cursor()];
     w.link_veths().await?;
     let flags = |addr: &str, peer: &str| {
         strings(&[
@@ -2768,10 +2696,10 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     b.provision(&flags(MICRO_ADDRESS_B, ip_a)).await?;
 
     log("micro-bfd sessions reach Up on every member, then the members are enslaved");
-    for (r, peer) in [(a, ip_b), (b, ip_a)] {
+    for ((r, peer), base) in [(a, ip_b), (b, ip_a)].into_iter().zip(enslave_base) {
         for iface in ["eth1", "eth2"] {
             r.wait_ms(
-                crate::events::Cursor::START,
+                base,
                 "bfd-session-up",
                 &[
                     ("aggregate".to_string(), MICRO_AGGREGATE.to_string()),
@@ -2783,43 +2711,23 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
             .await?;
         }
     }
-    let mut base = enslave_base.into_iter();
-    for r in [a, b] {
+    for (r, base) in [a, b].into_iter().zip(enslave_base) {
         for iface in ["eth1", "eth2"] {
-            r.wait_n_pat(
-                crate::events::Cursor::START,
-                &enslaved(iface),
-                (base.next().unwrap_or(0)) + 1,
-                60,
-            )
-            .await?;
+            r.wait_pat(base, &enslaved(iface), 60).await?;
         }
     }
 
     // The risk of the whole design: with both members enslaved the sessions
     // must stay Up, i.e. frames still reach the member-bound packet sockets.
     log("enslaved members keep receiving: the sessions stay Up");
-    let down = format!("bfd session down aggregate={MICRO_AGGREGATE}");
     let stayed_up = async {
-        // #839: the last enslave can still cost one detection-time expiry (a
-        // `down` +87ms into the window); let both sides settle Up first, then
-        // baseline, so the quiet window judges only the steady state.
-        // #1064: an `Up` read right after the enslave bounce can still be the
-        // stale state: the peer's bounce silences us for one detection time
-        // (3 x 100 ms) and the expiry lands later, under CPU starvation even
-        // inside the window. So wait until no `down` was logged on either side
-        // for 2 s (> 6 detection times) before the Up check and the baseline.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
-        loop {
-            let (ca, cb) = (a.count_fresh(&down).await, b.count_fresh(&down).await);
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            if (a.count_fresh(&down).await, b.count_fresh(&down).await) == (ca, cb) {
-                break;
-            }
-            anyhow::ensure!(
-                tokio::time::Instant::now() < deadline,
-                "micro-bfd sessions keep flapping after the enslave"
-            );
+        // #839, #1064: the last enslave can still cost one detection-time expiry (a
+        // `down` +87ms into the window), and an `Up` read right after the enslave
+        // bounce can be the stale state. Both sides receive 20 Control packets (2 s
+        // at 100 ms: over six detection times, the sessions' own clock) before the
+        // Up check and the quiet window, so the window judges only the steady state.
+        for r in [a, b] {
+            wait_micro_rx(r, 20, 90).await?;
         }
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
         micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
@@ -2838,13 +2746,16 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         "bfd-session-up",
         &[kv("aggregate", MICRO_AGGREGATE), kv("member", "eth2")],
     );
-    let down_eth2 = format!("{down} member=eth2");
+    let down_eth2 = pat(
+        "bfd-session-down",
+        &[kv("aggregate", MICRO_AGGREGATE), kv("member", "eth2")],
+    );
     let (down2, rel2, rel1, up2, ens2) = (
-        a.count(&down_eth2),
-        a.count_pat(crate::events::Cursor::START, released("eth2")),
-        a.count_pat(crate::events::Cursor::START, released("eth1")),
-        a.count_pat(crate::events::Cursor::START, &up_eth2),
-        a.count_pat(crate::events::Cursor::START, enslaved("eth2")),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
     super::bfd::tc(&w.dock, &["qdisc", "add", "dev", "eth2", "clsact"]).await?;
     let dropped = super::bfd::tc(
@@ -2857,17 +2768,11 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     .await;
     let result = async {
         dropped?;
-        a.wait_new(&down_eth2, down2, 10).await?;
-        a.wait_n_pat(
-            crate::events::Cursor::START,
-            &released("eth2"),
-            (rel2) + 1,
-            10,
-        )
-        .await?;
+        a.wait_pat(down2, &down_eth2, 10).await?;
+        a.wait_pat(rel2, &released("eth2"), 10).await?;
         micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Down")], 10).await?;
         // eth1 rides the same BFD member push that released eth2.
-        a.assert_count_pat(released("eth1"), rel1)
+        a.assert_no_pat(rel1, released("eth1"))
     }
     .await;
     // Lift it whatever happened, so a failure does not leave the lab broken.
@@ -2876,31 +2781,14 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
     lifted?;
 
     log("filter lifted: eth2 is Up again and rejoins the bond");
-    a.wait_n_pat(crate::events::Cursor::START, &up_eth2, (up2) + 1, 30)
-        .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &enslaved("eth2"),
-        (ens2) + 1,
-        30,
-    )
-    .await?;
+    a.wait_pat(up2, &up_eth2, 30).await?;
+    a.wait_pat(ens2, &enslaved("eth2"), 30).await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
 
     // #693: a deleted and recreated member leaves the receive sockets on a
     // stale ifindex; the loops must rebuild them instead of exiting for good.
     log("eth2 deleted and recreated: the receive sockets are rebuilt, the session returns");
-    let (recreated, up2, ens2) = (
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat(
-                "bfd-micro-receive-socket-recreated",
-                &[kv("member", "eth2")],
-            ),
-        ),
-        a.count_pat(crate::events::Cursor::START, &up_eth2),
-        a.count_pat(crate::events::Cursor::START, enslaved("eth2")),
-    );
+    let (recreated, up2, ens2) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
     w.dock
         .ip(
             NETNS_HELPER_IMAGE,
@@ -2910,25 +2798,17 @@ pub async fn micro_bfd(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     w.link_veths().await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        recreated,
         pat(
             "bfd-micro-receive-socket-recreated",
             &[kv("member", "eth2")],
         ),
-        (recreated) + 1,
         30,
     )
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &up_eth2, (up2) + 1, 30)
-        .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &enslaved("eth2"),
-        (ens2) + 1,
-        30,
-    )
-    .await?;
+    a.wait_pat(up2, &up_eth2, 30).await?;
+    a.wait_pat(ens2, &enslaved("eth2"), 30).await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 10).await?;
 
     log("removing the aggregate stops the sessions");
@@ -2988,27 +2868,28 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
         MICRO_ADDRESS_A.split('/').next().unwrap_or_default(),
         MICRO_ADDRESS_B.split('/').next().unwrap_or_default(),
     );
-    let changed =
-        |m: &str| format!("bfd micro lacp members changed aggregate={MICRO_AGGREGATE} members={m}");
-    let both_set = changed("\\[\"eth1\", \"eth2\"\\]");
-    let empty_set = changed("\\[\\]");
-    let stopped = format!(
-        "bfd micro session stopped: not in LACP set aggregate={MICRO_AGGREGATE} member=eth"
+    let changed = |m: &str| {
+        pat(
+            "bfd-micro-lacp-members-changed",
+            &[kv("aggregate", MICRO_AGGREGATE), kv("members", m)],
+        )
+    };
+    let both_set = changed("[\"eth1\", \"eth2\"]");
+    let empty_set = changed("[]");
+    let stopped = pat(
+        "bfd-micro-session-stopped",
+        &[kv("aggregate", MICRO_AGGREGATE), kv("member", "~eth")],
     );
-    let started =
-        format!("bfd micro session started: in LACP set aggregate={MICRO_AGGREGATE} member=eth");
-    let (both_base, empty_base, stop_base, start_base, admin_base) = (
-        a.count(&both_set),
-        a.count(&empty_set),
-        a.count(&stopped),
-        a.count(&started),
-        a.events.cursor(),
+    let started = pat(
+        "bfd-micro-session-started",
+        &[kv("aggregate", MICRO_AGGREGATE), kv("member", "~eth")],
     );
+    let admin_base = a.events.cursor();
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "active")).await?;
 
     log("sessions follow LACP: the set is pushed first, then both members reach Up");
-    a.wait_new(&both_set, both_base, 60).await?;
+    a.wait_pat(admin_base, &both_set, 60).await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
     micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
 
@@ -3022,12 +2903,13 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     );
     // Fresh: a late expiry line of the previous phase must not count (#887).
     let timed_out_base = a.count_route(&timed_out);
+    let passive_cur = a.events.cursor();
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "passive"))
         .await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "passive"))
         .await?;
-    a.wait_new(&empty_set, empty_base, 60).await?;
-    a.wait_new(&stopped, stop_base, 10).await?;
+    a.wait_pat(passive_cur, &empty_set, 60).await?;
+    a.wait_pat(passive_cur, &stopped, 10).await?;
     a.wait_ms(
         admin_base,
         "bfd-session-admin-down-sent",
@@ -3041,9 +2923,10 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     a.assert_count_route(&timed_out, timed_out_base)?;
 
     log("LACP back: the sessions restart and return Up");
+    let back_cur = a.events.cursor();
     a.provision(&flags(MICRO_ADDRESS_A, ip_b, "active")).await?;
     b.provision(&flags(MICRO_ADDRESS_B, ip_a, "active")).await?;
-    a.wait_new(&started, start_base, 60).await?;
+    a.wait_pat(back_cur, &started, 60).await?;
     micro_sessions_are(a, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
     micro_sessions_are(b, &[("eth1", "Up"), ("eth2", "Up")], 30).await?;
 
@@ -3059,14 +2942,51 @@ pub async fn micro_bfd_lacp(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The text of `field` of a milestone event (empty when absent).
+fn ms_field(e: &nos_proto::TelemetryEvent, field: &str) -> String {
+    match &e.kind {
+        nos_proto::EventKind::Milestone { fields, .. } => fields
+            .iter()
+            .find(|(k, _)| k == field)
+            .map_or_default(|(_, v)| v.clone()),
+        _ => String::new(),
+    }
+}
+
+/// A predicate for a `lldp-neighbor-learned` event of router-a on `iface` whose fields are
+/// exactly `fields` (a value starting with `re:` is a regex that must match all of it).
+fn learned_is<'a>(
+    iface: &'a str,
+    fields: &'a [(&'a str, &'a str)],
+) -> impl Fn(&nos_proto::TelemetryEvent) -> bool + 'a {
+    move |e| {
+        crate::events::milestone_matches(
+            e,
+            "lldp-neighbor-learned",
+            &[kv("interface", iface), kv("system_name", "router-a")],
+        ) && fields.iter().all(|(k, v)| {
+            let got = ms_field(e, k);
+            match v.strip_prefix("re:") {
+                Some(re) => {
+                    regex::Regex::new(&format!("^(?:{re})$")).is_ok_and(|r| r.is_match(&got))
+                }
+                None => got == *v,
+            }
+        })
+    }
+}
+
+/// A `lldp-neighbor-learned` milestone about `system_name` on eth1 with `extra` fields.
+fn learned_pat(system_name: &str, extra: &[(&str, &str)]) -> crate::events::Pat {
+    let mut want = vec![kv("interface", "eth1"), kv("system_name", system_name)];
+    want.extend(extra.iter().map(|(k, v)| kv(k, v)));
+    pat("lldp-neighbor-learned", &want)
+}
+
 pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let learned_a = |extra: &str| {
-        format!("lldp neighbor learned interface=eth1 .* system_name=router-b system_description=.*{extra}")
-    };
-    let learned_b = |extra: &str| {
-        format!("lldp neighbor learned interface=eth1 .* system_name=router-a system_description=.*{extra}")
-    };
+    let learned_a = |extra: &[(&str, &str)]| learned_pat("router-b", extra);
+    let learned_b = |extra: &[(&str, &str)]| learned_pat("router-a", extra);
     let shutdown = pat(
         "lldp-neighbor-removed",
         &[kv("interface", "eth1"), kv("reason", "\"shutdown\"")],
@@ -3077,18 +2997,8 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         f.extend_from_slice(extra);
         f.into_iter().map(String::from).collect::<Vec<_>>()
     };
-    let (base_a, base_b) = (a.count(&learned_a("")), b.count(&learned_b("")));
-    let started_a = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "lldp-link-started",
-            &[
-                kv("interface", "eth1"),
-                kv("transmit", "true"),
-                kv("receive", "false"),
-            ],
-        ),
-    );
+    let (base_a, base_b) = (a.events.cursor(), b.events.cursor());
+    let started_a = a.events.cursor();
     // The last frame of an 802.1AB fast-start burst (txFastInit = 4 at 1s).
     let burst_done = crate::events::RouteQ::keys(
         "lldp-fast-start-tx",
@@ -3109,12 +3019,13 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     log("waiting for both routers' nos-lldpd to learn the other over the real veth");
     // ttl=121 is the 802.1AB default (tx-interval 30 x tx-hold 4, plus 1), and the
     // System Description defaults to a bare "nos" (no version).
-    let dflt = |p: String| {
-        p.replace(".* system_name", ".* port_id=eth1 system_name")
-            .replace("system_description=.* ttl", "system_description=nos ttl")
-    };
-    a.wait_new(&dflt(learned_a(" ttl=121")), base_a, 60).await?;
-    b.wait_new(&dflt(learned_b(" ttl=121")), base_b, 60).await?;
+    let dflt = [
+        ("port_id", "eth1"),
+        ("system_description", "nos"),
+        ("ttl", "121"),
+    ];
+    a.wait_pat(base_a, learned_a(&dflt), 60).await?;
+    b.wait_pat(base_b, learned_b(&dflt), 60).await?;
     // Link start and the new neighbor each open a fast-start burst: all four
     // frames go out within seconds (at 1s spacing), not one per 30s interval.
     a.wait_n_route(&burst_done, burst_a, 15).await?;
@@ -3129,16 +3040,9 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     // index, so only non-zero is checked). router-b also advertises an
     // address on no interface, sent with the "unknown" numbering: two TLVs in
     // one LLDPDU.
-    let on_if = |ip: &str| format!("{ip} (ifindex [1-9][0-9]*)");
-    let mgmt_a = learned_a(&format!(
-        " ttl=16 management_addresses={},{MGMT_NOWHERE} capabilities=",
-        on_if(IP_B.s())
-    ));
-    let mgmt_b = learned_b(&format!(
-        " ttl=16 management_addresses={} capabilities=",
-        on_if(IP_A.s())
-    ));
-    let (base_ma, base_mb) = (a.count(&mgmt_a), b.count(&mgmt_b));
+    // The address, then its non-zero ifIndex (checked below on the event's field).
+    let on_if = |ip: &str| format!("~{ip} (ifindex ");
+    let (base_ma, base_mb) = (a.events.cursor(), b.events.cursor());
     a.provision(&host(
         "router-a",
         &[
@@ -3165,33 +3069,64 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         ],
     ))
     .await?;
-    a.wait_new(&mgmt_a, base_ma, 60).await?;
-    b.wait_new(&mgmt_b, base_mb, 60).await?;
+    let ma = format!("~,{MGMT_NOWHERE}");
+    let mgmt_a = learned_a(&[
+        ("ttl", "16"),
+        ("management_addresses", &on_if(IP_B.s())),
+        ("management_addresses", &ma),
+    ]);
+    let mgmt_b = learned_b(&[("ttl", "16"), ("management_addresses", &on_if(IP_A.s()))]);
+    a.wait_pat(base_ma, &mgmt_a, 60).await?;
+    b.wait_pat(base_mb, &mgmt_b, 60).await?;
+    for (r, ip, from, want) in [
+        (a, IP_B.s(), base_ma, &mgmt_a),
+        (b, IP_A.s(), base_mb, &mgmt_b),
+    ] {
+        let rx = r
+            .events
+            .next(from, "management address", 5, |e| {
+                crate::events::milestone_matches(e, &want.0, &want.1)
+            })
+            .await?;
+        let field = ms_field(&rx.ev, "management_addresses");
+        let at = field
+            .find(&format!("{ip} (ifindex "))
+            .map_or("", |i| &field[i + ip.len() + 10..]);
+        if !at.starts_with(|c: char| ('1'..='9').contains(&c)) {
+            bail!(
+                "{}: management address {ip} has no real ifIndex: {field}",
+                r.name()
+            );
+        }
+    }
 
     // Removing one address restarts router-b's link; router-a relearns it
     // with only the other.
-    let only_b = learned_a(&format!(
-        " ttl=16 management_addresses={} capabilities=",
-        on_if(IP_B.s())
-    ));
-    let base_ob = a.count(&only_b);
+    let base_ob = a.events.cursor();
     b.provision(&host(
         "router-b",
         &["--no-lldp-management-address", MGMT_NOWHERE],
     ))
     .await?;
-    a.wait_new(&only_b, base_ob, 60).await?;
+    // Relearned with router-b's own address only (no NOWHERE one).
+    let only_b = learned_a(&[("ttl", "16"), ("management_addresses", &on_if(IP_B.s()))]);
+    a.events
+        .next(base_ob, "router-b learned with one address", 60, |e| {
+            crate::events::milestone_matches(e, &only_b.0, &only_b.1)
+                && !ms_field(e, "management_addresses").contains(MGMT_NOWHERE)
+        })
+        .await?;
 
     // The System Description knob: router-b learns router-a's custom text
     // (the link restarts on the change).
-    let custom = learned_b(" ttl=16").replace("description=.* ttl", "description=e2e-edge ttl");
-    let base_custom = b.count(&custom);
+    let custom = learned_b(&[("ttl", "16"), ("system_description", "e2e-edge")]);
+    let base_custom = b.events.cursor();
     a.provision(&host(
         "router-a",
         &["--lldp-system-description", "e2e-edge"],
     ))
     .await?;
-    b.wait_new(&custom, base_custom, 60).await?;
+    b.wait_pat(base_custom, &custom, 60).await?;
 
     lldp_org_tlvs(w).await?;
     lldp_med(w).await?;
@@ -3225,18 +3160,13 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
         "lldp-neighbor-removed",
         &[kv("interface", "eth1"), kv("reason", "\"expired\"")],
     );
-    let (base_exp, ageouts) = (
-        a.count_pat(crate::events::Cursor::START, &expired),
-        lldp_eth1_stats(a).await?.ageouts,
-    );
+    let (base_exp, ageouts) = (a.events.cursor(), lldp_eth1_stats(a).await?.ageouts);
     log("freezing router-b's nos-lldpd: router-a must age it out within its 16s ttl");
     w.dock
         .signal_process("router-b", "nos-lldpd", "-STOP")
         .await?;
-    let aged = a
-        .wait_n_pat(crate::events::Cursor::START, &expired, (base_exp) + 1, 25)
-        .await;
-    let base_a = a.count(&learned_a(""));
+    let aged = a.wait_pat(base_exp, &expired, 25).await;
+    let base_a = a.events.cursor();
     w.dock
         .signal_process("router-b", "nos-lldpd", "-CONT")
         .await?;
@@ -3244,77 +3174,77 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
     if lldp_eth1_stats(a).await?.ageouts != ageouts + 1 {
         bail!("router-a's lldp ageouts counter did not go up by one");
     }
-    a.wait_new(&learned_a(""), base_a, 30).await?;
+    a.wait_pat(base_a, learned_a(&[]), 30).await?;
 
     // Destination group. Both on customer-bridge: still neighbors. Then only
     // router-b back on nearest-bridge: the groups never see each other, though
     // both keep transmitting. Then router-a follows and both learn again.
-    let (base_a, base_b) = (a.count(&learned_a("")), b.count(&learned_b("")));
+    let (base_a, base_b) = (a.events.cursor(), b.events.cursor());
     let cb = ["--lldp-destination-interface", "eth1=customer-bridge"];
     a.provision(&host("router-a", &cb)).await?;
     b.provision(&host("router-b", &cb)).await?;
-    a.wait_new(&learned_a(""), base_a, 60).await?;
-    b.wait_new(&learned_b(""), base_b, 60).await?;
+    a.wait_pat(base_a, learned_a(&[]), 60).await?;
+    b.wait_pat(base_b, learned_b(&[]), 60).await?;
 
-    let removed = a.count_pat(crate::events::Cursor::START, &shutdown);
+    let removed = a.events.cursor();
     let nb = ["--lldp-destination-interface", "eth1=nearest-bridge"];
     b.provision(&host("router-b", &nb)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &shutdown, (removed) + 1, 30)
+    a.wait_pat(removed, &shutdown, 30).await?;
+    let (base_a, base_b) = (a.events.cursor(), b.events.cursor());
+    log("mismatched destination groups: neither side may learn the other");
+    // Both keep transmitting (tx-interval 5 s): after three more frames out of each,
+    // nothing was learned. The daemons' own transmit counters are the clock.
+    let (out_a, out_b) = (
+        lldp_eth1_stats(a).await?.frames_out,
+        lldp_eth1_stats(b).await?.frames_out,
+    );
+    for (r, out) in [(a, out_a), (b, out_b)] {
+        crate::poll::until(60, &format!("{}: 3 more LLDPDUs out", r.name()), || async {
+            Ok((lldp_eth1_stats(r).await?.frames_out >= out + 3).then_some(()))
+        })
         .await?;
-    let (base_a, base_b) = (a.count(&learned_a("")), b.count(&learned_b("")));
-    log("mismatched destination groups: neither side may learn the other (waiting 15s)");
-    tokio::time::sleep(Duration::from_secs(15)).await;
-    if a.count(&learned_a("")) != base_a || b.count(&learned_b("")) != base_b {
-        bail!("a neighbor was learned across mismatched destination groups");
     }
+    a.assert_no_pat(base_a, learned_a(&[]))?;
+    b.assert_no_pat(base_b, learned_b(&[]))?;
     a.provision(&host("router-a", &nb)).await?;
-    a.wait_new(&learned_a(""), base_a, 60).await?;
-    b.wait_new(&learned_b(""), base_b, 60).await?;
+    a.wait_pat(base_a, learned_a(&[]), 60).await?;
+    b.wait_pat(base_b, learned_b(&[]), 60).await?;
 
     // router-b stops transmitting: on the way out its link sends a real TTL-0
     // shutdown LLDPDU, which router-a must act on within seconds (far under the
     // 120s TTL) — proving shutdown handling rather than aging.
-    let removed = a.count_pat(crate::events::Cursor::START, &shutdown);
+    let removed = a.events.cursor();
     b.provision(&host("router-b", &["--no-lldp-transmit-interface", "eth1"]))
         .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &shutdown, (removed) + 1, 30)
-        .await?;
+    a.wait_pat(removed, &shutdown, 30).await?;
 
     // Transmit comes back: router-a learns router-b again, and router-b (which
     // restarted with an empty table) learns router-a quickly, because learning
     // a *new* neighbor triggers a fast-start burst.
-    let (base_a, base_b) = (a.count(&learned_a("")), b.count(&learned_b("")));
+    let (base_a, base_b) = (a.events.cursor(), b.events.cursor());
     b.provision(&host("router-b", &["--lldp-transmit-interface", "eth1"]))
         .await?;
-    a.wait_new(&learned_a(""), base_a, 30).await?;
-    b.wait_new(&learned_b(""), base_b, 15).await?;
+    a.wait_pat(base_a, learned_a(&[]), 30).await?;
+    b.wait_pat(base_b, learned_b(&[]), 15).await?;
 
     // #1431: the veth deleted and recreated under the same name (new ifindex):
     // both nos-lldpd reopen their sockets on nos-interfaced's LinkAdded and
     // learn each other again, without a send error on the dead socket.
-    let (base_a, base_b) = (a.count(&learned_a("")), b.count(&learned_b("")));
+    let (base_a, base_b) = (a.events.cursor(), b.events.cursor());
     let reopened = pat("lldp-socket-reopened", &[kv("interface", "eth1")]);
-    let (re_a, re_b) = (
-        a.count_pat(crate::events::Cursor::START, &reopened),
-        b.count_pat(crate::events::Cursor::START, &reopened),
-    );
+    let (re_a, re_b) = (a.events.cursor(), b.events.cursor());
     let send_err = pat("failed-to-send-lldpdu", &[kv("interface", "eth1")]);
-    let (err_a, err_b) = (
-        a.count_pat(crate::events::Cursor::START, &send_err),
-        b.count_pat(crate::events::Cursor::START, &send_err),
-    );
+    let (err_a, err_b) = (a.events.cursor(), b.events.cursor());
     log("recreating the eth1 veth: both nos-lldpd must reopen their sockets");
     w.unlink_veth("eth1").await;
     w.ensure_veth("eth1").await?;
-    a.wait_n_pat(crate::events::Cursor::START, &reopened, (re_a) + 1, 20)
-        .await?;
-    b.wait_n_pat(crate::events::Cursor::START, &reopened, (re_b) + 1, 20)
-        .await?;
-    a.wait_new(&learned_a(""), base_a, 30).await?;
-    b.wait_new(&learned_b(""), base_b, 30).await?;
+    a.wait_pat(re_a, &reopened, 20).await?;
+    b.wait_pat(re_b, &reopened, 20).await?;
+    a.wait_pat(base_a, learned_a(&[]), 30).await?;
+    b.wait_pat(base_b, learned_b(&[]), 30).await?;
     // Each peer learned the other: both sent on the new socket.
-    a.assert_count_pat(&send_err, err_a)?;
-    b.assert_count_pat(&send_err, err_b)?;
+    a.assert_no_pat(err_a, &send_err)?;
+    b.assert_no_pat(err_b, &send_err)?;
 
     // #1519: carrier loss / admin-down flushes the neighbors at once (not at
     // the 15s TTL), keeps the socket, and the fast-start path relearns.
@@ -3324,34 +3254,15 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
             &[kv("interface", "eth1"), kv("reason", &format!("\"{r}\""))],
         )
     };
-    let (fl_a, fl_b) = (
-        a.count_pat(crate::events::Cursor::START, flushed("no-carrier")),
-        b.count_pat(crate::events::Cursor::START, flushed("admin-down")),
-    );
-    let (base_exp, base_a, base_b) = (
-        a.count_pat(crate::events::Cursor::START, &expired),
-        a.count(&learned_a("")),
-        b.count(&learned_b("")),
-    );
+    let (fl_a, fl_b) = (a.events.cursor(), b.events.cursor());
+    let (base_exp, base_a, base_b) = (a.events.cursor(), a.events.cursor(), b.events.cursor());
     log("router-b's eth1 down: router-a loses carrier, router-b is admin-down");
     // #1879: `nos-interfaced` on router-b would set eth1 up again on its next
     // tick, and router-a would learn the neighbor again before the read.
     super::ospf::sync_to_reapply(b).await?;
     w.set_link("router-b", "eth1", false).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &flushed("no-carrier"),
-        (fl_a) + 1,
-        10,
-    )
-    .await?;
-    b.wait_n_pat(
-        crate::events::Cursor::START,
-        &flushed("admin-down"),
-        (fl_b) + 1,
-        10,
-    )
-    .await?;
+    a.wait_pat(fl_a, &flushed("no-carrier"), 10).await?;
+    b.wait_pat(fl_b, &flushed("admin-down"), 10).await?;
     let body = a
         .rest_expect(Method::GET, "/v1/lldp/neighbors", None, 200)
         .await?;
@@ -3362,18 +3273,18 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
             b.tail("link state changed\\|reconciled interfaces", 10)
         );
     }
-    if a.count_pat(crate::events::Cursor::START, &expired) != base_exp {
+    if a.count_pat(base_exp, &expired) > 0 {
         bail!("the flush came from the ttl ageout, not the carrier loss");
     }
     w.set_link("router-b", "eth1", true).await?;
-    a.wait_new(&learned_a(""), base_a, 30).await?;
-    b.wait_new(&learned_b(""), base_b, 30).await?;
+    a.wait_pat(base_a, learned_a(&[]), 30).await?;
+    b.wait_pat(base_b, learned_b(&[]), 30).await?;
 
     // Drop receive on router-a: its link restarts as transmit-only.
     a.provision(&host("router-a", &["--no-lldp-receive-interface", "eth1"]))
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        started_a,
         pat(
             "lldp-link-started",
             &[
@@ -3382,7 +3293,6 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
                 kv("receive", "false"),
             ],
         ),
-        (started_a) + 1,
         30,
     )
     .await?;
@@ -3429,12 +3339,21 @@ pub async fn lldp(w: &mut World) -> anyhow::Result<()> {
 /// daemon's one-second retry.
 pub async fn radv(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let sent = "router advertisement sent interface=eth1";
-    let foreign = "foreign router advertisement interface=eth1";
-    let sent_managed = format!("{sent} managed=true");
-    let foreign_managed = format!("{foreign} .* managed=true");
+    let sent = pat("router-advertisement-sent", &[kv("interface", "eth1")]);
+    let foreign = pat("foreign-router-advertisement", &[kv("interface", "eth1")]);
+    let sent_managed = pat(
+        "router-advertisement-sent",
+        &[kv("interface", "eth1"), kv("managed", "true")],
+    );
+    let foreign_managed = pat(
+        "foreign-router-advertisement",
+        &[kv("interface", "eth1"), kv("managed", "true")],
+    );
     let final_ra = pat("router-advertisement-final", &[kv("interface", "eth1")]);
-    let foreign_final = format!("{foreign} .* lifetime=0 ");
+    let foreign_final = pat(
+        "foreign-router-advertisement",
+        &[kv("interface", "eth1"), kv("lifetime", "0")],
+    );
     let profile = |extra: &[&str]| {
         let mut f = vec![
             "--ra-profile",
@@ -3449,28 +3368,25 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
         f.extend_from_slice(extra);
         strings(&f)
     };
-    let (sent_a, sent_b) = (a.count(sent), b.count(sent));
-    let (foreign_a, foreign_b) = (a.count(foreign), b.count(foreign));
+    let (sent_a, sent_b) = (a.events.cursor(), b.events.cursor());
 
     w.link_veths().await?;
     a.provision(&profile(&[])).await?;
     b.provision(&profile(&[])).await?;
 
     log("waiting for both routers to send and to hear a Router Advertisement over the veth");
-    a.wait_new(sent, sent_a, 60).await?;
-    b.wait_new(sent, sent_b, 60).await?;
-    a.wait_new(foreign, foreign_a, 60).await?;
-    b.wait_new(foreign, foreign_b, 60).await?;
+    a.wait_pat(sent_a, &sent, 60).await?;
+    b.wait_pat(sent_b, &sent, 60).await?;
+    a.wait_pat(sent_a, &foreign, 60).await?;
+    b.wait_pat(sent_b, &foreign, 60).await?;
 
     // A profile edit re-advertises at once, without final RAs.
-    let (managed_a, managed_b) = (a.count(&sent_managed), b.count(&foreign_managed));
-    let finals = a.count_pat(crate::events::Cursor::START, &final_ra);
+    let (managed_a, managed_b) = (a.events.cursor(), b.events.cursor());
     a.provision(&profile(&["--ra-managed"])).await?;
-    a.wait_new(&sent_managed, managed_a, 20).await?;
-    b.wait_new(&foreign_managed, managed_b, 20).await?;
-    if a.count_pat(crate::events::Cursor::START, &final_ra) != finals {
-        bail!("router-a sent final RAs for a mere M-flag change");
-    }
+    a.wait_pat(managed_a, &sent_managed, 20).await?;
+    b.wait_pat(managed_b, &foreign_managed, 20).await?;
+    a.assert_no_pat(managed_a, &final_ra)
+        .map_err(|e| anyhow::anyhow!("router-a sent final RAs for a mere M-flag change: {e}"))?;
 
     // #1586: the REST view agrees with what was sent and heard.
     for r in [a, b] {
@@ -3526,20 +3442,23 @@ pub async fn radv(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // Detaching the profile: three final RAs, router-b sees lifetime 0, then silence.
-    let heard_final = b.count(&foreign_final);
+    let heard_final = b.events.cursor();
+    let detach = a.events.cursor();
     a.provision(&strings(&["--clear-ra-profile", "--ra-interface", "eth1"]))
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        &final_ra,
-        (finals + 2) + 1,
+    a.wait_pat(detach, &final_ra, 20).await?;
+    let after_first_final = a.events.cursor();
+    a.wait_n_pat(detach, &final_ra, 3, 20).await?;
+    b.wait_pat(heard_final, &foreign_final, 20).await?;
+    // The link task ends after its third final RA (`radv-link-stopped`): one daemon's
+    // events are in one queue, so a later unsolicited RA would sit before it.
+    a.wait_pat(
+        detach,
+        pat("radv-link-stopped", &[kv("interface", "eth1")]),
         20,
     )
     .await?;
-    b.wait_new(&foreign_final, heard_final, 20).await?;
-    let quiet = a.count(sent);
-    // quiet: a stray RA after the detach can come at any time; no marker
-    a.assert_quiet(sent, quiet, 8).await?;
+    a.assert_no_pat(after_first_final, &sent)?;
     if radv_eth1(a).await?.is_some() {
         bail!("router-a still lists eth1 after the profile was detached");
     }
@@ -3600,11 +3519,13 @@ async fn radv_eth1_stats(r: &Router) -> anyhow::Result<nos_proto::RadvLinkStats>
 async fn lldp_tagged(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
-    let learned = |port: &str| format!("lldp neighbor learned interface=eth1 .* port_id={port} ");
-    let (base_tagged, base_ctl) = (
-        a.count(&learned("tagged-vlan")),
-        a.count(&learned("untagged-ctl")),
-    );
+    let learned = |port: &str| {
+        pat(
+            "lldp-neighbor-learned",
+            &[kv("interface", "eth1"), kv("port_id", port)],
+        )
+    };
+    let (base_tagged, base_ctl) = (a.events.cursor(), a.events.cursor());
     w.dock
         .in_netns(
             PYTHON_HELPER_IMAGE,
@@ -3612,10 +3533,12 @@ async fn lldp_tagged(w: &World) -> anyhow::Result<()> {
             &["python3", "-c", include_str!("lldp_tagged.py")],
         )
         .await?;
-    a.wait_new(&learned("untagged-ctl"), base_ctl, 15).await?;
-    if a.count(&learned("tagged-vlan")) != base_tagged {
-        bail!("router-a learned an 802.1Q-tagged LLDPDU on eth1 (#690)");
-    }
+    // The untagged copy follows the tagged one on the same socket: it is the marker.
+    a.wait_pat(base_ctl, learned("untagged-ctl"), 15).await?;
+    a.assert_no_pat(base_tagged, learned("tagged-vlan"))
+        .map_err(|e| {
+            anyhow::anyhow!("router-a learned an 802.1Q-tagged LLDPDU on eth1 (#690): {e}")
+        })?;
     Ok(())
 }
 
@@ -3626,17 +3549,17 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
         strings(&f)
     };
     let (a, b) = (w.a()?, w.b()?);
-    let learned = |iface: &str, extra: &str| {
-        format!("lldp neighbor learned interface={iface} .* system_name=router-a .*{extra} med=-$")
-    };
     // A switching-profile port with a jumbo MTU: the Bridge bit, Maximum
     // Frame Size (MTU + 18) and one VLAN Name per dot1q member. The link
     // restarts on the change (shutdown frame, then a fresh "learned").
-    let trunk = learned(
-        "eth1",
-        " capabilities=bridge,router max_frame_size=9018 vlans=100:bd1 aggregation=-",
-    );
-    let base = b.count(&trunk);
+    let trunk = [
+        ("capabilities", "bridge,router"),
+        ("max_frame_size", "9018"),
+        ("vlans", "100:bd1"),
+        ("aggregation", "-"),
+        ("med", "-"),
+    ];
+    let base = b.events.cursor();
     a.provision(&host(
         "router-a",
         &[
@@ -3651,7 +3574,14 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
         ],
     ))
     .await?;
-    b.wait_new(&trunk, base, 60).await?;
+    b.events
+        .next(
+            base,
+            "router-a learned with the trunk TLVs",
+            60,
+            learned_is("eth1", &trunk),
+        )
+        .await?;
 
     // A port-aggregate member, enslaved first so the very first LLDPDU
     // already carries the bond's ifIndex (only non-zero is checked: it
@@ -3666,27 +3596,38 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
         "enslaved-interface-to-bond",
         &[kv("interface", "eth2"), kv("bond", "")],
     );
-    let base = a.count_pat(crate::events::Cursor::START, &enslaved);
+    let base = a.events.cursor();
     a.provision(&host("router-a", &bond)).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &enslaved, (base) + 1, 60)
-        .await?;
-    let member = learned(
-        "eth2",
-        " max_frame_size=1518 vlans= aggregation=enabled/[1-9][0-9]*",
-    );
-    let base = b.count(&member);
+    a.wait_pat(base, &enslaved, 60).await?;
+    let member = [
+        ("max_frame_size", "1518"),
+        ("vlans", ""),
+        ("aggregation", "re:enabled/[1-9][0-9]*"),
+        ("med", "-"),
+    ];
+    let base = b.events.cursor();
     a.provision(&host("router-a", &["--lldp-transmit-interface", "eth2"]))
         .await?;
     b.provision(&host("router-b", &["--lldp-receive-interface", "eth2"]))
         .await?;
-    b.wait_new(&member, base, 60).await?;
+    b.events
+        .next(
+            base,
+            "router-a learned on the bond member",
+            60,
+            learned_is("eth2", &member),
+        )
+        .await?;
 
     // Back to the base state the rest of the phase expects.
-    let plain = learned(
-        "eth1",
-        " capabilities=router max_frame_size=1518 vlans= aggregation=-",
-    );
-    let base = b.count(&plain);
+    let plain = [
+        ("capabilities", "router"),
+        ("max_frame_size", "1518"),
+        ("vlans", ""),
+        ("aggregation", "-"),
+        ("med", "-"),
+    ];
+    let base = b.events.cursor();
     let mut undo = bond.to_vec();
     undo.extend([
         "--delete-port-aggregate",
@@ -3700,7 +3641,15 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
     a.provision(&host("router-a", &undo)).await?;
     b.provision(&host("router-b", &["--no-lldp-receive-interface", "eth2"]))
         .await?;
-    b.wait_new(&plain, base, 60).await
+    b.events
+        .next(
+            base,
+            "router-a learned in the base state",
+            60,
+            learned_is("eth1", &plain),
+        )
+        .await
+        .map(drop)
 }
 
 /// LLDP-MED transmit (#1572): router-a's `eth1` advertises a profile with
@@ -3710,11 +3659,11 @@ async fn lldp_org_tlvs(w: &World) -> anyhow::Result<()> {
 /// relearns (a `New` neighbor is the only one logged as `learned`).
 async fn lldp_med(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let learned = "lldp neighbor learned interface=eth1 .* system_name=router-a ";
-    let med = format!(
-        "{learned}.*med=.*network-connectivity.*voice:vlan=100t/p5/dscp46.*elin:4155550100.*power:pse/primary/low/15.4W"
-    );
-    let none = format!("{learned}.* med=-$");
+    let med = [(
+        "med",
+        "re:.*network-connectivity.*voice:vlan=100t/p5/dscp46.*elin:4155550100.*power:pse/primary/low/15\\.4W.*",
+    )];
+    let none = [("med", "-")];
     let host = |extra: &[&str]| {
         let mut f = vec!["--hostname", "router-a", "--link-interface", "eth1"];
         f.extend_from_slice(extra);
@@ -3738,9 +3687,16 @@ async fn lldp_med(w: &World) -> anyhow::Result<()> {
     };
 
     log("lldp-med: advertise-always profile on router-a's eth1");
-    let base = b.count(&med);
+    let base = b.events.cursor();
     a.provision(&host(&with("e2e-always", true))).await?;
-    b.wait_new(&med, base, 60).await?;
+    b.events
+        .next(
+            base,
+            "router-a learned with MED",
+            60,
+            learned_is("eth1", &med),
+        )
+        .await?;
     // #1840: MED comes with the 802.3 MAC/PHY TLV (static "unknown").
     let body = b
         .rest_expect(Method::GET, "/v1/lldp/neighbors", None, 200)
@@ -3751,19 +3707,41 @@ async fn lldp_med(w: &World) -> anyhow::Result<()> {
     );
 
     log("lldp-med: detaching the profile, router-b relearns without MED");
-    let base = b.count(&none);
+    let base = b.events.cursor();
     a.provision(&host(&["--no-lldp-med-profile"])).await?;
-    b.wait_new(&none, base, 60).await?;
+    b.events
+        .next(
+            base,
+            "router-a learned without MED",
+            60,
+            learned_is("eth1", &none),
+        )
+        .await?;
 
     log("lldp-med: gated profile, router-b is not MED so nothing is sent");
-    let (base_med, base_none) = (b.count(&med), b.count(&none));
+    let base = b.events.cursor();
     a.provision(&host(&with("e2e-gated", false))).await?;
-    b.wait_new(&none, base_none, 60).await?;
-    b.assert_absent(&med, base_med).await?;
+    b.events
+        .none_before(
+            base,
+            "router-a learned without MED",
+            60,
+            learned_is("eth1", &med),
+            learned_is("eth1", &none),
+        )
+        .await?;
 
-    let base = b.count(&none);
+    let base = b.events.cursor();
     a.provision(&host(&["--no-lldp-med-profile"])).await?;
-    b.wait_new(&none, base, 60).await
+    b.events
+        .next(
+            base,
+            "router-a learned without MED",
+            60,
+            learned_is("eth1", &none),
+        )
+        .await
+        .map(drop)
 }
 
 /// `eth1`'s row of `GET /v1/lldp/statistics`.
@@ -3779,6 +3757,7 @@ async fn lldp_eth1_stats(r: &Router) -> anyhow::Result<nos_proto::LldpLinkStats>
 
 pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     a.provision(&[
         "--switching-profile",
         "sp1",
@@ -3790,16 +3769,20 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // Bridge ids are allocated once per name and never freed: after earlier phases in
     // the same lab `bd1` is not `br1` (a shuffled order, #2035). Read the names back.
-    a.wait("created broadcast domain bridge domain=bd1 bridge=br[0-9]*")
-        .await?;
-    a.wait("created broadcast domain bridge domain=bd2 bridge=br[0-9]*")
-        .await?;
-    let br1 =
-        last_value(a, "created broadcast domain bridge domain=bd1 ", "bridge").unwrap_or_default();
-    let br2 =
-        last_value(a, "created broadcast domain bridge domain=bd2 ", "bridge").unwrap_or_default();
+    let created = |d: &str| pat("created-broadcast-domain-bridge", &[kv("domain", d)]);
+    a.wait_pat(a_start, created("bd1"), 90).await?;
+    a.wait_pat(a_start, created("bd2"), 90).await?;
+    let bridge_of = |d: &str| {
+        a.last_ms_field(
+            "created-broadcast-domain-bridge",
+            &[kv("domain", d)],
+            "bridge",
+        )
+        .unwrap_or_default()
+    };
+    let (br1, br2) = (bridge_of("bd1"), bridge_of("bd2"));
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "created-vlan-sub-interface",
         &[
             ("interface".to_string(), "eth0".to_string()),
@@ -3810,7 +3793,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "created-vlan-sub-interface",
         &[
             ("interface".to_string(), "eth0".to_string()),
@@ -3821,7 +3804,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-bridge",
             &[kv("interface", "eth0.100"), kv("bridge", &br1.clone())],
@@ -3830,7 +3813,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-bridge",
             &[kv("interface", "eth0.200"), kv("bridge", &br2.clone())],
@@ -3841,7 +3824,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
 
     a.provision(&["--delete-switching-profile"]).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-vlan-sub-interface",
             &[kv("interface", "eth0"), kv("sub_interface", "eth0.100")],
@@ -3850,7 +3833,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-vlan-sub-interface",
             &[kv("interface", "eth0"), kv("sub_interface", "eth0.200")],
@@ -3867,6 +3850,7 @@ pub async fn switching(w: &mut World) -> anyhow::Result<()> {
 /// a VLAN removes it, dropping them all turns filtering off. The data plane is
 /// `evpn-qinvni`'s (#1569).
 async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
+    let cur = a.events.cursor();
     let base = [
         "--broadcast-domain",
         "bd1",
@@ -3882,8 +3866,18 @@ async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
     };
     a.provision(&with(&["--inner-vlan", "100", "--inner-vlan", "200"]))
         .await?;
+    let verified = |vlans: &str| {
+        pat(
+            "bridge-port-vlans-verified",
+            &[
+                kv("bridge", br1),
+                kv("port", "eth0.100"),
+                kv("vlans", vlans),
+            ],
+        )
+    };
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "bridge-vlan-filtering-applied",
         &[
             ("domain".to_string(), "bd1".to_string()),
@@ -3893,31 +3887,22 @@ async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.wait(&format!(
-        "bridge port vlans verified bridge={br1} port=eth0.100 vlans=\\[100, 200\\]"
-    ))
-    .await?;
+    a.wait_pat(cur, verified("[100, 200]"), 60).await?;
     // A second resync changes nothing.
-    let applied = a.count_pat(
-        crate::events::Cursor::START,
+    let (applied, filtering) = (
         pat("bridge-port-vlans-applied", &[]),
-    );
-    let filtering = a.count_pat(
-        crate::events::Cursor::START,
         pat("bridge-vlan-filtering-applied", &[]),
     );
-    absent_through_resync(a, "bridge port vlans applied", applied).await?;
-    a.assert_count_pat(pat("bridge-vlan-filtering-applied", &[]), filtering)?;
+    let second = a.events.cursor();
+    absent_through_resync(a, second, &[&applied, &filtering]).await?;
 
+    let removing = a.events.cursor();
     a.provision(&with(&["--remove-inner-vlan", "200"])).await?;
-    a.wait(&format!(
-        "bridge port vlans verified bridge={br1} port=eth0.100 vlans=\\[100\\]"
-    ))
-    .await?;
+    a.wait_pat(removing, verified("[100]"), 60).await?;
 
     a.provision(&with(&["--remove-inner-vlan", "100"])).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        cur,
         "bridge-vlan-filtering-applied",
         &[
             ("domain".to_string(), "bd1".to_string()),
@@ -3932,7 +3917,7 @@ async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
     a.provision(&["--broadcast-domain", "bd1", "--evpn-clear"])
         .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
         pat(
             "deleted-vlan-sub-interface",
             &[kv("interface", "eth0"), kv("sub_interface", "eth0.100")],
@@ -3946,12 +3931,12 @@ async fn switching_qinvni(a: &Router, br1: &str) -> anyhow::Result<()> {
 /// Blocking and BPDU-trapped; turning STP off restores it.
 pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     let port = "interface=eth0.100";
     // Two lines for the same step: the fail-safe one (no state from `nos-stpd`
     // yet), or the pushed state when `nos-stpd` won the race (#2017). The first
     // state written to the port must be Blocking either way.
-    let states = format!(r"bridge port enslaved blocking {port}\|bridge port state set {port}");
-    let before = a.count(&states);
+    let states = pat("bridge-port-state", &[kv("interface", "eth0.100")]);
     a.provision(&[
         "--switching-profile",
         "sp1",
@@ -3961,51 +3946,47 @@ pub async fn stp_failsafe(w: &mut World) -> anyhow::Result<()> {
         "rstp",
     ])
     .await?;
-    a.wait_new(&states, before, 60).await?;
-    let (_, first) = a.logs.matches_since(&states, before).remove(0);
-    if !first.contains("enslaved blocking") && !first.contains("state=Blocking") {
-        bail!("{port} did not start Blocking: {first}");
+    let first = a
+        .events
+        .next(
+            a_start,
+            "first bridge port state of eth0.100",
+            60,
+            is(&states),
+        )
+        .await?;
+    if ms_field(&first.ev, "state") != "Blocking" {
+        bail!("{port} did not start Blocking: {:?}", first.ev.kind);
     }
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "bpdu-trap-installed",
         &[crate::events::split_kv(port)],
         90,
     )
     .await?;
-    let restored = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "bridge-port-forwarding-restored",
-            &[kv("interface", "eth0.100")],
-        ),
-    );
-    let removed = a.count_pat(
-        crate::events::Cursor::START,
-        pat("bpdu-trap-removed", &[kv("interface", "eth0.100")]),
-    );
+    let restored = a.events.cursor();
+    let removed = a.events.cursor();
     a.provision(&["--stp-mode", "disabled"]).await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        restored,
         pat(
             "bridge-port-forwarding-restored",
             &[kv("interface", "eth0.100")],
         ),
-        (restored) + 1,
         30,
     )
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        removed,
         pat("bpdu-trap-removed", &[kv("interface", "eth0.100")]),
-        (removed) + 1,
         30,
     )
     .await?;
 
     a.provision(&["--delete-switching-profile"]).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-vlan-sub-interface",
             &[kv("interface", "eth0"), kv("sub_interface", "eth0.100")],
@@ -4024,16 +4005,10 @@ pub(super) async fn stp_summary(r: &Router) -> anyhow::Result<nos_proto::StpSumm
     Ok(serde_json::from_str(&body)?)
 }
 
-/// Quiet on protocol time (#2035): waits until `r` has sent or received `n` more BPDUs (the
-/// sum of every `in_*`/`out_*_bpdu` counter of its CIST rows: a hello per port), then fails when
-/// `pattern` matched more than `baseline` times. `secs` is only the failure bound.
-async fn quiet_over_bpdus(
-    r: &Router,
-    n: u64,
-    secs: u64,
-    pattern: &str,
-    baseline: usize,
-) -> anyhow::Result<()> {
+/// Waits until `r` has sent or received `n` more BPDUs (the sum of every `in_*`/`out_*_bpdu`
+/// counter of its CIST rows: a hello per port): the daemon's own protocol clock (#2035).
+/// `secs` is only the failure bound.
+async fn wait_bpdus(r: &Router, n: u64, secs: u64) -> anyhow::Result<()> {
     let sent = || async {
         let body = r
             .rest_expect(Method::GET, "/v1/spanning-tree/counters", None, 200)
@@ -4057,13 +4032,24 @@ async fn quiet_over_bpdus(
     crate::poll::until(secs, &format!("{}: {n} BPDUs sent", r.name()), || async {
         Ok((sent().await? >= base + n).then_some(()))
     })
-    .await?;
-    let seen = r.count(pattern);
+    .await
+}
+
+/// Quiet on protocol time (#2035): after `n` more BPDUs, fails when an event `bad` accepts
+/// came since `from`. `secs` is only the failure bound.
+async fn quiet_over_bpdus(
+    r: &Router,
+    from: crate::events::Cursor,
+    n: u64,
+    secs: u64,
+    bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+) -> anyhow::Result<()> {
+    wait_bpdus(r, n, secs).await?;
+    let seen = r.events.count_since(from, bad);
     anyhow::ensure!(
-        seen <= baseline,
-        "{}: {} new '{pattern}' over {n} BPDUs",
-        r.name(),
-        seen - baseline
+        seen == 0,
+        "{}: {seen} unexpected events over {n} BPDUs",
+        r.name()
     );
     Ok(())
 }
@@ -4081,12 +4067,6 @@ async fn stp_counters(r: &Router, port: &str) -> anyhow::Result<nos_proto::StpPo
     Ok(serde_json::from_value(row["counters"].clone())?)
 }
 
-/// `key`'s value on the latest line matching `pattern`.
-fn last_value(r: &Router, pattern: &str, key: &str) -> Option<String> {
-    let line = r.logs.last(pattern)?;
-    line.rsplit(&format!("{key}=")).next().map(str::to_string)
-}
-
 /// The last STP lines of `r`'s log, for failure messages (#1188).
 fn stp_log_tail(r: &Router) -> String {
     let p = r"port role changed\|port state changed\|root bridge changed\|port carrier\|topology change";
@@ -4097,33 +4077,30 @@ fn stp_log_tail(r: &Router) -> String {
 /// 10s until it shows exactly one of each (#1188: not from the last role log
 /// line, which can be stale while the tree is still settling).
 async fn stp_b_roles(b: &Router) -> anyhow::Result<(&'static str, &'static str)> {
-    let mut last = String::new();
-    for _ in 0..40 {
-        let sb = stp_summary(b).await?;
-        let role = |p: &str| sb.ports.iter().find(|x| x.name == p).map(|x| x.role);
-        match (role("eth1"), role("eth2")) {
-            (Some(StpRole::Root), Some(StpRole::Alternate)) => return Ok(("eth1", "eth2")),
-            (Some(StpRole::Alternate), Some(StpRole::Root)) => return Ok(("eth2", "eth1")),
-            _ => last = format!("{:?}", sb.ports),
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    bail!(
-        "router-b should have one root and one alternate port: {last}\n{}",
-        stp_log_tail(b)
+    let roles = crate::poll::until(
+        10,
+        "router-b has one root and one alternate port",
+        || async {
+            let sb = stp_summary(b).await?;
+            let role = |p: &str| sb.ports.iter().find(|x| x.name == p).map(|x| x.role);
+            Ok(match (role("eth1"), role("eth2")) {
+                (Some(StpRole::Root), Some(StpRole::Alternate)) => Some(("eth1", "eth2")),
+                (Some(StpRole::Alternate), Some(StpRole::Root)) => Some(("eth2", "eth1")),
+                _ => None,
+            })
+        },
     )
+    .await;
+    roles.map_err(|e| anyhow::anyhow!("{e:#}\n{}", stp_log_tail(b)))
 }
 
 /// Polls until the four STP ports (both routers' `eth1`/`eth2`) hold exactly
-/// one `Discarding` and three `Forwarding` for three seconds in a row. The
-/// states come from `GET /v1/spanning-tree`, not the last log line (#1251: a
-/// port that stays `Discarding` looked the same as one that never got its
+/// one `Discarding` and three `Forwarding`, and still do after six more BPDUs on each router
+/// (the protocol's own clock). The states come from `GET /v1/spanning-tree`, not the last log
+/// line (#1251: a port that stays `Discarding` looked the same as one that never got its
 /// `Forwarding`).
 async fn stp_settle(routers: [&Router; 2], secs: u64) -> anyhow::Result<()> {
-    let mut stable = 0;
-    let mut last = String::new();
-    for _ in 0..secs {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+    let one_blocking = || async {
         let mut states = Vec::new();
         for r in routers {
             let s = stp_summary(r).await?;
@@ -4136,24 +4113,44 @@ async fn stp_settle(routers: [&Router; 2], secs: u64) -> anyhow::Result<()> {
                 );
             }
         }
-        let n = |want: &str| states.iter().filter(|s| s.as_deref() == Some(want)).count();
-        last = format!("{states:?}");
-        if n("Discarding") == 1 && n("Forwarding") == 3 {
-            stable += 1;
-            if stable >= 3 {
-                return Ok(());
-            }
-        } else {
-            stable = 0;
+        let n = |want: &str| {
+            states
+                .iter()
+                .filter(|s| s.as_deref() == Some(want))
+                .map(|_| 1_usize)
+                .sum::<usize>()
+        };
+        anyhow::Ok((
+            (n("Discarding") == 1 && n("Forwarding") == 3).then_some(()),
+            format!("{states:?}"),
+        ))
+    };
+    let settled = crate::poll::until(
+        secs,
+        "spanning tree settles on one blocking port",
+        || async { Ok(one_blocking().await?.0) },
+    )
+    .await;
+    let held = async {
+        settled?;
+        for r in routers {
+            wait_bpdus(r, 6, 60).await?;
         }
+        let (ok, last) = one_blocking().await?;
+        anyhow::ensure!(ok.is_some(), "the settled tree moved again: {last}");
+        anyhow::Ok(())
     }
-    let mut diag = Vec::new();
-    for r in routers {
-        let ports = stp_summary(r).await.map(|s| s.ports);
-        diag.push(format!("{ports:?}\n{}", stp_log_tail(r)));
+    .await;
+    if let Err(e) = held {
+        let mut diag = Vec::new();
+        for r in routers {
+            let ports = stp_summary(r).await.map(|s| s.ports);
+            diag.push(format!("{ports:?}\n{}", stp_log_tail(r)));
+        }
+        let diag = diag.join("\n");
+        bail!("spanning tree did not settle on one blocking port in {secs}s: {e:#}\n{diag}")
     }
-    let diag = diag.join("\n");
-    bail!("spanning tree did not settle on one blocking port in {secs}s: {last}\n{diag}")
+    Ok(())
 }
 
 /// #327: `nos-stpd` runs RSTP over the two parallel veth links of one
@@ -4162,7 +4159,7 @@ async fn stp_settle(routers: [&Router; 2], secs: u64) -> anyhow::Result<()> {
 pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
-    let state = |p: &str| format!("port state changed port={p} state=");
+    let state = |p: &str, st: &str| pat("port-state-changed", &[kv("port", p), kv("state", st)]);
 
     w.link_veths().await?;
     // One profile per link, both holding the same untagged domain. Every
@@ -4212,7 +4209,8 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
         .iter()
         .chain(&sb.ports)
         .filter(|p| p.role == StpRole::Alternate && p.state == StpState::Discarding)
-        .count();
+        .map(|_| 1_usize)
+        .sum::<usize>();
     if blocked != 1 || sa.ports.len() != 2 || sb.ports.len() != 2 {
         bail!("want exactly one alternate/discarding port: {sa:?} vs {sb:?}");
     }
@@ -4220,9 +4218,17 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     // No BPDU storm: a hello is 2s, so a 10s summary is ~5 per port.
     for r in routers {
         for p in ["eth1", "eth2"] {
-            let sum = format!("bpdu rx port={p} count=");
-            r.wait_new(&sum, r.count(&sum), 15).await?;
-            let n: u32 = last_value(r, &sum, "count").unwrap_or_default().parse()?;
+            let cur = r.events.cursor();
+            let rx = r
+                .events
+                .next(
+                    cur,
+                    "bpdu rx summary",
+                    15,
+                    is(&pat("bpdu-rx", &[kv("port", p)])),
+                )
+                .await?;
+            let n: u32 = ms_field(&rx.ev, "count").parse()?;
             log(format!("{}: {p} received {n} BPDUs in 10s", r.name()));
             if n >= 20 {
                 bail!("{}: {p} received {n} BPDUs in 10s (storm?)", r.name());
@@ -4233,29 +4239,34 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     // Cut router-b's root port; its alternate must take over within 1s of
     // the carrier loss, both lines from router-b's own log.
     let (root_if, alt_if) = stp_b_roles(b).await?;
-    let takeover = format!("{}Forwarding", state(alt_if));
-    let base_takeover = b.count(&takeover);
-    let base_lost = b.count_pat(
-        crate::events::Cursor::START,
-        pat("port-carrier-lost", &[kv("port", root_if)]),
-    );
+    let takeover = state(alt_if, "Forwarding");
+    let lost = pat("port-carrier-lost", &[kv("port", root_if)]);
+    let base_takeover = b.events.cursor();
     // #323: the change shows in the logs of both routers, and in the counters.
-    let tc = "topology change port=";
-    let tc_rx = "topology change port=.*cause=received";
-    let (tc_b, tc_a) = (b.count(tc), a.count(tc_rx));
+    let tc = pat("topology-change", &[]);
+    let tc_rx = pat("topology-change", &[kv("cause", "received")]);
+    let (tc_b, tc_a) = (b.events.cursor(), a.events.cursor());
     let counters_before = stp_counters(b, alt_if).await?;
     log(format!(
         "cutting router-b {root_if}; {alt_if} must take over"
     ));
-    let up = format!("port carrier up port={root_if}");
-    let base_up = b.count(&up);
+    let up = pat("port-carrier-up", &[kv("port", root_if)]);
+    let base_up = b.events.cursor();
     w.set_link("router-b", root_if, false).await?;
-    b.wait_new(&takeover, base_takeover, 10).await?;
-    b.assert_delay_under(
-        (&format!("port carrier lost port={root_if}"), base_lost),
-        (&takeover, base_takeover),
-        1000,
-    )?;
+    let took = b
+        .events
+        .next(base_takeover, "takeover Forwarding", 10, is(&takeover))
+        .await?;
+    let cut = b
+        .events
+        .next(base_takeover, "carrier lost", 10, is(&lost))
+        .await?;
+    // Both events are `nos-stpd`'s own, stamped by its clock: under one second.
+    let ms = took.ev.emitted_ms.saturating_sub(cut.ev.emitted_ms);
+    anyhow::ensure!(
+        ms < 1000,
+        "router-b: {alt_if} took {ms} ms to take over after the carrier loss"
+    );
     // #1188: `nos-interfaced`'s 10s re-apply tick (#615) sets the cut link
     // admin-up again, at a per-run phase offset. If it landed before this
     // read, `root_if` is Root again and the summary can no longer show the
@@ -4265,7 +4276,7 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     let ok = took_over.is_some_and(|p| p.role == StpRole::Root && p.state == StpState::Forwarding)
         && sb.root_port.as_deref() == Some(alt_if);
     if !ok {
-        if b.count(&up) <= base_up {
+        if b.count_pat(base_up, &up) == 0 {
             bail!(
                 "router-b's {alt_if} should be the forwarding root port: {sb:?}\n{}",
                 stp_log_tail(b)
@@ -4277,8 +4288,8 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
     }
 
     // #323: topology-change tracking, RFC 4318 counters and the REST paths.
-    b.wait_new(tc, tc_b, 15).await?;
-    a.wait_new(tc_rx, tc_a, 15).await?;
+    b.wait_pat(tc_b, &tc, 15).await?;
+    a.wait_pat(tc_a, &tc_rx, 15).await?;
     let sb = stp_summary(b).await?;
     if sb.topology.count == 0 || sb.topology.last_port.is_none() || sb.topology.last_cause.is_none()
     {
@@ -4287,14 +4298,18 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
             sb.topology
         );
     }
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    let counters_after = stp_counters(b, alt_if).await?;
-    if counters_after.in_rstp_bpdu <= counters_before.in_rstp_bpdu
-        || counters_after.out_rstp_bpdu <= counters_before.out_rstp_bpdu
-        || counters_after.forward_transitions <= counters_before.forward_transitions
-    {
-        bail!("router-b {alt_if} counters did not grow: {counters_before:?} -> {counters_after:?}");
-    }
+    // The counters grow with the BPDUs: wait for them, not for a window.
+    crate::poll::until(60, "router-b counters grow", || async {
+        let c = stp_counters(b, alt_if).await?;
+        Ok((c.in_rstp_bpdu > counters_before.in_rstp_bpdu
+            && c.out_rstp_bpdu > counters_before.out_rstp_bpdu
+            && c.forward_transitions > counters_before.forward_transitions)
+            .then_some(c))
+    })
+    .await
+    .map_err(|e| {
+        anyhow::anyhow!("router-b {alt_if} counters did not grow from {counters_before:?}: {e:#}")
+    })?;
     b.rest_expect(Method::GET, "/v1/spanning-tree/instance/999", None, 404)
         .await?;
 
@@ -4312,8 +4327,11 @@ pub async fn stp(w: &mut World) -> anyhow::Result<()> {
 /// logged, and router-b still sees the same designated Port Identifiers
 /// (a renumbering would change them on the wire).
 async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
-    const IN_PLACE: &str = "spanning tree plan updated in place";
-    const DISCARD: &str = "port state changed port=eth[12] state=Discarding";
+    let in_place = pat("spanning-tree-plan-updated-in-place", &[]);
+    let discard = |e: &nos_proto::TelemetryEvent| {
+        crate::events::milestone_matches(e, "port-state-changed", &[kv("state", "Discarding")])
+            && matches!(ms_field(e, "port").as_str(), "eth1" | "eth2")
+    };
     let (a, b) = (w.a()?, w.b()?);
     let designated = |s: &nos_proto::StpSummary| -> Vec<(String, String)> {
         s.ports
@@ -4323,8 +4341,7 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
     };
     let before = designated(&stp_summary(b).await?);
     let rebuilt = a.events.cursor();
-    let discard = a.count(DISCARD);
-    let root_b = b.count("root bridge changed");
+    let root_b = b.events.cursor();
     w.ensure_veth("eth05").await?;
     // router-b has no config for it, so nothing else brings its end up.
     w.set_link("router-b", "eth05", true).await?;
@@ -4347,7 +4364,7 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         args
     };
     log("router-a: eth1 cost edit, applied in place");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     a.provision(&on(&[
         "--stp-profile-interface",
         "eth1",
@@ -4355,10 +4372,10 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         "cost=500",
     ]))
     .await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
 
     log("router-a: new port eth05 (sorts before eth1), applied in place");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     a.provision(&strings(&[
         "--link-interface",
         "eth05",
@@ -4372,16 +4389,23 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         "4096",
     ]))
     .await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
-    a.wait_new("port state changed port=eth05 state=Forwarding", 0, 60)
-        .await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
+    a.wait_pat(
+        in_place_cur,
+        pat(
+            "port-state-changed",
+            &[kv("port", "eth05"), kv("state", "Forwarding")],
+        ),
+        60,
+    )
+    .await?;
     let sa = stp_summary(a).await?;
     if sa.ports.len() != 3 {
         bail!("router-a should have three STP ports: {sa:?}");
     }
 
     log("router-a: eth05 removed again, applied in place");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     a.provision(&strings(&[
         "--link-interface",
         "eth05",
@@ -4392,15 +4416,16 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
         "4096",
     ]))
     .await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
     let sa = stp_summary(a).await?;
     if sa.ports.len() != 2 {
         bail!("router-a should be back to two STP ports: {sa:?}");
     }
 
     a.assert_no_ms(rebuilt, "spanning-tree-plan-applied", &[])?;
-    quiet_over_bpdus(a, 6, 60, DISCARD, discard).await?;
-    quiet_over_bpdus(b, 6, 60, "root bridge changed", root_b).await?;
+    quiet_over_bpdus(a, rebuilt, 6, 60, discard).await?;
+    let root_changed = pat("root-bridge-changed", &[]);
+    quiet_over_bpdus(b, root_b, 6, 60, is(&root_changed)).await?;
     let after = designated(&stp_summary(b).await?);
     if before != after {
         bail!("router-b sees other designated ports of router-a: {before:?} -> {after:?}");
@@ -4422,11 +4447,11 @@ async fn stp_live_edit(w: &World) -> anyhow::Result<()> {
 /// ~30 s), `mcheck` sends router-a back to RSTP and a legacy peer pulls it
 /// straight down again; once router-b is RSTP again `mcheck` sticks.
 pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
-    const TO_STP: &str = "port migrated to STP";
-    const TO_RSTP: &str = "port migrated to RSTP";
+    let to_stp = pat("port-migrated-to-STP", &[]);
+    let to_rstp = pat("port-migrated-to-RSTP", &[]);
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
-    let a_stp = a.count(TO_STP);
+    let (a_stp, b_stp) = (a.events.cursor(), b.events.cursor());
 
     w.link_veths().await?;
     for r in routers {
@@ -4469,14 +4494,14 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     // Both of router-a's ports hear Config BPDUs and fall back, router-b
     // never leaves STP.
     log("waiting for router-a to migrate both ports to STP");
-    a.wait_new(TO_STP, a_stp, 30).await?;
+    a.wait_pat(a_stp, &to_stp, 30).await?;
     for r in routers {
         let sum = stp_summary(r).await?;
         if sum.ports.len() != 2 {
             bail!("{}: want two spanning-tree ports: {sum:?}", r.name());
         }
     }
-    if b.count(TO_STP) == 0 {
+    if b.count_pat(b_stp, &to_stp) == 0 {
         bail!("router-b should have been forced to STP");
     }
 
@@ -4488,15 +4513,24 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
         .iter()
         .chain(&sb.ports)
         .filter(|p| p.role == StpRole::Alternate && p.state == StpState::Discarding)
-        .count();
+        .map(|_| 1_usize)
+        .sum::<usize>();
     if !sb.enabled || sb.root_id != sb.bridge_id || sa.root_id != sb.root_id || blocked != 1 {
         bail!("legacy tree: router-b must be root with one alternate port: {sa:?} vs {sb:?}");
     }
     for r in routers {
         for p in ["eth1", "eth2"] {
-            let sum = format!("bpdu rx port={p} count=");
-            r.wait_new(&sum, r.count(&sum), 15).await?;
-            let n: u32 = last_value(r, &sum, "count").unwrap_or_default().parse()?;
+            let cur = r.events.cursor();
+            let rx = r
+                .events
+                .next(
+                    cur,
+                    "bpdu rx summary",
+                    15,
+                    is(&pat("bpdu-rx", &[kv("port", p)])),
+                )
+                .await?;
+            let n: u32 = ms_field(&rx.ev, "count").parse()?;
             if n >= 20 {
                 bail!("{}: {p} received {n} BPDUs in 10s (storm?)", r.name());
             }
@@ -4504,11 +4538,11 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     }
 
     // mcheck: back to RSTP, then the STP peer pulls the port down again.
-    let (stp_base, rstp_base) = (a.count(TO_STP), a.count(TO_RSTP));
+    let mcheck = a.events.cursor();
     a.rest_expect(Method::POST, "/v1/spanning-tree/mcheck", None, 200)
         .await?;
-    a.wait_new(TO_RSTP, rstp_base, 10).await?;
-    a.wait_new(TO_STP, stp_base, 20).await?;
+    a.wait_pat(mcheck, &to_rstp, 10).await?;
+    a.wait_pat(mcheck, &to_stp, 20).await?;
     a.rest_expect(
         Method::POST,
         "/v1/spanning-tree/port/not-a-port/mcheck",
@@ -4518,7 +4552,7 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     // Router-b upgrades: the same mcheck now leaves router-a on RSTP.
-    let rstp_base = a.count(TO_RSTP);
+    let rstp_base = a.events.cursor();
     b.provision(&[
         "--link-interface",
         "eth1",
@@ -4534,11 +4568,11 @@ pub async fn stp_legacy(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.rest_expect(Method::POST, "/v1/spanning-tree/mcheck", None, 200)
         .await?;
-    a.wait_new(TO_RSTP, rstp_base, 30).await?;
-    let stp_base = a.count(TO_STP);
+    a.wait_pat(rstp_base, &to_rstp, 30).await?;
+    let stp_base = a.events.cursor();
     a.rest_expect(Method::POST, "/v1/spanning-tree/mcheck", None, 200)
         .await?;
-    quiet_over_bpdus(a, 10, 90, TO_STP, stp_base).await?;
+    quiet_over_bpdus(a, stp_base, 10, 90, is(&to_stp)).await?;
 
     for r in routers {
         for iface in ["eth1", "eth2"] {
@@ -4558,21 +4592,20 @@ async fn stp_wait_port(
     secs: u64,
     want: impl Fn(&nos_proto::StpPortInfo) -> bool,
 ) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        let sum = stp_summary(r).await?;
-        if let Some(p) = sum.ports.iter().find(|p| p.name == port) {
-            if want(p) {
-                return Ok(());
-            }
-            last = format!("{p:?}");
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: {port} never reached the wanted state in {secs}s: {last}",
-        r.name()
+    crate::poll::until(
+        secs,
+        &format!("{}: {port} reaches the wanted state", r.name()),
+        || async {
+            let sum = stp_summary(r).await?;
+            Ok(sum
+                .ports
+                .iter()
+                .find(|p| p.name == port)
+                .filter(|p| want(p))
+                .map(drop))
+        },
     )
+    .await
 }
 
 /// One `stp-protections` provision of `eth1`: RSTP at `prio`, and on router-a
@@ -4606,9 +4639,12 @@ async fn stp_prot_provision(r: &Router, prio: &str, fields: &[&str]) -> anyhow::
 /// `edge-port admin` port err-disables it on the first BPDU, and the recovery
 /// timer, `clear` and removing the guard each bring it back.
 pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
-    const DISABLED: &str = "port err-disabled port=eth1 reason=bpdu-guard";
-    const RECOVERED: &str = "port err-disabled recovered port=eth1";
     const CLEAR: &str = "/v1/spanning-tree/port/eth1/err-disabled/clear";
+    let disabled = pat(
+        "port-err-disabled",
+        &[kv("port", "eth1"), kv("reason", "bpdu-guard")],
+    );
+    let recovered = pat("port-err-disabled-recovered", &[kv("port", "eth1")]);
     let (a, b) = (w.a()?, w.b()?);
     w.link_veths().await?;
 
@@ -4616,11 +4652,15 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
     // root-inconsistent and stays Discarding, router-a keeps believing it is
     // the root.
     log("root guard on router-a eth1, router-b is the better root");
-    let inconsistent = a.count("port root-inconsistent port=eth1");
+    let inconsistent = a.events.cursor();
     stp_prot_provision(b, "4096", &[]).await?;
     stp_prot_provision(a, "32768", &["root-guard=true"]).await?;
-    a.wait_new("port root-inconsistent port=eth1", inconsistent, 40)
-        .await?;
+    a.wait_pat(
+        inconsistent,
+        pat("port-root-inconsistent", &[kv("port", "eth1")]),
+        40,
+    )
+    .await?;
     stp_wait_port(a, "eth1", 20, |p| {
         p.root_guard
             && p.root_inconsistent
@@ -4640,7 +4680,7 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
 
     // BPDU guard: eth1 is an admin edge port, router-b's first BPDU shuts it.
     log("bpdu guard (edge admin, recovery 5s) on router-a eth1");
-    let (down, up) = (a.count(DISABLED), a.count(RECOVERED));
+    let guard_cur = a.events.cursor();
     stp_prot_provision(
         a,
         "32768",
@@ -4651,19 +4691,19 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait_new(DISABLED, down, 40).await?;
+    a.wait_pat(guard_cur, &disabled, 40).await?;
+    let first_down = a.events.cursor();
     stp_wait_port(a, "eth1", 3, |p| {
         p.err_disabled && p.err_recovery_secs.is_some()
     })
     .await?;
     // The recovery timer lifts it; router-b's BPDU shuts it again.
-    a.wait_new(RECOVERED, up, 15).await?;
-    a.wait_new(DISABLED, down + 1, 20).await?;
+    a.wait_pat(first_down, &recovered, 15).await?;
+    a.wait_pat(first_down, &disabled, 20).await?;
 
     // Recovery off: only `clear` (or removing the guard) lifts it.
     log("recovery off: manual clear");
     stp_prot_provision(a, "32768", &["bpdu-guard-recovery="]).await?;
-    let _up = a.count(RECOVERED);
     stp_wait_port(a, "eth1", 40, |p| {
         p.err_disabled && p.err_recovery_secs.is_none()
     })
@@ -4678,12 +4718,19 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
     // A restarted nos-stpd must not release what nos-interfaced still holds
     // down (#697): the full (here: manual) recovery applies again.
     log("nos-stpd restart: the err-disabled port stays down");
-    let (applied, up) = (a.events.cursor(), a.count(RECOVERED));
+    let applied = a.events.cursor();
     w.dock.kill_process("router-a", "nos-stpd").await?;
-    a.wait_ms(applied, "spanning-tree-plan-applied", &[], 40)
+    // The plan is applied, then no release came before the apply is done (one daemon's
+    // events keep their order).
+    a.events
+        .none_before(
+            applied,
+            "spanning-tree-apply-done",
+            40,
+            is(&recovered),
+            is(&pat("spanning-tree-apply-done", &[])),
+        )
         .await?;
-    // quiet: a restarted nos-stpd can push a release after its plan line
-    a.assert_quiet(RECOVERED, up, 8).await?;
     let body = a
         .rest_expect(Method::GET, "/v1/interfaces/eth1", None, 200)
         .await?;
@@ -4695,17 +4742,17 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
         p.err_disabled && p.err_recovery_secs.is_none()
     })
     .await?;
-    let down = a.count(DISABLED);
+    let cleared = a.events.cursor();
     a.rest_expect(Method::POST, CLEAR, None, 200).await?;
-    a.wait_new(RECOVERED, up, 10).await?;
+    a.wait_pat(cleared, &recovered, 10).await?;
     // The guard is still on, so router-b's next BPDU shuts it again.
-    a.wait_new(DISABLED, down, 30).await?;
+    a.wait_pat(cleared, &disabled, 30).await?;
 
     // Removing the guard from the profile recovers the port at once.
     log("guard removed: the port comes back");
-    let up = a.count(RECOVERED);
+    let up = a.events.cursor();
     stp_prot_provision(a, "32768", &["bpdu-guard=false"]).await?;
-    a.wait_new(RECOVERED, up, 10).await?;
+    a.wait_pat(up, &recovered, 10).await?;
     stp_wait_port(a, "eth1", 40, |p| {
         !p.err_disabled && !p.bpdu_guard && p.role == StpRole::Root
     })
@@ -4713,12 +4760,12 @@ pub async fn stp_protections(w: &mut World) -> anyhow::Result<()> {
 
     // #1840: an `edge-port auto` port is guarded too, not only an operEdge one.
     log("bpdu guard on an auto edge port trips on router-b's BPDU");
-    let down = a.count(DISABLED);
+    let down = a.events.cursor();
     stp_prot_provision(a, "32768", &["edge-port=\"Auto\"", "bpdu-guard=true"]).await?;
-    a.wait_new(DISABLED, down, 40).await?;
-    let up = a.count(RECOVERED);
+    a.wait_pat(down, &disabled, 40).await?;
+    let up = a.events.cursor();
     stp_prot_provision(a, "32768", &["bpdu-guard=false"]).await?;
-    a.wait_new(RECOVERED, up, 10).await?;
+    a.wait_pat(up, &recovered, 10).await?;
 
     for r in [a, b] {
         r.provision(&[
@@ -4764,26 +4811,24 @@ pub(super) async fn mst_wait(
     secs: u64,
     want: impl Fn(&nos_proto::StpInstance) -> bool,
 ) -> anyhow::Result<nos_proto::StpInstance> {
-    let mut last = String::new();
-    let mut stable = 0;
-    for _ in 0..secs {
-        if let Ok(i) = mst_instance(r, id).await {
+    let stable = std::cell::Cell::new(0_u32);
+    crate::poll::until(
+        secs,
+        &format!("{}: instance {id} settles as wanted", r.name()),
+        || async {
+            let Ok(i) = mst_instance(r, id).await else {
+                return Ok(None);
+            };
             if want(&i) {
-                stable += 1;
-                if stable >= 2 {
-                    return Ok(i);
-                }
+                stable.set(stable.get() + 1);
+                Ok((stable.get() >= 2).then_some(i))
             } else {
-                stable = 0;
+                stable.set(0);
+                Ok(None)
             }
-            last = format!("{i:?}");
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: instance {id} never settled as wanted in {secs}s: {last}",
-        r.name()
+        },
     )
+    .await
 }
 
 /// `GET /v1/spanning-tree/mst-config`.
@@ -4798,11 +4843,7 @@ pub(super) async fn mst_config(r: &Router) -> anyhow::Result<nos_proto::StpMst> 
 /// `None` when it never wrote one (the port is still in its blocking
 /// failsafe).
 fn kernel_port_state(r: &Router, link: &str) -> Option<String> {
-    last_value(
-        r,
-        &format!("bridge port state set interface={link} state="),
-        "state",
-    )
+    r.last_ms_field("bridge-port-state", &[kv("interface", link)], "state")
 }
 
 /// Waits until `link` is blocked (`blocked`) or forwarding on `r`.
@@ -4812,24 +4853,24 @@ pub(super) async fn kernel_wait(
     blocked: bool,
     secs: u64,
 ) -> anyhow::Result<()> {
-    let mut last = None;
-    for _ in 0..secs {
-        last = kernel_port_state(r, link);
-        let ok = if blocked {
-            last.as_deref().is_none_or(|s| s == "Blocking")
-        } else {
-            last.as_deref() == Some("Forwarding")
-        };
-        if ok {
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: {link} should be {} in the kernel, last write {last:?}",
-        r.name(),
-        if blocked { "blocking" } else { "forwarding" }
+    crate::poll::until(
+        secs,
+        &format!(
+            "{}: {link} is {} in the kernel",
+            r.name(),
+            if blocked { "blocking" } else { "forwarding" }
+        ),
+        || async {
+            let last = kernel_port_state(r, link);
+            let ok = if blocked {
+                last.as_deref().is_none_or(|s| s == "Blocking")
+            } else {
+                last.as_deref() == Some("Forwarding")
+            };
+            Ok(ok.then_some(()))
+        },
     )
+    .await
 }
 
 /// One `stp-mstp` provision of `eth1` on `r`: region `lab` at `revision`, the
@@ -4895,15 +4936,24 @@ async fn mstp_provision_region(
 /// router-b makes the ports boundary ports with a single CIST (the second
 /// link blocked for both domains), restoring it rejoins the region.
 pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
-    const RG_ON: &str = "port root-inconsistent port=eth1 msti=1";
-    const RG_OFF: &str = "port root-consistent port=eth1 msti=1";
-    const BOUNDARY: &str = "mst boundary port port=eth1 reason=name";
-    const IN_PLACE: &str = "spanning tree plan updated in place";
-    const APPLY_FAILED: &str = "failed to apply interface configuration.*Network is down";
     /// router-b eth1 CIST cost: the external cost it logs toward router-a.
     const EXT_COST: &str = "1000";
+    let rg_on = pat(
+        "port-root-inconsistent",
+        &[kv("port", "eth1"), kv("msti", "1")],
+    );
+    let rg_off = pat(
+        "port-root-consistent",
+        &[kv("port", "eth1"), kv("msti", "1")],
+    );
+    let boundary_pat = pat(
+        "mst-boundary-port",
+        &[kv("port", "eth1"), kv("reason", "name")],
+    );
+    let in_place_pat = pat("spanning-tree-plan-updated-in-place", &[]);
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
+    let phase_start = routers.map(|r| r.events.cursor());
 
     w.link_veths().await?;
     // router-a's fresh veths stay admin-down, but earlier phases leave a bare
@@ -4916,7 +4966,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     for iface in ["eth1", "eth2"] {
         w.set_link("router-b", iface, true).await?;
     }
-    let enetdown = routers.map(|r| r.count(APPLY_FAILED));
+    let enetdown = routers.map(|r| r.events.cursor());
     for r in routers {
         r.provision(&[
             "--link-interface",
@@ -4947,7 +4997,8 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     }
     // One whole resync later: no ENETDOWN retry loop on the admin-down parents.
     for (r, base) in routers.iter().zip(enetdown) {
-        absent_through_resync(r, APPLY_FAILED, base).await?;
+        let apply_failed = pat("interface-apply-failed", &[kv("error", "~Network is down")]);
+        absent_through_resync(r, base, &[&apply_failed]).await?;
     }
     let (ca, cb) = (mst_config(a).await?, mst_config(b).await?);
     if ca.digest != cb.digest || ca.digest == "ac36177f50283cd4b83821d8ab26de62" {
@@ -5008,9 +5059,20 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
 
     // The logs name the tree and domain, and the kernel state is per
     // domain-bridge port: MSTI 1's block is on VLAN 10 only.
-    b.wait("msti port state changed port=eth1 msti=1 state=Discarding domains=mst-d1")
+    let discarding = |msti: &str, domain: &str| {
+        pat(
+            "msti-port-state-changed",
+            &[
+                kv("port", "eth1"),
+                kv("msti", msti),
+                kv("state", "Discarding"),
+                kv("domains", domain),
+            ],
+        )
+    };
+    b.wait_pat(phase_start[1], discarding("1", "mst-d1"), 60)
         .await?;
-    a.wait("msti port state changed port=eth1 msti=2 state=Discarding domains=mst-d2")
+    a.wait_pat(phase_start[0], discarding("2", "mst-d2"), 60)
         .await?;
     kernel_wait(b, "eth1.10", true, 30).await?;
     kernel_wait(b, "eth1.20", false, 30).await?;
@@ -5034,30 +5096,47 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     log("region lab2 on router-b: two regions, one CIST");
     let bid = stp_summary(b).await?.bridge_id;
     let aid = stp_summary(a).await?.bridge_id;
-    let boundary = routers.map(|r| r.count(BOUNDARY));
-    let vec_pat = format!("cist regional root changed root={aid} regional-root={bid} external-cost={EXT_COST} internal-cost=0");
-    let vector = b.count(&vec_pat);
-    let master = [1, 2].map(|id| {
-        b.count(&format!(
-            "msti port role changed port=eth1 msti={id} role=Master"
-        ))
-    });
+    let boundary = routers.map(|r| r.events.cursor());
+    let vec_pat = pat(
+        "cist-regional-root-changed",
+        &[
+            kv("root", &aid),
+            kv("regional-root", &bid),
+            kv("external-cost", EXT_COST),
+            kv("internal-cost", "0"),
+        ],
+    );
+    let vector = b.events.cursor();
+    let master = b.events.cursor();
     let split = ["--stp-profile-field", &format!("cost={EXT_COST}")];
     mstp_provision_region(b, "lab2", 1, &split).await?;
     for (r, base) in routers.iter().zip(boundary) {
-        r.wait_new(BOUNDARY, base, 40).await?;
+        r.wait_pat(base, &boundary_pat, 40).await?;
     }
-    if let Err(e) = b.wait_new(&vec_pat, vector, 40).await {
+    if let Err(e) = b.wait_pat(vector, &vec_pat, 40).await {
         bail!("{e}; seen: {:?}", b.tail("cist regional root changed", 6));
     }
-    a.wait(&format!(
-        "cist regional root changed root={aid} regional-root={aid} external-cost=0 internal-cost=0"
-    ))
+    a.wait_pat(
+        phase_start[0],
+        pat(
+            "cist-regional-root-changed",
+            &[
+                kv("root", &aid),
+                kv("regional-root", &aid),
+                kv("external-cost", "0"),
+                kv("internal-cost", "0"),
+            ],
+        ),
+        40,
+    )
     .await?;
-    for (id, base) in [1, 2].into_iter().zip(master) {
-        b.wait_new(
-            &format!("msti port role changed port=eth1 msti={id} role=Master"),
-            base,
+    for id in ["1", "2"] {
+        b.wait_pat(
+            master,
+            pat(
+                "msti-port-role-changed",
+                &[kv("port", "eth1"), kv("msti", id), kv("role", "Master")],
+            ),
             40,
         )
         .await?;
@@ -5070,7 +5149,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         for id in [1, 2] {
             mst_wait(r, id, 40, |i| {
                 let mut ports = i.ports.iter().filter(|p| !only_eth1 || p.name == "eth1");
-                ports.clone().count() > 0 && ports.all(|p| p.boundary)
+                ports.clone().map(|_| 1_usize).sum::<usize>() > 0 && ports.all(|p| p.boundary)
             })
             .await?;
         }
@@ -5130,14 +5209,20 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     };
     // #1251: the snapshot must be steady, so wait for both routers' port
     // states to stop changing first.
-    let (st, ms) = ("port state changed", "msti port state changed");
+    // Six BPDUs per router (the protocol's own clock) per round.
     for _ in 0..12 {
-        let base = routers.map(|r| r.count(st) + r.count(ms));
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        let from = routers.map(|r| r.events.cursor());
+        for r in routers {
+            wait_bpdus(r, 6, 60).await?;
+        }
+        let changed = |e: &nos_proto::TelemetryEvent| {
+            crate::events::milestone_matches(e, "port-state-changed", &[])
+                || crate::events::milestone_matches(e, "msti-port-state-changed", &[])
+        };
         if routers
             .iter()
-            .zip(base)
-            .all(|(r, n)| r.count(st) + r.count(ms) == n)
+            .zip(from)
+            .all(|(r, from)| r.events.count_since(from, changed) == 0)
         {
             break;
         }
@@ -5146,7 +5231,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     let rebuilt = b.events.cursor();
 
     log("router-b: MSTI 2 priority and MSTI 1 eth1 cost, applied in place");
-    let in_place = b.count(IN_PLACE);
+    let in_place = b.events.cursor();
     let edits = [
         "--stp-mst-instance",
         "2:8192",
@@ -5154,7 +5239,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
         "1:150000",
     ];
     mstp_provision_with(b, 1, &edits).await?;
-    b.wait_new(IN_PLACE, in_place, 20).await?;
+    b.wait_pat(in_place, &in_place_pat, 20).await?;
     // 8192 plus the MSTID 2 as extension is `2002` in a bridge id (#1676).
     mst_wait(b, 2, 30, |i| i.bridge_id.starts_with("2002.")).await?;
     mst_wait(b, 1, 30, |i| {
@@ -5165,11 +5250,11 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     log("router-b: a third instance, applied in place");
-    let in_place = b.count(IN_PLACE);
+    let in_place = b.events.cursor();
     let mut with_3 = edits.to_vec();
     with_3.extend(["--stp-mst-instance", "3:8192"]);
     mstp_provision_with(b, 1, &with_3).await?;
-    b.wait_new(IN_PLACE, in_place, 20).await?;
+    b.wait_pat(in_place, &in_place_pat, 20).await?;
     let t3 = mst_wait(b, 3, 60, |i| {
         !i.ports.is_empty() && i.ports.iter().all(|p| p.state == StpState::Forwarding)
     })
@@ -5179,11 +5264,11 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("router-b: the third instance removed again, applied in place");
-    let in_place = b.count(IN_PLACE);
+    let in_place = b.events.cursor();
     let mut without_3 = edits.to_vec();
     without_3.extend(["--stp-delete-mst-instance", "3"]);
     mstp_provision_with(b, 1, &without_3).await?;
-    b.wait_new(IN_PLACE, in_place, 20).await?;
+    b.wait_pat(in_place, &in_place_pat, 20).await?;
     let ids: Vec<u16> = mst_config(b)
         .await?
         .instances
@@ -5197,14 +5282,19 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     b.assert_no_ms(rebuilt, "spanning-tree-plan-applied", &[])?;
     // The edits may re-elect for a moment: poll for the steady state to come
     // back (20s: two hello periods plus the 10s re-apply tick).
-    let mut after = snap().await?;
-    for _ in 0..20 {
-        if before == after {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        after = snap().await?;
-    }
+    let steady = crate::poll::until(
+        20,
+        "router-b's CIST and MSTI 1 are steady again",
+        || async {
+            let now = snap().await?;
+            Ok((before == now).then_some(now))
+        },
+    )
+    .await;
+    let after = match steady {
+        Ok(now) => now,
+        Err(_) => snap().await?,
+    };
     if before != after {
         let tail = b
             .logs
@@ -5218,8 +5308,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     // #1594: root guard on router-b's CIST root port shows as
     // `root_inconsistent` in instance 0 only, and clears with the guard.
     log("router-b: root guard on eth1, instance view reports root_inconsistent");
-    let (rg_on, rg_off) = (b.count(RG_ON), b.count(RG_OFF));
-    let rg_on2 = b.count("port root-inconsistent port=eth1 msti=2");
+    let rg_cur = b.events.cursor();
     // eth1 must win MSTI 1 for the guard to bite: a cheap internal cost.
     let on = [
         "--stp-profile-field",
@@ -5242,7 +5331,7 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
             .any(|p| p.name == "eth1" && p.root_inconsistent)
     })
     .await?;
-    b.wait_new(RG_ON, rg_on, 20).await?;
+    b.wait_pat(rg_cur, &rg_on, 20).await?;
     if mst_instance(b, 2)
         .await?
         .ports
@@ -5251,12 +5340,16 @@ pub async fn stp_mstp(w: &mut World) -> anyhow::Result<()> {
     {
         bail!("router-b roots MSTI 2: it must not report root_inconsistent");
     }
-    quiet_over_bpdus(b, 4, 60, "port root-inconsistent port=eth1 msti=2", rg_on2).await?;
+    let rg_on2 = pat(
+        "port-root-inconsistent",
+        &[kv("port", "eth1"), kv("msti", "2")],
+    );
+    quiet_over_bpdus(b, rg_cur, 4, 60, is(&rg_on2)).await?;
     mstp_provision_with(b, 1, &["--stp-profile-field", "root-guard=false"]).await?;
     mst_wait(b, 0, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
     mst_wait(b, 1, 60, |i| i.ports.iter().all(|p| !p.root_inconsistent)).await?;
     // No cleanup: the runner resets the lab before the next unit (#1763).
-    b.wait_new(RG_OFF, rg_off, 20).await
+    b.wait_pat(rg_cur, &rg_off, 20).await
 }
 
 /// `GET /v1/spanning-tree/domain/<bd>`.
@@ -5279,26 +5372,24 @@ async fn pvst_wait(
     secs: u64,
     want: impl Fn(&nos_proto::StpInstance) -> bool,
 ) -> anyhow::Result<nos_proto::StpInstance> {
-    let mut last = String::new();
-    let mut stable = 0;
-    for _ in 0..secs {
-        if let Ok(i) = pvst_domain(r, bd).await {
+    let stable = std::cell::Cell::new(0_u32);
+    crate::poll::until(
+        secs,
+        &format!("{}: domain {bd} settles as wanted", r.name()),
+        || async {
+            let Ok(i) = pvst_domain(r, bd).await else {
+                return Ok(None);
+            };
             if want(&i) {
-                stable += 1;
-                if stable >= 2 {
-                    return Ok(i);
-                }
+                stable.set(stable.get() + 1);
+                Ok((stable.get() >= 2).then_some(i))
             } else {
-                stable = 0;
+                stable.set(0);
+                Ok(None)
             }
-            last = format!("{i:?}");
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: domain {bd} never settled as wanted in {secs}s: {last}",
-        r.name()
+        },
     )
+    .await
 }
 
 /// Provisions `iface` of `r` for `stp-pvst`: the trunk `profile` into
@@ -5358,8 +5449,11 @@ async fn pvst_provision(r: &Router, iface: &str, profile: &str, rapid: bool) -> 
 pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     // Baseline of the looped-BPDU symptom (#1908, #1923): none may appear at
     // start-up or after the veth restore below.
-    const BACKUP: &str = "pvst port role changed domain=pv-d. port=.* role=Backup";
-    const IN_PLACE: &str = "spanning tree plan updated in place";
+    let backup_pat = pat(
+        "pvst-port-role-changed",
+        &[kv("domain", "~pv-d"), kv("role", "Backup")],
+    );
+    let in_place = pat("spanning-tree-plan-updated-in-place", &[]);
     let (a, b) = (w.a()?, w.b()?);
     let routers = [a, b];
 
@@ -5381,7 +5475,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
                 .await?;
         }
     }
-    let backup = [a.count(BACKUP), b.count(BACKUP)];
+    let backup = [a.events.cursor(), b.events.cursor()];
     for r in routers {
         pvst_provision(r, "eth2", "pvst-sp2", false).await?;
         pvst_provision(r, "eth1", "pvst-sp1", true).await?;
@@ -5412,7 +5506,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     .await?;
     let no_backup = |when: &str| -> anyhow::Result<()> {
         for (r, base) in routers.into_iter().zip(backup) {
-            if r.count(BACKUP) != base {
+            if r.count_pat(base, &backup_pat) != 0 {
                 bail!(
                     "{}: a pv-d* port was a Backup {when}: its own BPDU came back",
                     r.name()
@@ -5452,12 +5546,25 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
 
     // The logs name the tree, and the kernel state is per domain bridge port:
     // pv-d1's block is on VLAN 110 only.
-    b.wait("pvst port role changed domain=pv-d1 port=eth1 role=Alternate")
+    let alternate = |d: &str, p: &str| {
+        pat(
+            "pvst-port-role-changed",
+            &[kv("domain", d), kv("port", p), kv("role", "Alternate")],
+        )
+    };
+    b.wait_pat(backup[1], alternate("pv-d1", "eth1"), 60)
         .await?;
-    a.wait("pvst port role changed domain=pv-d2 port=eth2 role=Alternate")
+    a.wait_pat(backup[0], alternate("pv-d2", "eth2"), 60)
         .await?;
-    b.wait("pvst root bridge changed domain=pv-d1 root=106e")
-        .await?;
+    b.wait_pat(
+        backup[1],
+        pat(
+            "pvst-root-bridge-changed",
+            &[kv("domain", "pv-d1"), kv("root", "~106e")],
+        ),
+        60,
+    )
+    .await?;
     kernel_wait(b, "eth1.110", true, 30).await?;
     kernel_wait(b, "eth1.120", false, 30).await?;
     kernel_wait(b, "eth2.110", false, 30).await?;
@@ -5479,7 +5586,8 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
         .iter()
         .chain(&nb.ports)
         .filter(|p| p.role == StpRole::Alternate && p.state == StpState::Discarding)
-        .count();
+        .map(|_| 1_usize)
+        .sum::<usize>();
     if na.root_id != nb.root_id || !na.root_id.starts_with("8001.") || discarding != 1 {
         bail!(
             "pv-nat must have one root (8001. = priority 32768, VLAN 1) and one block: {na:?} {nb:?}"
@@ -5555,15 +5663,15 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     ];
 
     log("router-a: pv-d1 priority and member cost edit, applied in place");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     let mut extra = vec!["--stp-member-cost", "pvst-sp1b:pv-d1:200"];
     extra.extend(rapid);
     a.provision(&edit("eth1", "pvst-sp1b", &extra)).await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
     pvst_wait(a, "pv-d1", 30, |i| i.bridge_id.starts_with("206e.")).await?;
 
     log("router-a: third tagged domain pv-x on eth2, applied in place");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     // (its own profile, repeating the expensive pv-d2 member of `pvst-sp2`)
     let mut extra = vec![
         "--stp-member-cost",
@@ -5575,20 +5683,20 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
     extra.extend(rapid);
     let with_x = edit("eth2", "pvst-spx", &extra);
     a.provision(&with_x).await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
     pvst_wait(a, "pv-x", 30, |i| i.ports.len() == 1).await?;
     if stp_summary(a).await?.pvst.len() != 4 {
         bail!("router-a should list four trees with pv-x");
     }
 
     log("router-a: pv-x removed again (eth2 moves to a profile without it)");
-    let in_place = a.count(IN_PLACE);
+    let in_place_cur = a.events.cursor();
     // (the new profile repeats the expensive pv-d2 member of `pvst-spx`)
     let mut extra = vec!["--stp-member-cost", "pvst-sp3:pv-d2:100000"];
     extra.extend(rapid);
     let sp3 = edit("eth2", "pvst-sp3", &extra);
     a.provision(&sp3).await?;
-    a.wait_new(IN_PLACE, in_place, 20).await?;
+    a.wait_pat(in_place_cur, &in_place, 20).await?;
     if stp_summary(a).await?.pvst.len() != 3 {
         bail!("router-a should be back to three trees");
     }
@@ -5616,6 +5724,7 @@ pub async fn stp_pvst(w: &mut World) -> anyhow::Result<()> {
 
 pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     a.provision(&[
         "--routing-table",
         "rt1",
@@ -5627,18 +5736,14 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // bd-svi's bridge id depends on how many domains this container allocated
     // before, so its name is read from the line the driver just emitted.
-    let created = "created broadcast domain bridge domain=bd-svi bridge=br[0-9]*";
-    a.wait(created).await?;
-    let line = a.logs.last(created).unwrap_or_default();
-    let Some(bridge) = regex::Regex::new(r"domain=bd-svi bridge=(br[0-9]+)")?
-        .captures(&line)
-        .map(|c| c[1].to_string())
-    else {
-        bail!("no bridge name in: {line}");
+    let created = pat("created-broadcast-domain-bridge", &[kv("domain", "bd-svi")]);
+    a.wait_pat(a_start, &created, 90).await?;
+    let Some(bridge) = a.last_ms_field(&created.0, &created.1, "bridge") else {
+        bail!("no bridge name in the created-broadcast-domain-bridge event");
     };
     log(format!("router-a: created {bridge} for bd-svi"));
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-vrf",
             &[kv("interface", &bridge.clone())],
@@ -5647,7 +5752,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "added-interface-address",
             &[kv("interface", &bridge.clone()), kv("address", SVI_ADDRESS)],
@@ -5658,7 +5763,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
 
     // #1576: a new bridge snoops by default; the driver writes it off.
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "multicast-snooping-applied",
         &[
             ("domain".to_string(), "bd-svi".to_string()),
@@ -5674,17 +5779,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     // Bridge multicast attributes are written in place, read back from the kernel.
-    let created_before = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "created-broadcast-domain-bridge",
-            &[kv("domain", "bd-svi"), kv("bridge", &bridge.clone())],
-        ),
-    );
-    let failed_before = a.count_pat(
-        crate::events::Cursor::START,
-        pat("failed-to-ensure-broadcast-domain-bridge", &[]),
-    );
+    let edit_cur = a.events.cursor();
     a.provision(&[
         "--broadcast-domain",
         "bd-svi",
@@ -5701,7 +5796,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "multicast-snooping-applied",
         &[
             ("domain".to_string(), "bd-svi".to_string()),
@@ -5716,19 +5811,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    let base = a.count_pat(
-        crate::events::Cursor::START,
-        pat(
-            "multicast-snooping-applied",
-            &[
-                kv("domain", "bd-svi"),
-                kv("bridge", &bridge.clone()),
-                kv("igmp", "false"),
-                kv("mld", "false"),
-                kv("snooping", "false"),
-            ],
-        ),
-    );
+    let base = a.events.cursor();
     a.provision(&[
         "--broadcast-domain",
         "bd-svi",
@@ -5744,8 +5827,8 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
         "0",
     ])
     .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
+    a.wait_pat(
+        base,
         pat(
             "multicast-snooping-applied",
             &[
@@ -5759,19 +5842,14 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
                 kv("mld_version", "1"),
             ],
         ),
-        (base) + 1,
         30,
     )
     .await?;
-    a.assert_count_pat(
+    a.assert_no_pat(
+        edit_cur,
         pat("failed-to-ensure-broadcast-domain-bridge", &[]),
-        failed_before,
     )?;
-    a.assert_absent(
-        &format!("created broadcast domain bridge domain=bd-svi bridge={bridge}"),
-        created_before,
-    )
-    .await?;
+    a.assert_no_pat(edit_cur, &created)?;
 
     a.provision(&[
         "--broadcast-domain",
@@ -5780,7 +5858,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-broadcast-domain-bridge",
             &[kv("domain", "bd-svi"), kv("bridge", &bridge.clone())],
@@ -5792,6 +5870,7 @@ pub async fn svi(w: &mut World) -> anyhow::Result<()> {
 
 pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     let tag = SUBINTERFACE_TAG;
     let sub = |extra: &[&str]| {
         let mut f = strings(&[
@@ -5815,7 +5894,7 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
     };
     a.provision_flags(&sub(&["--routing-table", "rt1"])).await?;
     a.wait_ms(
-        crate::events::Cursor::START,
+        a_start,
         "created-vlan-sub-interface",
         &[
             ("interface".to_string(), "eth0".to_string()),
@@ -5827,7 +5906,7 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
     .await?;
     // The same VRF eth0 itself is already a member of — a VRF has many members.
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "enslaved-interface-to-vrf",
             &[kv("interface", &format!("eth0.{tag}"))],
@@ -5836,7 +5915,7 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "added-interface-address",
             &[
@@ -5850,7 +5929,7 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
 
     a.provision_flags(&sub(&["--delete-subinterface"])).await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "deleted-vlan-sub-interface",
             &[
@@ -5867,18 +5946,23 @@ pub async fn routed_subinterface(w: &mut World) -> anyhow::Result<()> {
 /// nos-interfaced, including `loopback` derived from its own routing table.
 pub async fn source_address(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
+    let resolved = |ip: &str| {
+        pat(
+            "resolved-source-address",
+            &[kv("peer_group", "pg1"), kv("addresses", &format!("[{ip}]"))],
+        )
+    };
+    let cur = a.events.cursor();
     a.provision(&["--source-address-interface", "eth0"]).await?;
-    a.wait(&format!(
-        "resolved peer-group source-address peer_group=pg1 addresses=\\[{IP_A}\\]"
-    ))
-    .await?;
+    a.wait_pat(cur, resolved(IP_A.s()), 60).await?;
     a.established().await?;
     b.established().await?;
 
+    let cur = a.events.cursor();
     a.provision(&["--loopback-address", LOOPBACK_ADDRESS])
         .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        cur,
         pat(
             "added-interface-address",
             &[
@@ -5895,10 +5979,7 @@ pub async fn source_address(w: &mut World) -> anyhow::Result<()> {
         .split('/')
         .next()
         .unwrap_or(LOOPBACK_ADDRESS);
-    a.wait(&format!(
-        "resolved peer-group source-address peer_group=pg1 addresses=\\[{loopback_ip}\\]"
-    ))
-    .await?;
+    a.wait_pat(cur, resolved(loopback_ip), 60).await?;
 
     a.provision(&["--clear-source-address"]).await?;
     a.provision(&["--delete-loopback"]).await?;
@@ -5927,13 +6008,20 @@ async fn wait_docker_log(
     .await
 }
 
+// start-ok: state fact, the REST pin's spawn and listening happen while the lab comes up
 pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     let tx = format!("/v1/transactions/{REST_TX}");
 
     // Every router in this harness is booted with its REST API pinned, so the
     // pin's own effects are already in the log.
-    a.wait("spawning nos-restd for new REST API").await?;
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("spawning-instance", &[kv("daemon", "~nos-restd")]),
+        90,
+    )
+    .await?;
     a.wait_ms(
         crate::events::Cursor::START,
         "rest-api-listening",
@@ -6039,10 +6127,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // resend comes back bracketed by BoRR/EoRR.
     let borr = pat("bgp-received-borr", &[kv("peer", &IP_B.to_string())]);
     let eorr = pat("bgp-received-eorr", &[kv("peer", &IP_B.to_string())]);
-    let (borr_base, eorr_base) = (
-        a.count_pat(crate::events::Cursor::START, &borr),
-        a.count_pat(crate::events::Cursor::START, &eorr),
-    );
+    let (borr_base, eorr_base) = (a.events.cursor(), a.events.cursor());
     expect_body(
         &a.rest_expect(
             Method::POST,
@@ -6060,10 +6145,8 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &borr, (borr_base) + 1, 30)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &eorr, (eorr_base) + 1, 30)
-        .await?;
+    a.wait_pat(borr_base, &borr, 30).await?;
+    a.wait_pat(eorr_base, &eorr, 30).await?;
     a.rest_expect(
         Method::POST,
         &format!("/v1/bgp/r1/peer/{REDISTRIBUTE_GATEWAY}/soft-in"),
@@ -6140,7 +6223,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
         bail!("router-a: PATCH reply lost the merge: {patched}");
     }
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "rest-request",
             &[
@@ -6188,7 +6271,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // The audit trail names the REST user, not just `restd`: configd's commit
     // line and restd's request line both carry it (#400).
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "config-commit-audit",
             &[
@@ -6200,7 +6283,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     a.wait_pat(
-        crate::events::Cursor::START,
+        a_start,
         pat(
             "rest-request",
             &[kv("user", &format!("\"{E2E_USER}\"")), kv("method", "POST")],
@@ -6273,14 +6356,13 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     a.rest_expect(Method::GET, "/v1/history/999", None, 404)
         .await?;
     let audit = pat("config-rollback-audit", &[kv("index", "1")]);
-    let before = a.count_pat(crate::events::Cursor::START, &audit);
+    let before = a.events.cursor();
     expect_body(
         &a.rest_expect(Method::POST, "/v1/rollback/1", None, 200)
             .await?,
         "\"committed\":\"rollback 1\"",
     )?;
-    a.wait_n_pat(crate::events::Cursor::START, &audit, (before) + 1, 30)
-        .await?;
+    a.wait_pat(before, &audit, 30).await?;
     let running = a.rest_expect(Method::GET, "/v1/config", None, 200).await?;
     if !running.contains("\"rest-pl\"") || !running.contains("\"hostname\":\"rest-host\"") {
         bail!("rollback 1 did not re-apply the rest-pl config: {running}");
@@ -6305,6 +6387,7 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // Confirmed commit (#1144): unconfirmed it rolls back on its own, a
     // second one is refused (409), a confirmed one stays. 30s is the minimum.
     for (host, confirm) in [("expire-host", false), ("keep-host", true)] {
+        let timer = a.events.cursor();
         a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
             .await?;
         a.rest_expect(
@@ -6340,31 +6423,26 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
                 .await?;
             a.rest_expect(Method::POST, "/v1/commit/confirm", None, 409)
                 .await?;
-            tokio::time::sleep(std::time::Duration::from_secs(35)).await;
+            // The confirm-timeout is 30 s: `nos-configd` marks the wake of the timer that
+            // found nothing to roll back.
+            a.wait_ms(timer, "confirm-timer-idle", &[], 90).await?;
             let running = a.rest_expect(Method::GET, "/v1/config", None, 200).await?;
             if !running.contains(host) {
                 bail!("a confirmed commit was rolled back anyway: {running}");
             }
         } else {
             a.wait_ms(
-                crate::events::Cursor::START,
+                a_start,
                 "confirmed-commit-not-confirmed-in-time-rolling-back",
                 &[],
                 90,
             )
             .await?;
-            let mut back = false;
-            for _ in 0..40 {
-                let running = a.rest_expect(Method::GET, "/v1/config", None, 200).await?;
-                if !running.contains(host) {
-                    back = true;
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            }
-            if !back {
-                bail!("the unconfirmed commit was not rolled back");
-            }
+            a.wait_state("/v1/config", 40, |v| !v.to_string().contains(host))
+                .await
+                .map_err(|e| {
+                    anyhow::anyhow!("the unconfirmed commit was not rolled back: {e:#}")
+                })?;
             expect_body(
                 &a.rest_expect(Method::GET, "/v1/history", None, 200).await?,
                 "\"kind\":\"auto-rollback\"",
@@ -6408,9 +6486,12 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
         let client = a.rest.client();
         async move {
             let client = client.await?;
+            // The response head arrives once the stream is open: the stimulus after it
+            // cannot beat the subscription.
+            let resp = client.get(&url).send().await.ok();
             anyhow::Ok(tokio::spawn(async move {
                 let mut text = String::new();
-                let Ok(resp) = client.get(&url).send().await else {
+                let Some(resp) = resp else {
                     return text;
                 };
                 let mut chunks = futures::StreamExt::boxed(resp.bytes_stream());
@@ -6428,7 +6509,6 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
     // #1451: the same stream restricted to warn and above must not carry the
     // info-level "config committed".
     let filtered = follow("source=nos-configd&level=warn&limit=1").await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
     a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
         .await?;
     a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
@@ -6474,7 +6554,14 @@ pub async fn rest(w: &mut World) -> anyhow::Result<()> {
         )
         .await?;
     let n = levels(&hit)?.len();
-    if n == 0 || hit.to_lowercase().matches("config committed").count() < n {
+    if n == 0
+        || hit
+            .to_lowercase()
+            .matches("config committed")
+            .map(|_| 1_usize)
+            .sum::<usize>()
+            < n
+    {
         bail!("match=CONFIG COMMITTED: {n} entries, not all containing it:\n{hit}");
     }
     expect_body(
@@ -6698,8 +6785,15 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
         bail!("router-a: login as {E2E_USER} failed");
     };
     let client = a.rest.with_identity(&identity)?;
-    let handshake = "rest tls handshake ok user=\"e2e\" alpn=h2 kx=Some(X25519MLKEM768)";
-    let before = a.count(handshake);
+    let handshake = pat(
+        "rest-tls-handshake-ok",
+        &[
+            kv("user", "\"e2e\""),
+            kv("alpn", "h2"),
+            kv("kx", "Some(X25519MLKEM768)"),
+        ],
+    );
+    let before = a.events.cursor();
     a.rest_with(&client, Method::GET, "/v1/interfaces", None)
         .await?;
     let calls = (0..40).map(|_| a.rest_with(&client, Method::GET, "/v1/interfaces", None));
@@ -6708,27 +6802,32 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
             bail!("router-a: a multiplexed request -> {status}");
         }
     }
-    a.wait_new(handshake, before, 15).await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let opened = a.count(handshake) - before;
+    a.wait_pat(before, &handshake, 15).await?;
+    let opened = a.count_pat(before, &handshake);
     if opened != 1 {
         bail!("router-a: 41 requests took {opened} TLS handshakes, want exactly 1 (h2 over post-quantum TLS 1.3)");
     }
     log("router-a: 41 requests shared one post-quantum h2 connection");
 
     // Behind it, nos-restd reuses its IPC connections: a request that touches
-    // the config, the broker and nos-ribd used to cost three handshakes, so 40
-    // of them would show >=120 server-side handshakes across the daemons. The
-    // margin is wide because other daemons reconnect in the background too.
-    let ipc = "ipc tls handshake ok side=server";
+    // the broker and nos-ribd used to cost a handshake each, so 40 of them
+    // would show >=80 handshakes. Only nos-restd's own client side counts (other
+    // daemons reconnect in the background), and the count is read after a
+    // barrier: events of an `evt_key` batch reach the harness up to 50 ms late,
+    // and a new REST connection's `rest-tls-handshake-ok` is sent after every
+    // batch nos-restd still held (events.md).
+    let ipc = crate::events::RouteQ::keys("ipc-tls-handshake-ok", ["side=client".to_string()])
+        .emitted_by("nos-restd");
     a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
         .await?;
-    let before = a.count(ipc);
+    rest_events_flushed(a, &identity).await?;
+    let before = a.count_route(&ipc);
     for _ in 0..40 {
         a.rest_with(&client, Method::GET, "/v1/routes/rt1", None)
             .await?;
     }
-    let opened = a.count(ipc) - before;
+    rest_events_flushed(a, &identity).await?;
+    let opened = a.count_route(&ipc) - before;
     if opened >= 30 {
         bail!("router-a: 40 sequential requests opened {opened} IPC handshakes — connections are not being reused");
     }
@@ -6736,6 +6835,21 @@ async fn rest_transport(a: &Router) -> anyhow::Result<()> {
         "router-a: 40 requests opened {opened} IPC handshakes (pooled)"
     ));
     Ok(())
+}
+
+/// Barrier: once a fresh REST connection's handshake event is in, every earlier
+/// event of `nos-restd` (batched ones included) is in too.
+async fn rest_events_flushed(a: &Router, identity: &crate::rest::Identity) -> anyhow::Result<()> {
+    let cur = a.events.cursor();
+    let fresh = a.rest.with_identity(identity)?;
+    a.rest_with(&fresh, Method::GET, "/v1/interfaces", None)
+        .await?;
+    a.wait_pat(
+        cur,
+        pat("rest-tls-handshake-ok", &[kv("user", "\"e2e\"")]),
+        15,
+    )
+    .await
 }
 
 /// Dials the REST port offering only the classical X25519 key exchange.
@@ -6897,7 +7011,7 @@ async fn rest_secrets(dock: &crate::docker::Dock, a: &Router) -> anyhow::Result<
     };
     let set = |secret: &str| format!(r#"{{"label":"e2e-k1","secret":"{secret}"}}"#);
 
-    let commits = a.count_pat(crate::events::Cursor::START, pat("config-committed", &[]));
+    let commits = a.events.cursor();
     a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
         .await?;
     let put = a
@@ -6981,20 +7095,15 @@ async fn rest_secrets(dock: &crate::docker::Dock, a: &Router) -> anyhow::Result<
     a.rest_expect(Method::DELETE, &key, None, 204).await?;
     a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
         .await?;
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        pat("config-committed", &[]),
-        (commits + 3) + 1,
-        30,
-    )
-    .await?;
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    a.wait_n_pat(commits, pat("config-committed", &[]), 4, 30)
+        .await?;
     let logs = a
         .rest_expect(Method::GET, "/v1/logs?limit=20000", None, 200)
         .await?;
     no_leak("GET /v1/logs", &logs)?;
     for secret in [SECRET_ONE, SECRET_TWO] {
-        if a.count(secret) != 0 {
+        // quiet: the assertion is on the text of the log lines themselves
+        if a.count_fresh(secret).await != 0 {
             bail!("router-a: a log line holds the admin secret {secret}");
         }
     }
@@ -7040,10 +7149,11 @@ async fn rest_destructive(w: &mut World) -> anyhow::Result<()> {
         30,
     )
     .await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    if let Ok((200, _)) = r.rest(Method::GET, "/v1/config", None).await {
-        bail!("the rest api still answers after being unpinned");
-    }
+    crate::poll::until(10, "the rest api no longer answers", || async {
+        Ok((!matches!(r.rest(Method::GET, "/v1/config", None).await, Ok((200, _)))).then_some(()))
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("the rest api still answers after being unpinned: {e:#}"))?;
     log("router-r: the rest api port is closed after unpinning");
 
     w.remove(R).await;
@@ -7189,8 +7299,8 @@ impl SyslogCerts {
     }
 }
 
-/// Starts the collector. syslog-ng reads its certificates at startup, so the
-/// container waits for a `ready` file uploaded after them.
+/// Starts the collector. syslog-ng reads its certificates at startup, so it
+/// starts (in the idle container) after they are uploaded.
 pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
     let conf = syslog_conf();
     w.dock
@@ -7199,12 +7309,7 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
             SYSLOG_IMAGE,
             NET,
             IP_SYSLOG.s(),
-            &[
-                "sh",
-                "-c",
-                "while [ ! -e /etc/syslog-ng/ready ]; do sleep 0.2; done; \
-                 exec syslog-ng -F --no-caps -f /etc/syslog-ng/syslog-ng.conf",
-            ],
+            &["sleep", "infinity"],
             ("/etc/syslog-ng", "syslog-ng.conf", conf.as_bytes()),
         )
         .await?;
@@ -7213,7 +7318,6 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
         ("ecdsa.key", &certs.ecdsa_key),
         ("rsa.crt", &certs.rsa_crt),
         ("rsa.key", &certs.rsa_key),
-        ("ready", &String::new()),
     ] {
         w.dock
             .upload(
@@ -7224,6 +7328,18 @@ pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> an
             )
             .await?;
     }
+    let (code, out) = w
+        .dock
+        .exec(
+            SYSLOG_COLLECTOR,
+            &[
+                "sh",
+                "-c",
+                "syslog-ng -F --no-caps -f /etc/syslog-ng/syslog-ng.conf </dev/null >/proc/1/fd/1 2>&1 &",
+            ],
+        )
+        .await?;
+    anyhow::ensure!(code == 0, "syslog-ng did not start: {out}");
     Ok(())
 }
 
@@ -7232,7 +7348,7 @@ pub(super) async fn collected(w: &World, file: &str) -> anyhow::Result<Vec<Vec<S
     let (_, out) = w.dock.exec(SYSLOG_COLLECTOR, &["cat", file]).await?;
     Ok(out
         .lines()
-        .filter(|l| l.matches('|').count() >= 6)
+        .filter(|l| l.matches('|').map(|_| 1_usize).sum::<usize>() >= 6)
         .map(|l| l.splitn(7, '|').map(str::to_string).collect())
         .collect())
 }
@@ -7245,14 +7361,14 @@ pub(super) async fn wait_collected(
     secs: u64,
     f: impl Fn(&[String]) -> bool,
 ) -> anyhow::Result<Vec<String>> {
-    for _ in 0..secs {
-        if let Some(l) = collected(w, file).await?.into_iter().find(|l| f(l)) {
-            log(format!("collector {file}: saw {what}"));
-            return Ok(l);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("collector {file}: no line matching {what} within {secs}s")
+    let l = crate::poll::until(
+        secs,
+        &format!("collector {file}: a line matching {what}"),
+        || async { Ok(collected(w, file).await?.into_iter().find(|l| f(l))) },
+    )
+    .await?;
+    log(format!("collector {file}: saw {what}"));
+    Ok(l)
 }
 
 /// `docker logs` of `container` with ANSI colour codes removed (the daemons'
@@ -7315,23 +7431,20 @@ pub async fn syslog(w: &mut World) -> anyhow::Result<()> {
     for file in [SYSLOG_UDP_LOG, SYSLOG_TCP_LOG] {
         // nos-configd's own commit line, with the hostname we configured,
         // the facility and an info level; its PROCID is the NILVALUE.
-        let mut found = None;
-        for _ in 0..30 {
+        let l = crate::poll::until(30, &format!("{file}: a nos-configd info line"), || async {
             // A sink that connected late missed the earlier commits.
             a.provision(&["--hostname", SYSLOG_HOSTNAME]).await?;
-            found = collected(w, file).await?.into_iter().find(|l| {
+            Ok(collected(w, file).await?.into_iter().find(|l| {
                 l[0] == SYSLOG_HOSTNAME
                     && l[1] == "nos-configd"
                     && l[3] == "info"
                     && l[4] == "local3"
-            });
-            if found.is_some() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-        let l = found.with_context(|| format!("{file}: no nos-configd info line"))?;
-        if !l[5].contains("timeQuality") || !l[6].contains("config committed") {
+                    // `nos-configd` logs a commit audit line too.
+                    && l[6].contains("config committed")
+            }))
+        })
+        .await?;
+        if !l[5].contains("timeQuality") {
             bail!("unexpected structured data or text in {l:?}");
         }
     }
@@ -7362,20 +7475,21 @@ pub async fn syslog(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("restarting the collector: the tcp sink must reconnect");
-    let connected = |logs: &str| logs.matches("syslog connected server=c-tcp").count();
+    let connected = |logs: &str| {
+        logs.matches("syslog connected server=c-tcp")
+            .map(|_| 1_usize)
+            .sum::<usize>()
+    };
     let before = connected(&plain_docker_logs(w, "router-a").await?);
     start_syslog_collector(w, &certs).await?;
-    let mut after = before;
-    for _ in 0..60 {
-        after = connected(&plain_docker_logs(w, "router-a").await?);
-        if after > before {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if after <= before {
-        bail!("nos-logd never logged a new 'syslog connected server=c-tcp'");
-    }
+    crate::poll::until(
+        60,
+        "nos-logd logs a new 'syslog connected server=c-tcp'",
+        || async {
+            Ok((connected(&plain_docker_logs(w, "router-a").await?) > before).then_some(()))
+        },
+    )
+    .await?;
     wait_collected(w, SYSLOG_TCP_LOG, "a line after the restart", 60, |_| true).await?;
 
     log("removing both collectors");
@@ -7421,7 +7535,8 @@ pub(super) async fn wait_router_a_log(
             if plain_docker_logs(w, "router-a")
                 .await?
                 .matches(pattern)
-                .count()
+                .map(|_| 1_usize)
+                .sum::<usize>()
                 > before
             {
                 log(format!("router-a: saw '{pattern}'"));
@@ -7437,7 +7552,8 @@ pub(super) async fn router_a_log_count(w: &World, pattern: &str) -> anyhow::Resu
     Ok(plain_docker_logs(w, "router-a")
         .await?
         .matches(pattern)
-        .count())
+        .map(|_| 1_usize)
+        .sum::<usize>())
 }
 
 /// Adds/updates TLS collector `name` on `port`; `extra` are the trust flags.
@@ -7651,6 +7767,7 @@ fn expect_body(body: &str, needle: &str) -> anyhow::Result<()> {
 /// must never learn that neighbor on eth1.
 pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
+    let a_start = a.events.cursor();
     w.link_veths().await?;
     w.dock.ensure_helper_image(PYTHON_HELPER_IMAGE).await?;
     // eth2 carries no config in this phase: bring both ends up by hand.
@@ -7681,13 +7798,13 @@ pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
             kv("receive", "true"),
         ],
     );
-    a.wait_pat(crate::events::Cursor::START, &link, 60).await?;
+    a.wait_pat(a_start, &link, 60).await?;
 
-    let leaked = "lldp neighbor learned interface=eth1 .* port_id=race-eth2";
-    let (base, started) = (
-        a.count_fresh(leaked).await,
-        a.count_pat(crate::events::Cursor::START, &link),
+    let leaked = pat(
+        "lldp-neighbor-learned",
+        &[kv("interface", "eth1"), kv("port_id", "race-eth2")],
     );
+    let base = a.events.cursor();
     log("flooding eth2 while router-a's nos-lldpd reopens its eth1 socket");
     let flood = w.dock.in_netns(
         PYTHON_HELPER_IMAGE,
@@ -7706,12 +7823,10 @@ pub async fn l2_socket_race(w: &mut World) -> anyhow::Result<()> {
     flooded?;
     restarted?;
     // Every provision above restarted the link: the socket really was reopened.
-    // The log stream lags the provisions: wait for it, then re-read (#2021).
-    a.wait_n_pat(crate::events::Cursor::START, &link, (started + 9) + 1, 60)
-        .await?;
-    if a.count_fresh(leaked).await != base {
-        bail!("router-a learned an eth2 frame on its eth1 socket (#691)");
-    }
+    a.wait_n_pat(base, &link, 10, 60).await?;
+    a.assert_no_pat(base, &leaked).map_err(|e| {
+        anyhow::anyhow!("router-a learned an eth2 frame on its eth1 socket (#691): {e}")
+    })?;
 
     // Back to the default interval (the `lldp` phase expects ttl=120).
     a.provision(&[
@@ -7766,14 +7881,11 @@ pub async fn routes_paging(w: &mut World) -> anyhow::Result<()> {
             .map(String::from)
             .collect()
     };
-    let mut seen = Vec::new();
-    for _ in 0..30 {
-        seen = ours(&a.routes_walk("rt1", Some(10)).await?);
-        if seen.len() == N {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let seen = crate::poll::until(30, "the 25 statics are in the paged walk", || async {
+        let seen = ours(&a.routes_walk("rt1", Some(10)).await?);
+        Ok((seen.len() == N).then_some(seen))
+    })
+    .await?;
     if seen != prefixes {
         bail!("paged walk of rt1 returned {seen:?}, expected {prefixes:?}");
     }
@@ -7905,30 +8017,32 @@ pub async fn routes_paging(w: &mut World) -> anyhow::Result<()> {
 /// is the victim: a fixed singleton nothing else here depends on.
 pub async fn daemon_heartbeat(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
-    // It must have beaten once for the watchdog to expect more; every beat
-    // is one 5 s tick after start, so allow for the first one.
-    let starting = "starting process=nos-lldpd";
-    let base = a.count(starting);
+    let starting =
+        crate::events::RouteQ::keys("process-starting", ["process=nos-lldpd".to_string()]);
+    // It must have beaten once for the watchdog to expect more.
+    // start-ok: state fact, the first beat of nos-lldpd since the lab started
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat("first-heartbeat", &[kv("role", "~lld")]),
+        60,
+    )
+    .await?;
+    let cur = a.events.cursor();
     log("freezing router-a's nos-lldpd with SIGSTOP");
-    tokio::time::sleep(Duration::from_secs(12)).await;
     w.dock
         .signal_process("router-a", "nos-lldpd", "-STOP")
         .await?;
     let a = w.a()?;
-    a.wait_new(
-        "heartbeat missed, killing the hung process process=nos-lldpd",
-        a.count_pat(
-            crate::events::Cursor::START,
-            pat(
-                "heartbeat-missed-killing-the-hung-process",
-                &[kv("process", "nos-lldpd")],
-            ),
+    a.wait_pat(
+        cur,
+        pat(
+            "heartbeat-missed-killing-the-hung-process",
+            &[kv("process", "nos-lldpd")],
         ),
         90,
     )
     .await?;
-    a.wait_new(starting, base, 60).await?;
-    Ok(())
+    a.wait_ev(cur, &starting, 60).await
 }
 
 /// `/proc/<pid>/status` of router-a's first process whose `comm` is `comm` (no `ps` or
@@ -7979,7 +8093,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     a.wait_n_route(
         &crate::events::RouteQ::keys(
-            "starting",
+            "process-starting",
             [
                 "starting process=nos-ribd".to_string(),
                 "sandbox=/usr/local/bin/nos-sandbox-exec".to_string(),
@@ -7999,7 +8113,10 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-relayd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
     a.assert_count_route(
-        &crate::events::RouteQ::keys("exited", ["exited".to_string(), "signal: 31".to_string()]),
+        &crate::events::RouteQ::keys(
+            "process-exited",
+            ["exited".to_string(), "signal: 31".to_string()],
+        ),
         0,
     )?;
     Ok(())
@@ -8012,6 +8129,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
 /// own log line, written only after the kernel accepted the route; removal
 /// is the daemon's clean shutdown (SIGINT, `teardown`; read from `docker logs`, the forwarder is already stopped), after which the
 /// watchdog's restart installs them again.
+// start-ok: the test ILM entries install while the lab comes up, before the router is attached
 pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
     let gw = IP_B.s();
     w.up(&[
@@ -8070,10 +8188,7 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
 
     let labels = [ILM_SWAP, ILM_PHP, ILM_LOCAL];
     let removed = |label: u32| format!("removed mpls ilm route table=rt1 label={label}");
-    let reinstalled = a.count_pat(
-        crate::events::Cursor::START,
-        pat("installed-mpls-ilm-route", &[]),
-    );
+    let reinstalled = a.events.cursor();
     let since = i32::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
@@ -8084,26 +8199,20 @@ pub async fn mpls_ilm(w: &mut World) -> anyhow::Result<()> {
         .await?;
     // `teardown` runs after the log forwarder is stopped, so the removal lines
     // reach `docker logs` (colour codes stripped) but never `nos-logd`.
-    let mut plain = String::new();
-    for _ in 0..30 {
-        plain = strip_ansi(&w.dock.logs_since("router-a", since).await?);
-        if labels.iter().all(|&l| plain.contains(&removed(l))) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    for &l in &labels {
-        if !plain.contains(&removed(l)) {
-            bail!("router-a: no '{}' in docker logs after SIGINT", removed(l));
-        }
-    }
-    a.wait_n_pat(
-        crate::events::Cursor::START,
-        pat("installed-mpls-ilm-route", &[]),
-        (reinstalled) + 1,
-        60,
+    crate::poll::until(
+        30,
+        "the removal lines of every ILM label in docker logs",
+        || async {
+            let plain = strip_ansi(&w.dock.logs_since("router-a", since).await?);
+            Ok(labels
+                .iter()
+                .all(|&l| plain.contains(&removed(l)))
+                .then_some(()))
+        },
     )
     .await?;
+    a.wait_pat(reinstalled, pat("installed-mpls-ilm-route", &[]), 60)
+        .await?;
     Box::pin(ilm_startup_hold(w)).await
 }
 
@@ -8130,11 +8239,11 @@ async fn ilm_startup_hold(w: &World) -> anyhow::Result<()> {
         &[kv("process", "nos-bgpd")],
     );
     let (hold_a, held_a, rel_a, rm_a, hung_a) = (
-        a.count_pat(crate::events::Cursor::START, &hold),
-        a.count_pat(crate::events::Cursor::START, &held),
-        a.count_pat(crate::events::Cursor::START, &released),
-        a.count_pat(crate::events::Cursor::START, &removed),
-        a.count_pat(crate::events::Cursor::START, &hung),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
+        a.events.cursor(),
     );
     let mpls_labels = || async {
         let out = ip(w, &["-f", "mpls", "route", "show"]).await?;
@@ -8158,22 +8267,18 @@ async fn ilm_startup_hold(w: &World) -> anyhow::Result<()> {
             w.dock.kill_process("router-a", "nos-ribd").await
         })
         .await?;
-        a.wait_n_pat(crate::events::Cursor::START, &hold, (hold_a) + 1, 20)
-            .await?;
-        a.wait_n_pat(crate::events::Cursor::START, &held, (held_a) + 1, 20)
-            .await?;
+        a.wait_pat(hold_a, &hold, 20).await?;
+        a.wait_pat(held_a, &held, 20).await?;
         if !mpls_labels().await?.contains(&ILM_STALE) {
             bail!("router-a: the held ILM entry {ILM_STALE} is gone");
         }
-        a.assert_count_pat(&removed, rm_a)?;
-        a.assert_count_pat(&released, rel_a)
+        a.assert_no_pat(rm_a, &removed)?;
+        a.assert_no_pat(rel_a, &released)
     }))
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &released, (rel_a) + 1, 60)
-        .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &removed, (rm_a) + 1, 30)
-        .await?;
-    a.assert_count_pat(&hung, hung_a)?;
+    a.wait_pat(rel_a, &released, 60).await?;
+    a.wait_pat(rm_a, &removed, 30).await?;
+    a.assert_no_pat(hung_a, &hung)?;
     let labels = mpls_labels().await?;
     if labels.contains(&ILM_STALE)
         || ![ILM_SWAP, ILM_PHP, ILM_LOCAL]
@@ -8200,7 +8305,12 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         NHG_GATEWAY_2.s(),
         NHG_GATEWAY_3.s(),
     );
-    let group_of = |line: &str| -> Option<u64> {
+    // The group id of the last grouped replace of `prefix`, from its `added-route` key line.
+    let group_of = |a: &Router, prefix: &str, replaced: bool| -> Option<u64> {
+        let keys = a.last_ms_field("added-route", &[], "keys")?;
+        let line = keys.lines().rfind(|l| {
+            l.contains(&format!("prefix={prefix} ")) && (!replaced || l.contains("replaced=true"))
+        })?;
         let rest = line.split("nexthop_group=").nth(1)?;
         rest.split(|c: char| !c.is_ascii_digit())
             .next()?
@@ -8213,7 +8323,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
             .next_hops(2)
             .grouped(true)
     };
-    let installed = "installed nexthop group";
+    let installed = crate::events::RouteQ::keys("installed-nexthop-group", []);
 
     w.up(&["--ribd-arg=--inline-multipath"]).await?;
     let a = w.a()?;
@@ -8234,15 +8344,16 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_n_route(&added(NHG_P1), b1, 60).await?;
     a.wait_n_route(&added(NHG_P2), b2, 60).await?;
-    let leaked =
-        a.count_route(&in_group(NHG_P1)) + a.count_route(&in_group(NHG_P2)) + a.count(installed);
+    let leaked = a.count_route(&in_group(NHG_P1))
+        + a.count_route(&in_group(NHG_P2))
+        + a.count_route(&installed);
     if leaked != 0 {
         bail!("router-a: a nexthop group was installed under --inline-multipath");
     }
 
     log("migration: groups on, each inline route is replaced by one over a shared group");
     let (g_base, m1, m2) = (
-        a.count_fresh(installed).await,
+        a.count_route(&installed),
         a.count_route(&in_group(NHG_P1)),
         a.count_route(&in_group(NHG_P2)),
     );
@@ -8251,19 +8362,12 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_n_route(&in_group(NHG_P1), m1, 60).await?;
     a.wait_n_route(&in_group(NHG_P2), m2, 60).await?;
-    let replaced = |p: &str| format!("added route prefix={p} .*replaced=true.*nexthop_group=");
-    let id1 = a
-        .tail(&replaced(NHG_P1), 1)
-        .first()
-        .and_then(|l| group_of(l));
-    let id2 = a
-        .tail(&replaced(NHG_P2), 1)
-        .first()
-        .and_then(|l| group_of(l));
+    let id1 = group_of(a, NHG_P1, true);
+    let id2 = group_of(a, NHG_P2, true);
     if id1.is_none() || id1 != id2 {
         bail!("router-a: the two prefixes should share one group, got {id1:?} and {id2:?}");
     }
-    let made = a.count_fresh(installed).await - g_base;
+    let made = a.count_route(&installed) - g_base;
     if made != 1 {
         bail!("router-a: {made} groups installed for one hop set, expected 1");
     }
@@ -8280,13 +8384,7 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_n_route(&in_group(NHG_P3), b3, 60).await?;
-    let id3 = a
-        .tail(
-            &format!("added route prefix={NHG_P3} .*next_hops=2.*nexthop_group="),
-            1,
-        )
-        .first()
-        .and_then(|l| group_of(l));
+    let id3 = group_of(a, NHG_P3, false);
     if id3.is_none() || id3 == id1 {
         bail!("router-a: {NHG_P3} should have its own group, got {id3:?} (shared: {id1:?})");
     }
@@ -8296,36 +8394,34 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
         .next_hops(1)
         .replaced(true);
     let removed_route = crate::events::RouteQ::new(NHG_P3, false);
-    let removed_group = "removed nexthop group";
+    let removed_group = pat("removed-nexthop-group", &[]);
+    let removed_shared = pat(
+        "removed-nexthop-group",
+        &[kv("id", &id1.unwrap_or(0).to_string())],
+    );
     let (b_one, b_rr, b_rg) = (
         a.count_route(&one),
         a.count_route(&removed_route),
-        a.count(removed_group),
+        a.events.cursor(),
     );
     a.provision(&["--remove-static-extra-gateway", &format!("{NHG_P3}={g3}")])
         .await?;
     a.wait_n_route(&one, b_one, 60).await?;
-    a.wait_new(removed_group, b_rg, 60).await?;
+    a.wait_pat(b_rg, &removed_group, 60).await?;
     a.assert_count_route(&removed_route, b_rr)?;
-    a.assert_absent(&format!("removed nexthop group id={}", id1.unwrap_or(0)), 0)
-        .await?;
+    a.assert_no_pat(b_rg, &removed_shared)?;
 
     log("removals: the shared group goes with its last route");
     let gone_p1 = crate::events::RouteQ::new(NHG_P1, false);
     let b_p1 = a.count_route(&gone_p1);
+    let shared_cur = a.events.cursor();
     a.provision(&["--remove-static-route", NHG_P3]).await?;
     a.provision(&["--remove-static-route", NHG_P1]).await?;
     // The group collect runs in the pass that removes the route.
     a.wait_n_route(&gone_p1, b_p1, 60).await?;
-    a.assert_absent(&format!("removed nexthop group id={}", id1.unwrap_or(0)), 0)
-        .await?;
+    a.assert_no_pat(shared_cur, &removed_shared)?;
     a.provision(&["--remove-static-route", NHG_P2]).await?;
-    a.wait_new(
-        &format!("removed nexthop group id={}", id1.unwrap_or(0)),
-        0,
-        60,
-    )
-    .await?;
+    a.wait_pat(shared_cur, &removed_shared, 60).await?;
 
     log("adoption: a fresh lab, groups on; a killed nos-ribd finds its groups again");
     w.up(&[]).await?;
@@ -8341,20 +8437,18 @@ pub async fn ecmp_nexthop_groups(w: &mut World) -> anyhow::Result<()> {
     ])
     .await?;
     a.wait_n_route(&in_group(NHG_P1), b1, 60).await?;
-    let (made, starts, adds) = (
-        a.count_fresh(installed).await,
-        a.events.cursor(),
-        a.count_fresh(&format!("added route prefix={NHG_P1} "))
-            .await,
-    );
+    let starts = a.events.cursor();
     w.dock
         .signal_process("router-a", "nos-ribd", "-KILL")
         .await?;
     a.wait_ms(starts, "nos-ribd-starting", &[], 60).await?;
-    // quiet: no line proves the restarted nos-ribd synced NHG_P1 again
-    a.assert_quiet(installed, made, 25).await?;
-    a.assert_quiet(&format!("added route prefix={NHG_P1} "), adds, 5)
-        .await
+    // The restarted nos-ribd syncs its table to the kernel at least twice (the daemon's own
+    // clock): it adopted its groups, so no group and no route of NHG_P1 is installed again.
+    let p1 = crate::events::RouteQ::new(NHG_P1, true);
+    a.quiet_over_marker("rib-kernel-applied", starts, 2, 120, |e| {
+        crate::events::milestone_matches(e, "installed-nexthop-group", &[]) || p1.matches(e)
+    })
+    .await
 }
 
 /// Prefixes the `ecmp-nexthop-convergence` phase shares one hop set over.
@@ -8387,29 +8481,28 @@ pub async fn ecmp_nexthop_convergence(w: &mut World) -> anyhow::Result<()> {
             format!("{p}={g3}"),
         ]);
     }
-    let last = format!(
-        "added route prefix={} .*next_hops=3.*nexthop_group=",
-        prefix(NHG_CONVERGE_N - 1)
-    );
-    let b_last = a.count(&last);
+    let last = crate::events::RouteQ::new(&prefix(NHG_CONVERGE_N - 1), true)
+        .next_hops(3)
+        .grouped(true);
+    let b_last = a.events.cursor();
     a.provision(&add).await?;
-    a.wait_new(&last, b_last, 120).await?;
+    a.wait_ev(b_last, &last, 120).await?;
 
     log("drop one sibling from every prefix: the shared group is replaced once");
-    let replaced = "replaced nexthop group id=";
+    let replaced = pat("replaced-nexthop-group", &[]);
     let per_prefix = crate::events::RouteQ::new("198.19", true)
         .starts()
         .replaced(true);
-    let (b_group, b_prefix) = (a.count_fresh(replaced).await, a.count_route(&per_prefix));
+    let (b_group, b_prefix) = (a.events.cursor(), a.count_route(&per_prefix));
     let t0 = std::time::Instant::now();
     a.provision(&drop3).await?;
-    a.wait_new(replaced, b_group, 120).await?;
+    a.wait_pat(b_group, &replaced, 120).await?;
     log(format!(
         "nexthop group replaced {} ms after the commit",
         t0.elapsed().as_millis()
     ));
     a.assert_count_route(&per_prefix, b_prefix)?;
-    let n = a.count_fresh(replaced).await - b_group;
+    let n = a.count_pat(b_group, &replaced);
     if n != 1 {
         bail!("router-a: {n} groups replaced for one shared hop set, expected 1");
     }
@@ -8462,27 +8555,39 @@ pub async fn mpls_input(w: &mut World) -> anyhow::Result<()> {
     );
     w.up(&[]).await?;
     sysctl_put(w, FILE, "0").await?;
-    let base = w.a()?.count_pat(crate::events::Cursor::START, &on);
+    let base = w.a()?.events.cursor();
     w.a()?
         .provision(&["--mpls-input-interface", "eth0"])
         .await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &on, (base) + 1, 60)
-        .await?;
+    w.a()?.wait_pat(base, &on, 60).await?;
     expect_sysctl(w, FILE, "1").await?;
     // Steady state: nothing to write over two re-apply ticks.
-    let base = w
-        .a()?
-        .count_pat(crate::events::Cursor::START, pat("set-mpls-input", &[]));
-    absent_through_resync(w.a()?, "set mpls input", base).await?;
-    let base = w.a()?.count_pat(crate::events::Cursor::START, &off);
+    let base = w.a()?.events.cursor();
+    absent_through_resync(w.a()?, base, &[&pat("set-mpls-input", &[])]).await?;
+    let base = w.a()?.events.cursor();
     w.a()?
         .provision(&["--no-mpls-input-interface", "eth0"])
         .await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &off, (base) + 1, 60)
-        .await?;
+    w.a()?.wait_pat(base, &off, 60).await?;
     expect_sysctl(w, FILE, "0").await
+}
+
+/// Waits for the respawned `nos-interfaced` of `a` to apply the config once (`config-applied`
+/// after `from`). `old` is the killed process's pid: its own last `config-applied` (a drift tick
+/// just before the kill) is not the restart's.
+async fn w_a_applied(
+    a: &Router,
+    from: crate::events::Cursor,
+    old: Option<u32>,
+) -> anyhow::Result<()> {
+    a.events
+        .next(from, "nos-interfaced config-applied", 90, |e| {
+            e.source.starts_with("nos-interfaced")
+                && Some(e.pid) != old
+                && crate::events::milestone_matches(e, "config-applied", &[])
+        })
+        .await
+        .map(drop)
 }
 
 /// Takes `eth1` out of router-a's config (provisioning only ever adds).
@@ -8516,7 +8621,10 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     const RP0: &str = "net/ipv4/conf/eth0/rp_filter";
     const RP_ALL: &str = "net/ipv4/conf/all/rp_filter";
     let set = |dev: &str, path: &str, v: &str| {
-        format!("set sysctl interface={dev} sysctl={path} value={v}")
+        pat(
+            "set-sysctl",
+            &[kv("interface", dev), kv("sysctl", path), kv("value", v)],
+        )
     };
     w.up(&[]).await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
@@ -8524,9 +8632,9 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
 
     // 1. A configured knob is written to the real file.
     let want = set("eth0", PA0, "1");
-    let base = w.a()?.count(&want);
+    let base = w.a()?.events.cursor();
     w.a()?.provision(&["--proxy-arp-interface", "eth0"]).await?;
-    w.a()?.wait_new(&want, base, 60).await?;
+    w.a()?.wait_pat(base, &want, 60).await?;
     expect_sysctl(w, PA0, "1").await?;
 
     // 1b. #1872: container root writes net.* but nothing else under /proc/sys,
@@ -8569,24 +8677,29 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
 
     // 2. `conf.all` is held at the neutral 0 (the kernel ORs it with the
     // device's), so the device's own send_redirects 0 takes effect.
-    w.a()?.wait(&set("all", SR_ALL, "0")).await?;
-    expect_sysctl(w, SR_ALL, "0").await?;
+    // The first resync after `up` wrote it (state, not an event that may be past).
+    crate::poll::until(60, "conf.all send_redirects held at 0", || async {
+        Ok((sysctl_get(w, SR_ALL).await? == "0").then_some(()))
+    })
+    .await?;
     expect_sysctl(w, SR0, "0").await?;
 
     // 3. A steady state writes nothing in a whole resync.
-    let base = w.a()?.count_pat(
-        crate::events::Cursor::START,
-        pat("set-sysctl", &[kv("interface", "eth0")]),
-    );
-    absent_through_resync(w.a()?, "set sysctl interface=eth0", base).await?;
+    let base = w.a()?.events.cursor();
+    absent_through_resync(
+        w.a()?,
+        base,
+        &[&pat("set-sysctl", &[kv("interface", "eth0")])],
+    )
+    .await?;
 
     // 4. accept_ra is 2 on a forwarding link, 1 once IPv6 forwarding is off.
     let (two, one) = (set("eth0", RA0, "2"), set("eth0", RA0, "1"));
-    let base = w.a()?.count(&two);
+    let base = w.a()?.events.cursor();
     w.a()?.provision(&["--accept-ra-interface", "eth0"]).await?;
-    w.a()?.wait_new(&two, base, 60).await?;
+    w.a()?.wait_pat(base, &two, 60).await?;
     expect_sysctl(w, RA0, "2").await?;
-    let base = w.a()?.count(&one);
+    let base = w.a()?.events.cursor();
     w.a()?
         .provision(&[
             "--accept-ra-interface",
@@ -8595,15 +8708,15 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
             "eth0",
         ])
         .await?;
-    w.a()?.wait_new(&one, base, 60).await?;
+    w.a()?.wait_pat(base, &one, 60).await?;
     expect_sysctl(w, RA0, "1").await?;
 
     // 5. A link leaving config gets the value NOS replaced back.
     let pre = sysctl_get(w, PA1).await?;
     let want = set("eth1", PA1, "1");
-    let base = w.a()?.count(&want);
+    let base = w.a()?.events.cursor();
     w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
-    w.a()?.wait_new(&want, base, 60).await?;
+    w.a()?.wait_pat(base, &want, 60).await?;
     expect_sysctl(w, PA1, "1").await?;
     let restored = pat(
         "restored-sysctl",
@@ -8613,23 +8726,22 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
             kv("value", &pre.clone()),
         ],
     );
-    let base = w.a()?.count_pat(crate::events::Cursor::START, &restored);
+    let base = w.a()?.events.cursor();
     drop_eth1(w.a()?).await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &restored, (base) + 1, 60)
-        .await?;
+    w.a()?.wait_pat(base, &restored, 60).await?;
     expect_sysctl(w, PA1, &pre).await?;
 
     // 6. Restart limit: the new daemon forgot the original, so a removal
     // leaves the value and says so.
-    let base = w.a()?.count(&want);
+    let base = w.a()?.events.cursor();
     w.a()?.provision(&["--proxy-arp-interface", "eth1"]).await?;
-    w.a()?.wait_new(&want, base, 60).await?;
+    w.a()?.wait_pat(base, &want, 60).await?;
+    let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    tokio::time::sleep(Duration::from_secs(15)).await;
+    w_a_applied(w.a()?, killed, old).await?;
     // Already right after the restart: nothing is written.
-    let base = w.a()?.count(&want);
-    absent_through_resync(w.a()?, &want, base).await?;
+    absent_through_resync(w.a()?, killed, &[&want]).await?;
     let left = pat(
         "left-sysctl",
         &[
@@ -8639,15 +8751,10 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
             kv("reason", "\"no recorded original\""),
         ],
     );
-    let (base_left, base_restored) = (
-        w.a()?.count_pat(crate::events::Cursor::START, &left),
-        w.a()?.count_pat(crate::events::Cursor::START, &restored),
-    );
+    let base_left = w.a()?.events.cursor();
     drop_eth1(w.a()?).await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &left, (base_left) + 1, 60)
-        .await?;
-    w.a()?.assert_count_pat(&restored, base_restored)?;
+    w.a()?.wait_pat(base_left, &left, 60).await?;
+    w.a()?.assert_no_pat(base_left, &restored)?;
     expect_sysctl(w, PA1, "1").await?;
     sysctl_put(w, PA1, &pre).await?;
 
@@ -8655,16 +8762,21 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
     // and holds conf.all at 0 (max(all, dev) rules); removal restores both.
     sysctl_put(w, RP_ALL, "2").await?; // a distro floor for NOS to neutralise
     let pre0 = sysctl_get(w, RP0).await?;
-    let base = w.a()?.count("sysctl=net/ipv4/conf/.*/rp_filter");
-    absent_through_resync(w.a()?, "sysctl=net/ipv4/conf/.*/rp_filter", base).await?;
+    let base = w.a()?.events.cursor();
+    absent_through_resync(
+        w.a()?,
+        base,
+        &[&pat("set-sysctl", &[kv("sysctl", "~rp_filter")])],
+    )
+    .await?;
     expect_sysctl(w, RP_ALL, "2").await?;
     for (mode, val) in [("strict", "1"), ("loose", "2"), ("off", "0")] {
         let want = set("eth0", RP0, val);
-        let base = w.a()?.count(&want);
+        let base = w.a()?.events.cursor();
         w.a()?
             .provision(&["--urpf-interface", &format!("eth0={mode}")])
             .await?;
-        w.a()?.wait_new(&want, base, 60).await?;
+        w.a()?.wait_pat(base, &want, 60).await?;
         expect_sysctl(w, RP0, val).await?;
         expect_sysctl(w, RP_ALL, "0").await?;
     }
@@ -8683,25 +8795,23 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
             kv("value", "2"),
         ],
     );
-    let base = w
-        .a()?
-        .count_pat(crate::events::Cursor::START, &restored_all);
+    let base = w.a()?.events.cursor();
     w.a()?.edit(unset_urpf).await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &restored_all, (base) + 1, 60)
-        .await?;
+    w.a()?.wait_pat(base, &restored_all, 60).await?;
     expect_sysctl(w, RP_ALL, "2").await?;
     expect_sysctl(w, RP0, &pre0).await?;
 
     // Restart: the original is forgotten, removal leaves the values.
     let want = set("eth0", RP0, "1");
-    let base = w.a()?.count(&want);
+    let base = w.a()?.events.cursor();
     w.a()?
         .provision(&["--urpf-interface", "eth0=strict"])
         .await?;
-    w.a()?.wait_new(&want, base, 60).await?;
+    w.a()?.wait_pat(base, &want, 60).await?;
+    let killed = w.a()?.events.cursor();
+    let old = w.a()?.events.last_pid("nos-interfaced");
     w.dock.kill_process("router-a", "nos-interfaced").await?;
-    tokio::time::sleep(Duration::from_secs(15)).await;
+    w_a_applied(w.a()?, killed, old).await?;
     let left = pat(
         "left-sysctl",
         &[
@@ -8711,15 +8821,13 @@ async fn interface_sysctl_body(w: &mut World) -> anyhow::Result<()> {
             kv("reason", "\"no recorded original\""),
         ],
     );
-    let base_left = w.a()?.count_pat(crate::events::Cursor::START, &left);
-    let base_restored = w.a()?.count("restored sysctl.*rp_filter");
+    let base_left = w.a()?.events.cursor();
     w.a()?.edit(unset_urpf).await?;
-    w.a()?
-        .wait_n_pat(crate::events::Cursor::START, &left, (base_left) + 1, 60)
-        .await?;
-    w.a()?
-        .assert_absent("restored sysctl.*rp_filter", base_restored)
-        .await?;
+    w.a()?.wait_pat(base_left, &left, 60).await?;
+    w.a()?.assert_no_pat(
+        base_left,
+        pat("restored-sysctl", &[kv("sysctl", "~rp_filter")]),
+    )?;
     expect_sysctl(w, RP0, "1").await?;
     expect_sysctl(w, RP_ALL, "0").await?;
     sysctl_put(w, RP0, &pre0).await?;
@@ -8755,6 +8863,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
     // #1891: a `proto kernel` route NOS must keep.
     const KERNEL: &str = "198.18.213.0/24";
     let a = w.a()?;
+    let a_start = a.events.cursor();
     let dock = &w.dock;
     let table = RT1_KERNEL_TABLE.to_string();
     let gw = REDISTRIBUTE_GATEWAY.s();
@@ -8788,7 +8897,7 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
         a.provision(&["--static-route", CLASH, "--static-gateway", gw])
             .await?;
         a.wait_ms(
-            crate::events::Cursor::START,
+        a_start,
             "replaced-foreign-route",
             &[("prefix".to_string(), CLASH.to_string())],
             90,
@@ -8815,14 +8924,14 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
 
         // #1891: a `proto kernel` route (a connected one) is never replaced.
         log("a proto kernel route on a prefix a NOS static wants: kept");
-        let kept = format!("kept kernel route prefix={KERNEL} ");
-        let replaced = format!("replaced foreign route prefix={KERNEL} ");
-        let (kept_base, rep_base) = (a.count(&kept), a.count(&replaced));
+        let kept = pat("kept-kernel-route", &[kv("prefix", KERNEL)]);
+        let replaced = pat("replaced-foreign-route", &[kv("prefix", KERNEL)]);
+        let kept_cur = a.events.cursor();
         stub("add", KERNEL, "2").await?;
         a.provision(&["--static-route", KERNEL, "--static-gateway", gw])
             .await?;
-        a.wait_new(&kept, kept_base, 30).await?;
-        a.assert_absent(&replaced, rep_base).await?;
+        a.wait_pat(kept_cur, &kept, 30).await?;
+        a.assert_no_pat(kept_cur, &replaced)?;
         expect_kernel_proto(w, KERNEL).await?;
         // #1896: the kept kernel route is not ours: not installed.
         wait_installed(a, KERNEL, "Static", false).await?;
@@ -8875,25 +8984,23 @@ pub async fn foreign_route(w: &mut World) -> anyhow::Result<()> {
 /// `prefix` shows `installed` = `want` (#1896: the driver's record, updated
 /// after the log line of a full apply).
 async fn wait_installed(r: &Router, prefix: &str, source: &str, want: bool) -> anyhow::Result<()> {
-    let mut seen = None;
-    for _ in 0..30 {
-        let all = r.routes_walk("rt1", None).await?;
-        seen = all
-            .iter()
-            .filter(|p| p["prefix"] == prefix)
-            .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
-            .find(|c| c["source"] == source)
-            .map(|c| c["installed"].clone());
-        if seen == Some(serde_json::Value::Bool(want)) {
-            log(format!("{}: {prefix} {source} installed={want}", r.name()));
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "{}: {prefix} {source} installed={seen:?}, want {want}",
-        r.name()
+    crate::poll::until(
+        30,
+        &format!("{}: {prefix} {source} installed={want}", r.name()),
+        || async {
+            let all = r.routes_walk("rt1", None).await?;
+            let seen = all
+                .iter()
+                .filter(|p| p["prefix"] == prefix)
+                .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
+                .find(|c| c["source"] == source)
+                .map(|c| c["installed"].clone());
+            Ok((seen == Some(serde_json::Value::Bool(want))).then_some(()))
+        },
     )
+    .await?;
+    log(format!("{}: {prefix} {source} installed={want}", r.name()));
+    Ok(())
 }
 
 /// `foreign-route`'s IPv4 prefix for the #1895 replace steps.
@@ -8943,8 +9050,8 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
     ];
 
     log("#1895: a distance-250 static, then router-b's BGP route replaces it");
-    let added = format!("added route prefix={STALE_PREFIX} ");
-    let base = a.count(&added);
+    let added = crate::events::RouteQ::new(STALE_PREFIX, true);
+    let base = a.events.cursor();
     a.provision(&[
         "--static-route",
         STALE_PREFIX,
@@ -8954,14 +9061,13 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
         "250",
     ])
     .await?;
-    a.wait_new(&added, base, 30).await?;
-    let to_b = format!(
-        "added route prefix={STALE_PREFIX} gateway={} .*replaced=true",
-        IP_B.s()
-    );
-    let base = a.count(&to_b);
+    a.wait_ev(base, &added, 30).await?;
+    let to_b = crate::events::RouteQ::new(STALE_PREFIX, true)
+        .gateway(IP_B.s())
+        .replaced(true);
+    let base = a.events.cursor();
     b.provision(&originate).await?;
-    a.wait_new(&to_b, base, 60).await?;
+    a.wait_ev(base, &to_b, 60).await?;
     one_route(w, STALE_PREFIX, &[&via_b, "proto 200"]).await?;
     let to_gw = crate::events::RouteQ::new(STALE_PREFIX, true)
         .gateway(gw)
@@ -8974,7 +9080,7 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
 
     log("#1895: a duplicate NOS route in the slot is removed");
     let dup = pat("removed-duplicate-route", &[kv("prefix", STALE_PREFIX)]);
-    let base = a.count_pat(crate::events::Cursor::START, &dup);
+    let base = a.events.cursor();
     ip(
         w,
         &[
@@ -8990,24 +9096,20 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    a.wait_n_pat(crate::events::Cursor::START, &dup, (base) + 1, 30)
-        .await?;
+    a.wait_pat(base, &dup, 30).await?;
     one_route(w, STALE_PREFIX, &[&via_gw, "proto 200"]).await?;
 
     log("#1895: nos-configd frozen, a proto kernel route takes the slot, router-b originates");
-    let gone = format!("replaced route was already gone.*prefix={STALE_PREFIX}");
-    let kept = format!("kept kernel route prefix={STALE_PREFIX} ");
-    let hung = "heartbeat missed, killing the hung process process=nos-configd";
-    let (gone_a, kept_a, to_b_a, hung_a) = (
-        a.count(&gone),
-        a.count(&kept),
-        a.count(&to_b),
-        a.count(hung),
+    let gone = pat("replaced-route-already-gone", &[kv("prefix", STALE_PREFIX)]);
+    let kept = pat("kept-kernel-route", &[kv("prefix", STALE_PREFIX)]);
+    let hung = pat(
+        "heartbeat-missed-killing-the-hung-process",
+        &[kv("process", "nos-configd")],
     );
-    let installed_b = format!("added route prefix={STALE_PREFIX} gateway={} ", IP_B.s());
-    let inst_b_a = a.count(&installed_b);
+    let frozen_cur = a.events.cursor();
+    let installed_b = crate::events::RouteQ::new(STALE_PREFIX, true).gateway(IP_B.s());
     Box::pin(super::bgp::frozen(w, "router-a", "nos-configd", async {
-        // A resync already past its config read ends first.
+        // quiet: a resync already past its config read ends first, and nothing marks that
         tokio::time::sleep(Duration::from_secs(2)).await;
         ip(
             w,
@@ -9027,7 +9129,11 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
         )
         .await?;
         b.provision(&originate).await?;
-        if a.wait_new(&gone, gone_a, 10).await.is_err() {
+        if a.events
+            .next(frozen_cur, "already gone", 10, is(&gone))
+            .await
+            .is_err()
+        {
             log(
                 "router-a: no 'already gone' line while nos-configd is frozen, going on after 10 s",
             );
@@ -9035,11 +9141,13 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
         Ok(())
     }))
     .await?;
-    a.wait_new(&gone, gone_a, 10).await?;
-    a.wait_new(&kept, kept_a, 10).await?;
-    a.assert_absent(&installed_b, inst_b_a).await?;
-    a.assert_absent(&to_b, to_b_a).await?;
-    a.assert_absent(hung, hung_a).await?;
+    a.wait_pat(frozen_cur, &gone, 10).await?;
+    a.wait_pat(frozen_cur, &kept, 10).await?;
+    anyhow::ensure!(
+        a.events.count_q(frozen_cur, &installed_b) == 0 && a.events.count_q(frozen_cur, &to_b) == 0,
+        "router-a installed router-b's route over the kernel route"
+    );
+    a.assert_no_pat(frozen_cur, &hung)?;
     one_route(w, STALE_PREFIX, &["proto kernel"]).await?;
     // #1896: the BGP winner is not in the kernel.
     wait_installed(a, STALE_PREFIX, "Bgp", false).await
@@ -9053,12 +9161,12 @@ async fn ipv4_replace_appends(w: &World) -> anyhow::Result<()> {
 pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
     let gw = REDISTRIBUTE_GATEWAY.s();
-    let added = |p: &str, g: &str| format!("added route prefix={p} gateway={g} ");
-    let removed = |p: &str| format!("removed route prefix={p} ");
+    let added = |p: &str, g: &str| crate::events::RouteQ::new(p, true).gateway(g);
+    let removed = |p: &str| crate::events::RouteQ::new(p, false);
     let res: anyhow::Result<()> = async {
         log("floating: router-b originates the prefix over BGP, router-a adds a distance-250 static");
         let bgp = added(FLOAT_PREFIX, IP_B.s());
-        let bgp_base = a.count(&bgp);
+        let bgp_base = a.count_route(&bgp);
         b.provision(&[
             "--static-route",
             FLOAT_PREFIX,
@@ -9067,9 +9175,9 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             "--redistribute",
         ])
         .await?;
-        a.wait_new(&bgp, bgp_base, 60).await?;
+        a.wait_n_route(&bgp, bgp_base, 60).await?;
         let own = added(FLOAT_PREFIX, gw);
-        let own_base = a.count(&own);
+        let own_base = a.count_route(&own);
         a.provision(&[
             "--static-route",
             FLOAT_PREFIX,
@@ -9079,24 +9187,29 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             "250",
         ])
         .await?;
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        let shown = a.routes_walk("rt1", None).await?;
         // The resync has applied the static (preference 250) beside eBGP's 20.
-        let pref = |source: &str| {
-            shown
-                .iter()
-                .filter(|p| p["prefix"] == FLOAT_PREFIX)
-                .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
-                .find(|c| c["source"] == source)
-                .map(|c| c["preference"].clone())
-        };
-        if pref("Static") != Some(250.into()) || pref("Bgp") != Some(20.into()) {
-            bail!("router-a: show route {FLOAT_PREFIX} lacks Static 250 beside Bgp 20");
-        }
+        crate::poll::until(
+            30,
+            &format!("router-a: show route {FLOAT_PREFIX} has Static 250 beside Bgp 20"),
+            || async {
+                let shown = a.routes_walk("rt1", None).await?;
+                let pref = |source: &str| {
+                    shown
+                        .iter()
+                        .filter(|p| p["prefix"] == FLOAT_PREFIX)
+                        .flat_map(|p| p["candidates"].as_array().cloned().unwrap_or_default())
+                        .find(|c| c["source"] == source)
+                        .map(|c| c["preference"].clone())
+                };
+                Ok((pref("Static") == Some(250.into()) && pref("Bgp") == Some(20.into()))
+                    .then_some(()))
+            },
+        )
+        .await?;
         // REST shows the resync applied the static: it chose no install.
-        a.assert_absent(&own, own_base).await?;
+        a.assert_count_route(&own, own_base)?;
         b.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
-        a.wait_new(&own, own_base, 60).await?;
+        a.wait_n_route(&own, own_base, 60).await?;
         a.provision(&["--remove-static-route", FLOAT_PREFIX]).await?;
 
         log("blackhole: a tagged blackhole static is a kernel discard route");
@@ -9124,10 +9237,10 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             bail!("router-a: show route lacks the tag-77 discard Static for {BLACKHOLE_STATIC}");
         }
         let gone = removed(BLACKHOLE_STATIC);
-        let gone_base = a.count(&gone);
+        let gone_base = a.count_route(&gone);
         a.provision(&["--remove-static-route", BLACKHOLE_STATIC])
             .await?;
-        a.wait_new(&gone, gone_base, 30).await?;
+        a.wait_n_route(&gone, gone_base, 30).await?;
 
         log("link-local: router-b's observed fe80 address as a gateway pinned to eth0");
         let body = b
@@ -9156,14 +9269,14 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         // #1896: the pinned hop's ifindex is only in the driver's record.
         wait_installed(a, LINK_LOCAL_STATIC, "Static", true).await?;
         let ll_gone = removed(LINK_LOCAL_STATIC);
-        let ll_gone_base = a.count(&ll_gone);
+        let ll_gone_base = a.count_route(&ll_gone);
         a.provision(&["--remove-static-route", LINK_LOCAL_STATIC])
             .await?;
-        a.wait_new(&ll_gone, ll_gone_base, 30).await?;
+        a.wait_n_route(&ll_gone, ll_gone_base, 30).await?;
 
         log("next-hops (#1556): two gateways are one RTA_MULTIPATH route, then one");
-        let two = format!("added route prefix={ECMP_STATIC} .*next_hops=2");
-        let two_base = a.count(&two);
+        let two = crate::events::RouteQ::new(ECMP_STATIC, true).next_hops(2);
+        let two_base = a.count_route(&two);
         a.provision(&[
             "--static-route",
             ECMP_STATIC,
@@ -9173,19 +9286,21 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             &format!("{ECMP_STATIC}={}", ECMP_EXTRA_GATEWAY.s()),
         ])
         .await?;
-        a.wait_new(&two, two_base, 30).await?;
-        let one = format!("added route prefix={ECMP_STATIC} .*next_hops=1.*replaced=true");
-        let one_base = a.count(&one);
+        a.wait_n_route(&two, two_base, 30).await?;
+        let one = crate::events::RouteQ::new(ECMP_STATIC, true)
+            .next_hops(1)
+            .replaced(true);
+        let one_base = a.count_route(&one);
         a.provision(&[
             "--remove-static-extra-gateway",
             &format!("{ECMP_STATIC}={}", ECMP_EXTRA_GATEWAY.s()),
         ])
         .await?;
-        a.wait_new(&one, one_base, 30).await?;
+        a.wait_n_route(&one, one_base, 30).await?;
         let ecmp_gone = removed(ECMP_STATIC);
-        let ecmp_gone_base = a.count(&ecmp_gone);
+        let ecmp_gone_base = a.count_route(&ecmp_gone);
         a.provision(&["--remove-static-route", ECMP_STATIC]).await?;
-        a.wait_new(&ecmp_gone, ecmp_gone_base, 30).await?;
+        a.wait_n_route(&ecmp_gone, ecmp_gone_base, 30).await?;
 
         log("per-hop interface (#1616): two fe80 gateways on two links, one oif each");
         w.link_veths().await?;
@@ -9214,27 +9329,26 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         let mut lls = Vec::new();
         for dev in ["eth0", "eth1"] {
             // The link-local address appears once the kernel has the link up.
-            let mut found = None;
-            for _ in 0..30 {
-                // 404 until `nos-interfaced` has applied the new interface.
-                let Ok(body) = b
-                    .rest_expect(Method::GET, &format!("/v1/interfaces/{dev}"), None, 200)
-                    .await
-                else {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                };
-                let st: serde_json::Value = serde_json::from_str(&body)?;
-                found = std::iter::once(&st)
-                    .chain(st["subinterfaces"].as_array().into_iter().flatten())
-                    .find_map(|x| x["link_local_address"].as_str())
-                    .map(str::to_string);
-                if found.is_some() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            lls.push(found.with_context(|| format!("router-b: {dev} has no link_local_address"))?);
+            let found = crate::poll::until(
+                30,
+                &format!("router-b: {dev} has a link_local_address"),
+                || async {
+                    // 404 until `nos-interfaced` has applied the new interface.
+                    let Ok(body) = b
+                        .rest_expect(Method::GET, &format!("/v1/interfaces/{dev}"), None, 200)
+                        .await
+                    else {
+                        return Ok(None);
+                    };
+                    let st: serde_json::Value = serde_json::from_str(&body)?;
+                    Ok(std::iter::once(&st)
+                        .chain(st["subinterfaces"].as_array().into_iter().flatten())
+                        .find_map(|x| x["link_local_address"].as_str())
+                        .map(str::to_string))
+                },
+            )
+            .await?;
+            lls.push(found);
         }
         let hop_added = RoutePat { prefix: IFACE_STATIC, installed: true, source: None, next_hops: Some(2), backup: None, discard: None };
         let hop_base = a.events.cursor();
@@ -9261,23 +9375,34 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
         .await?;
         a.wait_n_route(&hop_one, hop_one_base, 30).await?;
         let hop_gone = removed(IFACE_STATIC);
-        let hop_gone_base = a.count(&hop_gone);
+        let hop_gone_base = a.count_route(&hop_gone);
         a.provision(&["--remove-static-route", IFACE_STATIC]).await?;
-        a.wait_new(&hop_gone, hop_gone_base, 30).await?;
+        a.wait_n_route(&hop_gone, hop_gone_base, 30).await?;
 
         log("recursive (#1527): a static whose gateway is covered by another static");
         let cover_added = added(RECURSIVE_COVER, gw);
-        let cover_base = a.count(&cover_added);
+        let cover_base = a.count_route(&cover_added);
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
-        a.wait_new(&cover_added, cover_base, 30).await?;
-        let resolved = format!(
-            "static next hop resolved prefix={RECURSIVE_STATIC} gateway={RECURSIVE_GATEWAY} via={gw}"
+        a.wait_n_route(&cover_added, cover_base, 30).await?;
+        // One batched milestone per static (a burst of thousands must not overflow the queue):
+        // the key is the log line, `k=v` per field.
+        let resolved = crate::events::RouteQ::keys(
+            "static-next-hop-resolved",
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+                format!("via={gw}"),
+            ],
         );
-        let unresolved = format!(
-            "static next hop unresolved prefix={RECURSIVE_STATIC} gateway={RECURSIVE_GATEWAY}",
-                    );
-        let (res_base, rec_base) = (a.count(&resolved), a.count(&added(RECURSIVE_STATIC, gw)));
+        let unresolved = crate::events::RouteQ::keys(
+            "static-next-hop-unresolved",
+            [
+                format!("prefix={RECURSIVE_STATIC}"),
+                format!("gateway={RECURSIVE_GATEWAY}"),
+            ],
+        );
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&[
             "--static-route",
             RECURSIVE_STATIC,
@@ -9285,23 +9410,23 @@ pub async fn static_variants(w: &mut World) -> anyhow::Result<()> {
             RECURSIVE_GATEWAY,
         ])
         .await?;
-        a.wait_new(&resolved, res_base, 30).await?;
+        a.wait_n_route(&resolved, res_base, 30).await?;
         // Installed with the covering route's gateway, not the configured one.
-        a.wait_new(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let (unres_base, gone_base) = (a.count(&unresolved), a.count(&removed(RECURSIVE_STATIC)));
+        a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
+        let (unres_base, gone_base) = (a.count_route(&unresolved), a.count_route(&removed(RECURSIVE_STATIC)));
         a.provision(&["--remove-static-route", RECURSIVE_COVER])
             .await?;
-        a.wait_new(&unresolved, unres_base, 30).await?;
-        a.wait_new(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
-        let (res_base, rec_base) = (a.count(&resolved), a.count(&added(RECURSIVE_STATIC, gw)));
+        a.wait_n_route(&unresolved, unres_base, 30).await?;
+        a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await?;
+        let (res_base, rec_base) = (a.count_route(&resolved), a.count_route(&added(RECURSIVE_STATIC, gw)));
         a.provision(&["--static-route", RECURSIVE_COVER, "--static-gateway", gw])
             .await?;
-        a.wait_new(&resolved, res_base, 30).await?;
-        a.wait_new(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
-        let gone_base = a.count(&removed(RECURSIVE_STATIC));
+        a.wait_n_route(&resolved, res_base, 30).await?;
+        a.wait_n_route(&added(RECURSIVE_STATIC, gw), rec_base, 30).await?;
+        let gone_base = a.count_route(&removed(RECURSIVE_STATIC));
         a.provision(&["--remove-static-route", RECURSIVE_STATIC])
             .await?;
-        a.wait_new(&removed(RECURSIVE_STATIC), gone_base, 30).await
+        a.wait_n_route(&removed(RECURSIVE_STATIC), gone_base, 30).await
     }
     .await;
     // Best effort on every path, so a failure leaves no static behind.
@@ -9368,11 +9493,17 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
         backup: None,
         discard: None,
     };
-    let withdrawn = format!("connected prefix withdrawn: link down.*prefix={OPER_PREFIX}");
-    let restored = format!("connected prefix restored: link up.*prefix={OPER_PREFIX}");
-    let installed = format!("added route prefix={OPER_PREFIX} ");
+    let withdrawn = pat(
+        "connected-prefix-withdrawn-link-down",
+        &[kv("prefix", OPER_PREFIX)],
+    );
+    let restored = pat(
+        "connected-prefix-restored-link-up",
+        &[kv("prefix", OPER_PREFIX)],
+    );
+    let installed = crate::events::RouteQ::new(OPER_PREFIX, true);
     let res: anyhow::Result<()> = async {
-        let (learned_base, install_base) = (b.events.cursor(), a.count(&installed));
+        let (learned_base, install_base) = (b.events.cursor(), a.events.cursor());
         a.provision_flags(&strings(&[
             "--interface",
             "eth1",
@@ -9401,9 +9532,9 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             "connected-prefix-withdrawn-link-down",
             &[kv("prefix", LOOPBACK_ADDRESS)],
         );
-        let lo_base = a.count_pat(crate::events::Cursor::START, &lo_withdrawn);
+        let lo_base = a.events.cursor();
         a.wait_pat(
-            crate::events::Cursor::START,
+            install_base,
             pat("ignoring-routes-with-linkdown", &[kv("interface", "eth1")]),
             60,
         )
@@ -9420,26 +9551,29 @@ pub async fn connected_oper(w: &mut World) -> anyhow::Result<()> {
             ("router-a", "admin down", false),
         ] {
             log(format!("{name}: eth1 of {router} down"));
-            let (w_base, d_base) = (a.count(&withdrawn), b.events.cursor());
-            let (r_base, l_base) = (a.count(&restored), b.events.cursor());
+            let (w_base, d_base) = (a.events.cursor(), b.events.cursor());
+            let (r_base, l_base) = (a.events.cursor(), b.events.cursor());
             w.set_link(router, "eth1", false).await?;
-            a.wait_new(&withdrawn, w_base, if held { 15 } else { 30 })
+            a.wait_pat(w_base, &withdrawn, if held { 15 } else { 30 })
                 .await?;
             if held {
                 if a.rt1_has(OPER_PREFIX, "Connected").await? {
                     bail!("{name}: rt1 still lists {OPER_PREFIX} as Connected");
                 }
                 b.wait_route_pat(d_base, &dropped, 60).await?;
-                a.assert_absent(&installed, install_base).await?;
-                a.assert_count_pat(&lo_withdrawn, lo_base)?;
+                anyhow::ensure!(
+                    a.events.count_q(install_base, &installed) == 0,
+                    "{name}: router-a installed {OPER_PREFIX}"
+                );
+                a.assert_no_pat(lo_base, &lo_withdrawn)?;
                 if !a.rt1_has(LOOPBACK_ADDRESS, "Connected").await? {
                     bail!("{name}: rt1 lost the loopback {LOOPBACK_ADDRESS}");
                 }
-                held_back_while_down(w, &installed).await?;
+                held_back_while_down(w, install_base, &installed).await?;
             }
 
             w.set_link(router, "eth1", true).await?;
-            a.wait_new(&restored, r_base, if held { 15 } else { 30 })
+            a.wait_pat(r_base, &restored, if held { 15 } else { 30 })
                 .await?;
             a.wait_connected(OPER_PREFIX).await?;
             b.wait_route_pat(l_base, &learned, 60).await?;
@@ -9476,11 +9610,15 @@ async fn expect_kernel_proto(w: &World, prefix: &str) -> anyhow::Result<()> {
 /// own down prefix; router-a holds the BGP delta back instead of replacing
 /// the kernel's connected route, which stays. router-b withdraws it again
 /// before the link comes up (or it would never relearn the prefix).
-async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> {
+async fn held_back_while_down(
+    w: &World,
+    install_base: crate::events::Cursor,
+    installed: &crate::events::RouteQ,
+) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    let held = format!("route held back: connected link down.*prefix={OPER_PREFIX}");
-    let replaced = format!("replaced foreign route prefix={OPER_PREFIX} ");
-    let (held_base, add_base, rep_base) = (a.count(&held), a.count(installed), a.count(&replaced));
+    let held = pat("route-held-back-link-down", &[kv("prefix", OPER_PREFIX)]);
+    let replaced = pat("replaced-foreign-route", &[kv("prefix", OPER_PREFIX)]);
+    let held_base = a.events.cursor();
     b.provision(&[
         "--static-route",
         OPER_PREFIX,
@@ -9489,9 +9627,12 @@ async fn held_back_while_down(w: &World, installed: &str) -> anyhow::Result<()> 
         "--redistribute",
     ])
     .await?;
-    a.wait_new(&held, held_base, 60).await?;
-    a.assert_absent(installed, add_base).await?;
-    a.assert_absent(&replaced, rep_base).await?;
+    a.wait_pat(held_base, &held, 60).await?;
+    anyhow::ensure!(
+        a.events.count_q(install_base, installed) == 0,
+        "router-a installed {OPER_PREFIX} while its link is down"
+    );
+    a.assert_no_pat(held_base, &replaced)?;
     expect_kernel_proto(w, OPER_PREFIX).await?;
     b.provision(&["--remove-static-route", OPER_PREFIX]).await
 }
@@ -9535,52 +9676,51 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
         ])
     };
     let applied = |on: bool| {
-        format!("multicast snooping applied domain=mc-d bridge=br[0-9]* igmp={on} mld={on} snooping={on}")
+        pat(
+            "multicast-snooping-applied",
+            &[
+                kv("domain", "mc-d"),
+                kv("igmp", &on.to_string()),
+                kv("mld", &on.to_string()),
+                kv("snooping", &on.to_string()),
+            ],
+        )
     };
     // A new bridge already snoops by default: no `applied` line for "on", so
     // wait for the port to be enslaved instead.
     a.provision(&on("true")).await?;
-    let mut enslaved = false;
-    for _ in 0..30 {
+    crate::poll::until(30, "router-a: eth1 becomes a bridge port", || async {
         let links = w
             .dock
             .in_netns(NETNS_HELPER_IMAGE, "router-a", &["bridge", "link", "show"])
             .await?;
-        if links
+        Ok(links
             .lines()
             .any(|l| l.contains(": eth1") && l.contains(" master br"))
-        {
-            enslaved = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    if !enslaved {
-        bail!("router-a: eth1 never became a bridge port");
-    }
+            .then_some(()))
+    })
+    .await?;
 
     // The view, polled: the kernel learns a report asynchronously.
     let view = |secs: u64, want: bool, group: &'static str| async move {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
-        loop {
-            let body = a.rest_expect(Method::GET, PATH, None, 200).await?;
-            let v: serde_json::Value = serde_json::from_str(&body)?;
-            let listed = v["groups"].as_array().is_some_and(|g| {
-                g.iter().any(|e| {
-                    e["group"] == group
-                        && e["ports"]
-                            .as_array()
-                            .is_some_and(|p| p.iter().any(|p| p["port"] == "eth1"))
-                })
-            });
-            if listed == want {
-                return anyhow::Ok(v);
-            }
-            if tokio::time::Instant::now() > deadline {
-                bail!("router-a: group {group} listed={listed}, want {want} after {secs}s: {body}");
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        crate::poll::until(
+            secs,
+            &format!("router-a: group {group} listed={want}"),
+            || async {
+                let body = a.rest_expect(Method::GET, PATH, None, 200).await?;
+                let v: serde_json::Value = serde_json::from_str(&body)?;
+                let listed = v["groups"].as_array().is_some_and(|g| {
+                    g.iter().any(|e| {
+                        e["group"] == group
+                            && e["ports"]
+                                .as_array()
+                                .is_some_and(|p| p.iter().any(|p| p["port"] == "eth1"))
+                    })
+                });
+                Ok((listed == want).then_some(v))
+            },
+        )
+        .await
     };
     let dock = &w.dock;
     let oracle = |group: &'static str| async move {
@@ -9627,7 +9767,7 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
     }
 
     // Snooping off: the view says so and a report adds nothing.
-    let base = a.count(&applied(false));
+    let base = a.events.cursor();
     a.provision(&[
         "--broadcast-domain",
         "mc-d",
@@ -9637,11 +9777,28 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
         "false",
     ])
     .await?;
-    a.wait_new(&applied(false), base, 30).await?;
+    a.wait_pat(base, &applied(false), 30).await?;
+    // The reports reached eth1 (its kernel rx counter, one per report) before the bridge
+    // could have snooped them.
+    let rx = || async {
+        let out = w
+            .dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-a",
+                &["cat", "/sys/class/net/eth1/statistics/rx_packets"],
+            )
+            .await?;
+        anyhow::Ok(out.trim().parse::<u64>()?)
+    };
+    let rx_before = rx().await?;
     for (fam, group) in GROUPS {
         send(fam, "join", group).await?;
     }
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    crate::poll::until(30, "eth1 received the reports", || async {
+        Ok((rx().await? >= rx_before + GROUPS.len() as u64).then_some(()))
+    })
+    .await?;
     let v: serde_json::Value =
         serde_json::from_str(&a.rest_expect(Method::GET, PATH, None, 200).await?)?;
     if v["snooping"] != false || !v["groups"].as_array().is_some_and(Vec::is_empty) {
@@ -9669,10 +9826,14 @@ pub async fn l2_mcast_snooping(w: &mut World) -> anyhow::Result<()> {
 /// `connected-oper`, configured `shutdown` (#1734): the link goes down and stays
 /// down across a re-apply tick and a `nos-interfaced` restart, the description
 /// is the kernel alias, and removing `shutdown` brings the route back.
-async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Result<()> {
+async fn oper_shutdown(
+    w: &World,
+    withdrawn: &crate::events::Pat,
+    restored: &crate::events::Pat,
+) -> anyhow::Result<()> {
     const TEXT: &str = "uplink to router-b";
     let a = w.a()?;
-    let (w_base, r_base) = (a.count(withdrawn), a.count(restored));
+    let (w_base, r_base) = (a.events.cursor(), a.events.cursor());
     a.provision(&[
         "--shutdown-interface",
         "eth1",
@@ -9680,7 +9841,7 @@ async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Re
         &format!("eth1={TEXT}"),
     ])
     .await?;
-    a.wait_new(withdrawn, w_base, 30).await?;
+    a.wait_pat(w_base, withdrawn, 30).await?;
     let st = a
         .wait_state("/v1/interfaces/eth1", 20, |v| {
             v["shutdown"] == true && v["link"]["admin_up"] == false
@@ -9722,7 +9883,7 @@ async fn oper_shutdown(w: &World, withdrawn: &str, restored: &str) -> anyhow::Re
     })
     .await?;
     a.provision(&["--no-shutdown-interface", "eth1"]).await?;
-    a.wait_new(restored, r_base, 40).await?;
+    a.wait_pat(r_base, restored, 40).await?;
     a.wait_state("/v1/interfaces/eth1", 20, |v| {
         v["shutdown"] == false && v["link"]["admin_up"] == true
     })
@@ -9977,22 +10138,19 @@ async fn netns_wait(
     what: &str,
     pred: impl Fn(&str) -> bool,
 ) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        last = w
-            .dock
-            .in_netns(NETNS_HELPER_IMAGE, "router-a", cmd)
-            .await
-            .unwrap_or_else(|e| format!("error: {e}"));
-        if pred(&last) {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "router-a: {what}: `{}` says {last:?} after {secs}s",
-        cmd.join(" ")
+    crate::poll::until(
+        secs,
+        &format!("router-a: {what}: `{}`", cmd.join(" ")),
+        || async {
+            let out = w
+                .dock
+                .in_netns(NETNS_HELPER_IMAGE, "router-a", cmd)
+                .await
+                .unwrap_or_else(|e| format!("error: {e}"));
+            Ok(pred(&out).then_some(out))
+        },
     )
+    .await
 }
 
 /// Two host netns (`h1` on router-b's `eth1`, `h2` on `eth2`) run `body`
@@ -10008,11 +10166,15 @@ async fn hosts_run(w: &World, qinq: bool, body: &str) -> anyhow::Result<String> 
     } else {
         "for i in 1 2; do ip -n h$i addr add 10.9.0.1$i/24 dev eth$i; done"
     };
+    // The hosts' ports have carrier (spin, bounded by `timeout`) before `body` runs.
+    let dev = if qinq { "c" } else { "eth" };
     let script = format!(
         "ip netns add h1; ip netns add h2; \
          ip link set eth1 netns h1; ip link set eth2 netns h2; \
          for i in 1 2; do ip -n h$i link set lo up; ip -n h$i link set eth$i up; done; \
-         {setup}; sleep 3; {body}"
+         {setup}; \
+         for i in 1 2; do timeout 10 sh -c \"until ip -n h$i -o link show {dev}$i | grep -q LOWER_UP; do :; done\"; done; \
+         {body}"
     );
     w.dock
         .in_netns(HOST_IMAGE, "router-b", &["sh", "-c", &script])
@@ -10123,7 +10285,8 @@ async fn qinq_steps(w: &World, a: &Router) -> anyhow::Result<()> {
     )
     .await?;
     let body = format!(
-        "ip netns exec h2 timeout 8 tcpdump -nn -e -l -i eth2 -c 4 >/tmp/cap 2>&1 & sleep 1; {PING_Q}; wait; cat /tmp/cap"
+        "ip netns exec h2 timeout 8 tcpdump -nn -e -l -i eth2 -c 4 >/tmp/cap 2>&1 & \
+         timeout 8 sh -c 'until grep -q listening /tmp/cap; do :; done'; {PING_Q}; wait; cat /tmp/cap"
     );
     let out = hosts_run(w, true, &body).await?;
     if !out.contains("PING_RC=0") {

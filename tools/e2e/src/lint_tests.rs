@@ -18,7 +18,7 @@ fn root() -> PathBuf {
 /// `(log-regex calls, sleeps)` per source file of the harness.
 fn scan() -> BTreeMap<String, (usize, usize)> {
     let log = Regex::new(
-        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|assert_unchanged|matches_since)\(|\bstdout_count\(",
+        r"\.(wait_new|wait|count|count_fresh|assert_quiet|assert_absent|assert_absent_after|matches_since)\(|\bstdout_count\(",
     )
     .unwrap();
     let sleep =
@@ -216,4 +216,212 @@ fn the_tag_lint_tells_last_from_first() {
         misplaced_tags("// a tag: evt = \"x\", in a comment"),
         Vec::<usize>::new()
     );
+}
+
+/// Whether line `i` of `lines` sits under a `// start-ok: <reason>` of its own fn: the
+/// marker is on the line, in the fn body above it, or in the comments right above the
+/// fn's signature.
+fn start_marked(lines: &[&str], i: usize) -> bool {
+    let is_fn = |l: &str| {
+        let t = l.trim_start();
+        let t = t
+            .strip_prefix("pub(crate) ")
+            .or_else(|| t.strip_prefix("pub "))
+            .unwrap_or(t);
+        let t = t.strip_prefix("async ").unwrap_or(t);
+        t.starts_with("fn ")
+    };
+    let mut j = i;
+    loop {
+        if lines[j].contains("// start-ok:") {
+            return true;
+        }
+        if is_fn(lines[j]) {
+            break;
+        }
+        if j == 0 {
+            return false;
+        }
+        j -= 1;
+    }
+    // Comments and attributes directly above the signature.
+    while j > 0 {
+        j -= 1;
+        let t = lines[j].trim_start();
+        if t.contains("// start-ok:") {
+            return true;
+        }
+        if !(t.starts_with("//") || t.starts_with("#[")) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Unmarked `Cursor::START` uses per file (all of `src` but `events.rs`, which owns it).
+fn start_scan() -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    let mut dirs = vec![root().join("src")];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            let name = p
+                .strip_prefix(root().join("src"))
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if p.extension().is_none_or(|x| x != "rs")
+                || name == "events.rs"
+                || name == "lint_tests.rs"
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(&p).unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            let n = (0..lines.len())
+                .filter(|&i| {
+                    lines[i].contains("Cursor::START")
+                        && !lines[i].trim_start().starts_with("//")
+                        && !start_marked(&lines, i)
+                })
+                .count();
+            if n > 0 {
+                out.insert(name, n);
+            }
+        }
+    }
+    out
+}
+
+/// `Cursor::START` outside `events.rs` is a wait on "ever since the lab reset": it is
+/// satisfied by a stale event when a phase repeats its stimulus. Each use needs
+/// `// start-ok: <why one occurrence per phase>` in its item (#2051); `start-allow.txt`
+/// counts the unaudited rest per file and only goes down (`NOS_E2E_BLESS=1` rewrites it).
+#[test]
+fn unmarked_cursor_start_only_goes_down() {
+    let now = start_scan();
+    let path = root().join("start-allow.txt");
+    if std::env::var_os("NOS_E2E_BLESS").is_some() {
+        let mut s = String::from(
+            "# file unmarked-Cursor::START-uses: only goes down (lint_tests.rs, #2051). Empty at the end of #2051.\n",
+        );
+        for (f, n) in &now {
+            use std::fmt::Write as _;
+            let _ = writeln!(s, "{f} {n}");
+        }
+        std::fs::write(path, s).unwrap();
+        return;
+    }
+    let allow: BTreeMap<String, usize> = std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f[0].to_string(), f[1].parse().unwrap())
+        })
+        .collect();
+    let mut bad = Vec::new();
+    for (f, n) in &now {
+        let a = allow.get(f).copied().unwrap_or(0);
+        if *n != a {
+            bad.push(format!(
+                "{f}: {n} unmarked Cursor::START, listed {a}: take a cursor before the stimulus, or mark `// start-ok: <reason>` (NOS_E2E_BLESS=1 after lowering)"
+            ));
+        }
+    }
+    for f in allow.keys().filter(|f| !now.contains_key(*f)) {
+        bad.push(format!(
+            "{f}: listed but clean: remove the line (NOS_E2E_BLESS=1)"
+        ));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Milestone names emitted by more than one crate: the same meaning on purpose (the
+/// phase tells them apart by `source`). Any other name in two crates is a clash (#2051).
+const SHARED_TAGS: &[&str] = &[
+    "external-user-allocated", // nos-configd and nos-watchdogd: one user allocated, same fields
+    "ipc-identity-loaded",     // every daemon that loads its stdin identity
+    "ipc-identity-rotated",    // every daemon that takes a rotated certificate
+];
+
+#[test]
+fn a_milestone_name_belongs_to_one_crate() {
+    let root = root().join("../..");
+    let skip = [
+        "target",
+        ".git",
+        "tools",
+        "node_modules",
+        ".codegraph",
+        "worktrees",
+    ];
+    let tag = Regex::new(r#"evt = "([^"]+)""#).unwrap();
+    let mut owners: BTreeMap<String, std::collections::BTreeSet<String>> = BTreeMap::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if p.is_dir() && !skip.contains(&name.as_str()) {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs")
+                && p.to_string_lossy().contains("/src/")
+            {
+                let krate = p
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .components()
+                    .next()
+                    .unwrap()
+                    .as_os_str()
+                    .to_string_lossy()
+                    .into_owned();
+                let text = std::fs::read_to_string(&p).unwrap();
+                for l in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                    for c in tag.captures_iter(l) {
+                        owners
+                            .entry(c[1].to_string())
+                            .or_default()
+                            .insert(krate.clone());
+                    }
+                }
+            }
+        }
+    }
+    let clash: Vec<String> = owners
+        .iter()
+        .filter(|(n, c)| c.len() > 1 && !SHARED_TAGS.contains(&n.as_str()))
+        .map(|(n, c)| format!("{n}: {c:?}"))
+        .collect();
+    assert!(
+        clash.is_empty(),
+        "milestone names in two crates (prefix with the daemon, or list in SHARED_TAGS): {}",
+        clash.join("; ")
+    );
+}
+
+#[test]
+fn start_marker_covers_its_item_only() {
+    let t = [
+        "fn a() {",
+        "  // start-ok: once",
+        "  x(Cursor::START);",
+        "}",
+        "// start-ok: whole fn",
+        "async fn b() {",
+        "  y(Cursor::START);",
+        "}",
+        "fn c() {",
+        "  y(Cursor::START);",
+        "}",
+    ];
+    assert!(start_marked(&t, 2));
+    assert!(start_marked(&t, 6));
+    assert!(!start_marked(&t, 9));
 }

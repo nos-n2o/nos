@@ -3,9 +3,7 @@
 //! router-a's REST views first (`GET /v1/routes/rt1`, `GET /v1/ospf/segment-routing`),
 //! then the kernel's ILM and MPLS counters, then `tcpdump`.
 
-use std::time::Duration;
-
-use anyhow::{bail, Context};
+use anyhow::Context;
 use serde_json::Value;
 
 use super::isis_lfa::{forwarding, ping_across_cut};
@@ -99,18 +97,19 @@ async fn wait_candidate(
     secs: u64,
     ok: impl Fn(&Value) -> bool,
 ) -> anyhow::Result<Value> {
-    let mut last = String::from("no such prefix");
-    for _ in 0..secs * 2 {
-        let table = a.routes_walk("rt1", None).await.unwrap_or_default();
-        if let Some(p) = table.iter().find(|p| p["prefix"] == prefix) {
-            if ok(&p["candidates"][0]) {
-                return Ok(p["candidates"][0].clone());
-            }
-            last = p["candidates"][0].to_string();
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    bail!("router-a: {prefix} never matched in GET /v1/routes/rt1 within {secs}s; last candidate: {last}")
+    crate::poll::until(
+        secs,
+        &format!("router-a: {prefix} matches in GET /v1/routes/rt1"),
+        || async {
+            let table = a.routes_walk("rt1", None).await.unwrap_or_default();
+            Ok(table
+                .iter()
+                .find(|p| p["prefix"] == prefix)
+                .map(|p| p["candidates"][0].clone())
+                .filter(|c| ok(c)))
+        },
+    )
+    .await
 }
 
 fn labels_of(c: &Value) -> Vec<u64> {
@@ -154,15 +153,11 @@ async fn ilm_until(
     secs: u64,
     ok: impl Fn(&str) -> bool,
 ) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        last = ilm(w, router).await.unwrap_or_default();
-        if ok(&last) {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("{router}'s ILM never matched within {secs}s: {last:?}")
+    crate::poll::until(secs, &format!("{router}'s ILM matches"), || async {
+        let out = ilm(w, router).await.unwrap_or_default();
+        Ok(ok(&out).then_some(out))
+    })
+    .await
 }
 
 /// The ILM line of incoming `label`, if any.
@@ -213,6 +208,7 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
         ring_link(w, n).await?;
     }
     forwarding(w, &RING.map(|id| id.name)).await?;
+    let c_ring = w.a()?.events.cursor();
     for (i, id) in RING.into_iter().enumerate() {
         let r = w.get(id)?;
         for iface in ["eth1", "eth2"] {
@@ -222,12 +218,12 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     }
     let a = w.a()?;
     for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 5)] {
-        a.wait_new(
-            &format!(
-                "ospf neighbor reached full link={link} neighbor={}",
-                rid(neighbor)
+        a.wait_pat(
+            c_ring,
+            pat(
+                "ospf-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &rid(neighbor))],
             ),
-            0,
             90,
         )
         .await?;
@@ -254,7 +250,7 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     .await?;
     log(format!("router-a: {c}"));
     a.wait_n_pat(
-        crate::events::Cursor::START,
+        c_ring,
         pat(
             "installed-labelled-route",
             &[kv("prefix", &b_prefix.clone()), kv("backup", "true")],
@@ -427,6 +423,7 @@ async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
 /// own next hop; a label pushed by hand follows the algorithm (MPLS counters
 /// on b or c); dropping the definition ends the algorithm and its ILM entry.
 #[allow(clippy::too_many_lines)]
+// start-ok: fresh lab: flex-algo participation, labelled routes and Full are first events of this phase
 pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     let routers = [A, B, C, D];
     w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
@@ -443,6 +440,7 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     }
     forwarding(w, &routers.map(|id| id.name)).await?;
     let fad = "128,advertise,priority=100,exclude=1";
+    let c_dia = w.a()?.events.cursor();
     for (i, id) in routers.into_iter().enumerate() {
         let r = w.get(id)?;
         for iface in ["eth1", "eth2"] {
@@ -452,12 +450,12 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     }
     let a = w.a()?;
     for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
-        a.wait_new(
-            &format!(
-                "ospf neighbor reached full link={link} neighbor={}",
-                rid(neighbor)
+        a.wait_pat(
+            c_dia,
+            pat(
+                "ospf-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &rid(neighbor))],
             ),
-            0,
             90,
         )
         .await?;
@@ -479,12 +477,16 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
                         && f["winning"] == true
                         && f["exclude_admin_groups"] == serde_json::json!([1])
                 })
-            }) && sids.is_some_and(|s| s.iter().filter(|x| x["algorithm"] == 128).count() == 4)
-                && algos.is_some_and(|a| {
-                    a.len() == 4
-                        && a.iter()
-                            .all(|x| x["algorithms"] == serde_json::json!([0, 128]))
-                })
+            }) && sids.is_some_and(|s| {
+                s.iter()
+                    .filter(|x| x["algorithm"] == 128)
+                    .fold(0, |n, _| n + 1)
+                    == 4
+            }) && algos.is_some_and(|a| {
+                a.len() == 4
+                    && a.iter()
+                        .all(|x| x["algorithms"] == serde_json::json!([0, 128]))
+            })
         })
         .await?;
     log(format!("router-a: {}", sr_of(&v)["flex_definitions"]));
@@ -775,6 +777,7 @@ async fn explicit_path6(
 /// algorithm 128 label crossing c); finally router-d drops its definition and
 /// the algorithm's ILM entry goes.
 #[allow(clippy::too_many_lines)]
+// start-ok: fresh lab: flex-algo participation, labelled routes and Full are first events of this phase
 pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
     let routers = [A, B, C, D, E];
     w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
@@ -803,15 +806,16 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
             )
             .await?;
     }
+    let c_v3 = w.a()?.events.cursor();
     v3_provision(w, V3_FAD).await?;
     let a = w.a()?;
     for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
-        a.wait_new(
-            &format!(
-                "ospfv3 neighbor reached full link={link} neighbor={}",
-                rid(neighbor)
+        a.wait_pat(
+            c_v3,
+            pat(
+                "ospfv3-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &rid(neighbor))],
             ),
-            0,
             90,
         )
         .await?;
@@ -865,13 +869,19 @@ pub async fn ospfv3_sr(w: &mut World) -> anyhow::Result<()> {
 
     log("labelled routes: inter-area through the ABR's copy, external through the ASBR's SID");
     let labelled = |lo: &str, l: u32| {
-        format!("installed labelled route prefix={lo}/128 labels=\\[\\[{l}\\]\\]")
+        pat(
+            "installed-labelled-route",
+            &[
+                kv("prefix", &format!("{lo}/128")),
+                kv("labels", &format!("[[{l}]]")),
+            ],
+        )
     };
     // Router-d's loopback: next hop b, b's SRGB base plus d's index.
-    a.wait_new(&labelled(&d_lo, SRGB + 4), 0, 90).await?;
-    a.wait_new(&labelled(&e_lo, SRGB + 5), 0, 90).await?;
+    a.wait_pat(c_v3, labelled(&d_lo, SRGB + 4), 90).await?;
+    a.wait_pat(c_v3, labelled(&e_lo, SRGB + 5), 90).await?;
     // The external /128's next hop is the ASBR itself; NP keeps the label.
-    a.wait_new(&labelled(V3_EXTERNAL, SRGB + V3_EXTERNAL_INDEX), 0, 90)
+    a.wait_pat(c_v3, labelled(V3_EXTERNAL, SRGB + V3_EXTERNAL_INDEX), 90)
         .await?;
 
     // Algorithm 0 (index 4) goes through router-b (a's eth1), algorithm 128

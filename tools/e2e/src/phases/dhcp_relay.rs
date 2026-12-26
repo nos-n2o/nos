@@ -94,6 +94,8 @@ pub async fn dhcp_relay(w: &mut World) -> anyhow::Result<()> {
     a.provision(&relay).await?;
     a.wait_state("/v1/dhcp-relay", 60, |j| link(j).is_some())
         .await?;
+    // Every later start of `nos-relayd` is a crash restart.
+    let up = a.events.cursor();
 
     log("a client on the far link gets a lease through the relay");
     // Each try is a fresh DHCP exchange: the poll retries until an ack.
@@ -152,7 +154,11 @@ pub async fn dhcp_relay(w: &mut World) -> anyhow::Result<()> {
     if s != 200 {
         bail!("GET /v1/dhcp-relay: {s}");
     }
-    a.assert_absent("panic", 0).await?;
+    // A panic aborts `nos-relayd`; the watchdog starts a second one, which sends a second `DaemonReady`.
+    let restarts = a.events.count_since(up, |e| {
+        e.source.starts_with("nos-relayd") && matches!(e.kind, nos_proto::EventKind::DaemonReady)
+    });
+    anyhow::ensure!(restarts == 0, "nos-relayd restarted {restarts} time(s)");
 
     w.dock.container_remove(ZTP_STUB).await;
     w.unlink_veths().await;

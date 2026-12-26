@@ -92,7 +92,7 @@ pub async fn run(
                                 break;
                             }
                             None => {
-                                warn!("diff stream closed, reconnecting");
+                                warn!(evt = "bgp-diff-stream-closed", "diff stream closed, reconnecting");
                                 break;
                             }
                         },
@@ -428,6 +428,7 @@ async fn resync(
             } else {
                 info!(peer_group = %group.name,
                     addresses = ?addrs,
+                    evt = "resolved-source-address",
                     "resolved peer-group source-address"
                 );
             }
@@ -545,6 +546,7 @@ async fn resync(
     sessions.set_aggregates(own.aggregates.clone()).await;
     sessions.set_vpn_vrfs(vpn_vrfs).await;
     sessions.set_rtc_membership(rtc_membership).await;
+    config::applied(version);
     pending
 }
 

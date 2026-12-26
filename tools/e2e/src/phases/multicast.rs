@@ -109,7 +109,7 @@ pub(super) async fn stream(
     let count_args = ["count", rx.1, group, secs.as_str()];
     let counter = host(w, rx.0, &count_args);
     let sender = async {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(Duration::from_secs(2)).await; // pace: the counter listens before the sender starts
         host(w, tx.0, &["send", tx.1, src, group, &n_s, "8"]).await
     };
     let (got, _) = tokio::try_join!(counter, sender)?;
@@ -160,7 +160,7 @@ pub async fn mroute(w: &mut World) -> anyhow::Result<()> {
                 .filter(|e| {
                     e["querier"] == true && (e["interface"] == "eth1" || e["interface"] == "eth2")
                 })
-                .count()
+                .fold(0, |n, _| n + 1)
                 == 4
         })
     })

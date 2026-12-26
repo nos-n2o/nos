@@ -624,6 +624,7 @@ async fn resync(
                 }
                 changed
             });
+            config::applied(version);
         }
         Err(e) => {
             warn!(table = %table, error = %e, "failed to fetch running config, keeping previous RIB");
@@ -666,7 +667,7 @@ pub(crate) async fn apply_to_kernel(
     sync_l3vni(table, rib, gate, driver).await;
     let routes = rib.read().await.best_routes_for_kernel();
     if let Err(e) = driver.apply(table, &routes).await {
-        error!(table = %table, error = %e, "failed to apply routes to kernel");
+        error!(table = %table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply routes to kernel");
         kernel.mark_dirty();
     }
     // A typed marker for the e2e steady-state checks (#2035): every apply, even one
@@ -958,7 +959,7 @@ fn log_connected_changes(
         info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-withdrawn-link-down", "connected prefix withdrawn: link down");
     }
     for p in old.difference(new) {
-        info!(table = %table, prefix = %p, interface = %name(p), "connected prefix restored: link up");
+        info!(table = %table, prefix = %p, interface = %name(p), evt = "connected-prefix-restored-link-up", "connected prefix restored: link up");
     }
 }
 

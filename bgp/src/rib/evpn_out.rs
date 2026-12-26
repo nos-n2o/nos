@@ -501,7 +501,7 @@ impl BgpRib {
             .collect();
         for r in stale {
             self.withdraw_evpn(&nlri_of(&r));
-            warn!(vni, tag, mac = %format_mac(mac), "local mac mobility lost: remote advertisement now wins");
+            warn!(vni, tag, mac = %format_mac(mac), evt = "local-mac-mobility-lost", "local mac mobility lost: remote advertisement now wins");
         }
     }
 

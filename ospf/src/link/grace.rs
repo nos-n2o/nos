@@ -137,7 +137,7 @@ pub(super) fn exit_grace_on_topology_change(
     }
     let now = Instant::now();
     for id in &exiting {
-        info!(link = %cfg.attach_point, neighbor = %id, "ospf helper: topology change, exiting grace");
+        info!(link = %cfg.attach_point, neighbor = %id, evt = "ospf-helper-topology-change-exiting-grace", "ospf helper: topology change, exiting grace");
     }
     status.send_modify(|s| {
         for id in &exiting {
@@ -366,7 +366,10 @@ impl LinkManager {
             mm.armed = true;
             match on_startup {
                 Some(_) if mm.after_graceful_restart => {
-                    info!("ospf stub router on-startup skipped after graceful restart");
+                    info!(
+                        evt = "ospf-stub-router-on-startup-skipped-after-graceful-restart",
+                        "ospf stub router on-startup skipped after graceful restart"
+                    );
                 }
                 Some(secs) => {
                     mm.until = Some(Instant::now() + Duration::from_secs(u64::from(secs)));

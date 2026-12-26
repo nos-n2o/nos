@@ -11,6 +11,7 @@ use super::isis_frr::{
     up_at, FRR_LO4, FRR_LO6, FRR_NET, FRR_SID, SHOW_INTERFACES, SHOW_NEIGHBORS, SHOW_RIB,
     SHOW_ROUTES,
 };
+use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router};
 use crate::world::World;
 
@@ -20,8 +21,6 @@ const SHOW_STATUS: &str = "/v1/isis/status";
 const HELLO_OLD: &str = "e2e-isis-hello-one";
 const HELLO_NEW: &str = "e2e-isis-hello-two";
 const LSP_SECRET: &str = "e2e-isis-lsp-secret";
-const AUTH_FAILED_IIH: &str = r#"isis authentication failed pdu="iih""#;
-const ADJ_DOWN: &str = "isis adjacency down";
 
 /// FRR's `frr.conf`: a passive loopback and a point-to-point circuit on eth1,
 /// MD5 on hellos (`hello`) and on L1/L2 LSPs and SNPs (`LSP_SECRET`). FRR does
@@ -109,7 +108,7 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
         );
 
         log("FRR moves to another hello secret: the adjacency drops, the counter rises");
-        let base = a.count_fresh(AUTH_FAILED_IIH).await;
+        let c_fail = a.events.cursor();
         frr_hello(w, HELLO_NEW).await?;
         // hello 1 s x 3: down within the 3 s hold time.
         a.wait_state(SHOW_NEIGHBORS, 15, |v| !up_at(v, "L1") && !up_at(v, "L2"))
@@ -118,7 +117,12 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
             iih_failures(v).is_some_and(|n| n > 0)
         })
         .await?;
-        a.wait_new(AUTH_FAILED_IIH, base, 10).await?;
+        a.wait_pat(
+            c_fail,
+            pat("isis-authentication-failed", &[kv("pdu", "~iih")]),
+            10,
+        )
+        .await?;
 
         log("rollover: key 2 holds FRR's new secret, key 1 stays current: FRR's hellos verify");
         a.provision(&["--admin-key", &format!("isis-hello-2={HELLO_NEW}")])
@@ -140,10 +144,8 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
             .await?;
         let failures = |v: &Value| serde_json::json!(iih_failures(v));
         let before = a.snapshot(SHOW_INTERFACES, failures).await?;
-        // timer: isis hello-interval 1s (five of FRR's hellos must all verify)
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        a.assert_unchanged(SHOW_INTERFACES, &before, failures)
-            .await?;
+        // The counter check after the switch below covers these hellos too: it is
+        // cumulative since `before`.
 
         log("key 2 becomes current: Up, and no flap after");
         a.edit(|c| {
@@ -156,9 +158,10 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
         a.wait_state(SHOW_NEIGHBORS, 60, both_up).await?;
-        let downs = a.count_fresh(ADJ_DOWN).await;
-        // timer: isis hello-multiplier 3 x 1s (two hold times)
-        a.assert_quiet(ADJ_DOWN, downs, 6).await?;
+        let c_up = a.events.cursor();
+        // Packet clock: twelve frames on the wire (hello 1 s x 3 each way: two hold times).
+        super::capture::clock(a, "eth1", "", 12, 60).await?;
+        a.assert_no_pat(c_up, pat("isis-adjacency-down", &[]))?;
         a.assert_unchanged(SHOW_INTERFACES, &before, failures)
             .await?;
 
@@ -167,6 +170,7 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
         anyhow::ensure!(config.contains("<hidden>"), "secrets not masked: {config}");
         for s in [HELLO_OLD, HELLO_NEW, LSP_SECRET] {
             anyhow::ensure!(!config.contains(s), "GET /v1/config holds a secret");
+            // quiet: no daemon event states the absence of a secret in its own log text
             anyhow::ensure!(a.count(s) == 0, "the log holds a secret");
         }
         anyhow::Ok(())
@@ -187,15 +191,6 @@ pub async fn isis_auth_frr(w: &mut World) -> anyhow::Result<()> {
 }
 
 // ---- RFC 6213 BFD and RFC 8706 graceful restart -------------------------
-
-const BFD_WAIT: &str = "isis adjacency waiting for bfd";
-const BFD_ADJ_DOWN: &str = "isis adjacency down: bfd session down";
-const GR_ANNOUNCED: &str = "isis graceful restart: planned restart announced";
-const GR_STARTED: &str = r#"isis graceful restart: started planned=true state="restarting""#;
-const GR_DONE_SYNCED: &str = "isis graceful restart: done level=.* synced=true";
-const GR_FINISHED: &str = "isis graceful restart: finished";
-const GR_T3: &str = "isis graceful restart: t3 expired";
-const GR_HELPING: &str = "isis graceful restart: helping neighbor";
 
 /// FRR's `frr.conf` for the BFD and GR phases: a passive loopback (IPv4 and
 /// IPv6) and a dual-stack point-to-point circuit on eth1 with hello
@@ -287,9 +282,11 @@ async fn bfd_stage(w: &World, family: &str, peer: impl Fn(&str) -> bool) -> anyh
     log(format!(
         "{family}: UDP 3784 dropped on router-a: BFD takes the adjacency down within 10 s"
     ));
-    let down = a.count_fresh(BFD_ADJ_DOWN).await;
+    let c_down = a.events.cursor();
     drop_bfd(w, true).await?;
-    let r = a.wait_new(BFD_ADJ_DOWN, down, 10).await;
+    let r = a
+        .wait_pat(c_down, pat("isis-adjacency-down-by-bfd", &[]), 10)
+        .await;
     let lifted = drop_bfd(w, false).await;
     r?;
     lifted?;
@@ -332,7 +329,10 @@ pub async fn isis_bfd_frr(w: &mut World) -> anyhow::Result<()> {
         anyhow::ensure!(code == 0, "clear isis neighbor failed: {out}");
         bfd_stage(w, "IPv4", |p| p == "10.78.0.2").await?;
         // FRR lists no TLV 148: nothing gates the adjacency.
-        a.assert_absent(BFD_WAIT, 0).await?;
+        a.assert_no_pat(
+            crate::events::Cursor::START, // start-ok: never in this phase, whole run
+            pat("isis-adjacency-waiting-for-bfd", &[]),
+        )?;
         anyhow::Ok(())
     }
     .await;
@@ -362,7 +362,7 @@ async fn watch_route(a: &Router, stop: &std::sync::atomic::AtomicBool) -> (u32, 
             }
             Err(e) => misses.push(e.to_string()),
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await; // pace: sample rate of the route watcher
     }
     (polls, misses)
 }
@@ -403,19 +403,25 @@ pub async fn isis_gr_frr(w: &mut World) -> anyhow::Result<()> {
         .await?;
 
         log("SIGTERM to nos-isisd (mode restarter): planned restart, the route never leaves rt1");
-        let mut base = Vec::new();
-        for p in [GR_ANNOUNCED, GR_STARTED, GR_DONE_SYNCED, GR_FINISHED, GR_T3] {
-            base.push(a.count_fresh(p).await);
-        }
+        let c_gr = a.events.cursor();
         let stop = std::sync::atomic::AtomicBool::new(false);
         let restart = async {
             let r = async {
                 w.dock
                     .signal_process("router-a", "nos-isisd", "-TERM")
                     .await?;
-                a.wait_new(GR_ANNOUNCED, base[0], 10).await?;
-                a.wait_new(GR_STARTED, base[1], 60).await?;
-                a.wait_new(GR_FINISHED, base[3], 120).await?;
+                a.wait_pat(c_gr, pat("isis-gr-planned-restart-announced", &[]), 10)
+                    .await?;
+                a.wait_pat(
+                    c_gr,
+                    pat(
+                        "isis-gr-started",
+                        &[kv("planned", "true"), kv("state", "~restarting")],
+                    ),
+                    60,
+                )
+                .await?;
+                a.wait_pat(c_gr, pat("isis-gr-finished", &[]), 120).await?;
                 a.wait_state(SHOW_NEIGHBORS, 60, both_up).await
             }
             .await;
@@ -432,10 +438,10 @@ pub async fn isis_gr_frr(w: &mut World) -> anyhow::Result<()> {
         );
         log(format!("route present on all {polls} polls"));
         anyhow::ensure!(
-            a.count(GR_DONE_SYNCED) >= base[2] + 2,
+            a.count_pat(c_gr, pat("isis-gr-level-done", &[kv("synced", "true")])) >= 2,
             "both levels must end the restart synced"
         );
-        a.assert_absent(GR_T3, base[4]).await?;
+        a.assert_no_pat(c_gr, pat("isis-gr-t3-expired", &[]))?;
         a.wait_state(SHOW_STATUS, 30, |v| restart_of(v).1 == "normal")
             .await?;
 
@@ -449,12 +455,12 @@ pub async fn isis_gr_frr(w: &mut World) -> anyhow::Result<()> {
         .await?;
         a.wait_state(SHOW_STATUS, 30, |v| restart_of(v).0 == "helper")
             .await?;
-        let helping = a.count_fresh(GR_HELPING).await;
+        let c_help = a.events.cursor();
         w.dock.signal_process("router-f", "isisd", "-KILL").await?;
         a.wait_state(SHOW_NEIGHBORS, 15, |v| !both_up(v)).await?;
         a.wait_state(SHOW_NEIGHBORS, 90, both_up).await?;
         a.wait_rt1_candidate(FRR_LO4, "Isis", 60).await?;
-        a.assert_absent(GR_HELPING, helping).await?;
+        a.assert_no_pat(c_help, pat("isis-gr-helping-neighbor", &[]))?;
         anyhow::Ok(())
     }
     .await;
@@ -552,7 +558,6 @@ const SR_INDEX_A: u32 = 11;
 const SR_INDEX_F: u32 = 21;
 /// The index FRR gives router-a's loopback: the conflict.
 const SR_INDEX_CONFLICT: u32 = 22;
-const SR_CONFLICT: &str = "isis prefix-sid conflict";
 
 /// The `GET /v1/isis/segment-routing` result of the first instance.
 fn sr_of(v: &Value) -> &Value {
@@ -572,15 +577,11 @@ async fn ilm_a(w: &World) -> anyhow::Result<String> {
 
 /// Polls router-a's ILM until `ok` holds.
 async fn ilm_until(w: &World, secs: u64, ok: impl Fn(&str) -> bool) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        last = ilm_a(w).await.unwrap_or_default();
-        if ok(&last) {
-            return Ok(last);
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::bail!("router-a's ILM never matched within {secs}s: {last:?}")
+    crate::poll::until(secs, "router-a's ILM matches", || async {
+        let out = ilm_a(w).await.unwrap_or_default();
+        Ok(ok(&out).then_some(out))
+    })
+    .await
 }
 
 /// Whether the ILM output has an entry for incoming `label`.
@@ -758,10 +759,16 @@ pub async fn isis_sr_frr(w: &mut World) -> anyhow::Result<()> {
         // is the other kind: router-a's loopback, advertised by FRR too with
         // another index. The lowest system ID (router-a) wins.
         log("FRR advertises router-a's loopback with index 22: a conflict, router-a wins");
-        let conflict = format!(
-            "{SR_CONFLICT} level=L2 prefix={SR_LO_A}/32 sid={SR_INDEX_CONFLICT} advertiser={FRR_SID}"
+        let conflict = pat(
+            "isis-prefix-sid-conflict",
+            &[
+                kv("level", "L2"),
+                kv("prefix", &format!("{SR_LO_A}/32")),
+                kv("sid", &SR_INDEX_CONFLICT.to_string()),
+                kv("advertiser", FRR_SID),
+            ],
         );
-        let conflicts = a.count_fresh(&conflict).await;
+        let c_conflict = a.events.cursor();
         frr_conf_t(w, &["interface lo", &format!("ip address {SR_LO_A}/32")]).await?;
         frr_conf_t(
             w,
@@ -771,10 +778,10 @@ pub async fn isis_sr_frr(w: &mut World) -> anyhow::Result<()> {
             ],
         )
         .await?;
-        a.wait_new(&conflict, conflicts, 60).await?;
+        a.wait_pat(c_conflict, &conflict, 60).await?;
 
         log("segment-routing off on router-a: the ILM entry goes, the adjacency stays");
-        let downs = a.count_fresh(ADJ_DOWN).await;
+        let c_off = a.events.cursor();
         a.edit(|c| {
             for i in &mut c.isis_instances {
                 i.segment_routing.enabled = false;
@@ -784,7 +791,7 @@ pub async fn isis_sr_frr(w: &mut World) -> anyhow::Result<()> {
         .await?;
         ilm_until(w, 60, |o| !ilm_has(o, label_a)).await?;
         a.wait_state(SHOW_NEIGHBORS, 10, l2_up).await?;
-        a.assert_absent(ADJ_DOWN, downs).await?;
+        a.assert_no_pat(c_off, pat("isis-adjacency-down", &[]))?;
         anyhow::Ok(())
     }
     .await;
@@ -851,6 +858,11 @@ mod tests {
     fn frr_conf_signs_hellos_lsps_and_snps() {
         let c = frr_conf_auth(HELLO_OLD);
         assert!(c.contains(&format!("isis password md5 {HELLO_OLD}")));
-        assert_eq!(c.matches("authenticate snp validate").count(), 2);
+        assert_eq!(
+            c.match_indices("authenticate snp validate")
+                .map(|_| 1_usize)
+                .sum::<usize>(),
+            2
+        );
     }
 }

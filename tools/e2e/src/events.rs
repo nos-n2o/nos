@@ -102,8 +102,50 @@ impl Events {
         }
     }
 
+    /// Like [`Self::next`], but returns the cursor right after the matched event: a window
+    /// that starts at that event, whenever the phase gets to read it.
+    pub async fn after_next(
+        &self,
+        from: Cursor,
+        what: &str,
+        secs: u64,
+        pred: impl Fn(&TelemetryEvent) -> bool,
+    ) -> anyhow::Result<Cursor> {
+        let first = self.next(from, what, secs, &pred).await?;
+        let s = self.store.lock().unwrap();
+        let at = s
+            .events
+            .iter()
+            .skip(from.0)
+            .position(|e| e.ev.seq == first.ev.seq)
+            .map_or(from.0, |i| from.0 + i + 1);
+        Ok(Cursor(at))
+    }
+
+    /// The milestones after `from` whose name starts with `prefix`, oldest first, with their
+    /// fields and seconds since `from`'s first event, for a failure message.
+    pub fn trace(&self, from: Cursor, prefixes: &[&str]) -> String {
+        let s = self.store.lock().unwrap();
+        let v = s.events.get(from.0..).unwrap_or_default();
+        let t0 = v.first().map(|e| e.rx);
+        v.iter()
+            .filter_map(|e| match &e.ev.kind {
+                EventKind::Milestone { name, fields }
+                    if prefixes.iter().any(|p| name.starts_with(p)) =>
+                {
+                    Some(format!(
+                        "+{:.2}s {name} {fields:?}",
+                        t0.map_or(0.0, |t| e.rx.duration_since(t).as_secs_f64())
+                    ))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     /// The last `n` events after `from`, as `source kind-or-milestone`, for a failure message.
-    fn tail(&self, from: Cursor, n: usize) -> String {
+    pub fn tail(&self, from: Cursor, n: usize) -> String {
         let s = self.store.lock().unwrap();
         let v = s.events.get(from.0..).unwrap_or_default();
         v.iter()
@@ -119,6 +161,12 @@ impl Events {
             })
             .collect::<Vec<_>>()
             .join(", ")
+    }
+
+    /// A copy of the events after `from`, in order, with their receive stamps.
+    pub fn since(&self, from: Cursor) -> Vec<Rx> {
+        let s = self.store.lock().unwrap();
+        s.events.get(from.0..).unwrap_or_default().to_vec()
     }
 
     /// `field` of the latest milestone `name` whose fields include `want`.
@@ -145,6 +193,17 @@ impl Events {
             .iter()
             .find(|e| pred(&e.ev))
             .cloned()
+    }
+
+    /// The pid of the last event whose source starts with `source`: the process a kill is about
+    /// to replace, so a wait can tell the new process's events from the old one's.
+    pub fn last_pid(&self, source: &str) -> Option<u32> {
+        let s = self.store.lock().unwrap();
+        s.events
+            .iter()
+            .rev()
+            .find(|e| e.ev.source.starts_with(source))
+            .map(|e| e.ev.pid)
     }
 
     /// How many events after `from` `pred` accepts (a read of what was received so far).
@@ -278,6 +337,8 @@ pub struct RouteQ {
     /// `key_name`, one count per key line that holds every needle.
     pub key_name: Option<String>,
     pub needles: Vec<String>,
+    /// Only events whose emitting process (`nos-restd[..]`) starts with this.
+    pub emitter: Option<String>,
 }
 
 impl RouteQ {
@@ -298,7 +359,12 @@ impl RouteQ {
                 let EventKind::Milestone { name: got, fields } = &e.kind else {
                     return 0;
                 };
-                if got != name {
+                if got != name
+                    || self
+                        .emitter
+                        .as_ref()
+                        .is_some_and(|x| !e.source.starts_with(x))
+                {
                     return 0;
                 }
                 fields
@@ -311,6 +377,12 @@ impl RouteQ {
                     })
             }
         }
+    }
+
+    /// Counts only what the process `emitter` (a source prefix) sent.
+    pub fn emitted_by(mut self, emitter: &str) -> Self {
+        self.emitter = Some(emitter.to_string());
+        self
     }
 
     pub fn new(prefix: &str, installed: bool) -> Self {

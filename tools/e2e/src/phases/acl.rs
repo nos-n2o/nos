@@ -1271,7 +1271,8 @@ pub async fn flowspec_dataplane(w: &mut World) -> anyhow::Result<()> {
 /// Step 6 of `flowspec-dataplane` (#1984): a destination behind router-a
 /// (a loopback of router-b, reached through a static route), the VRFs a
 /// redirect names and their blackholes.
-const FSR_DEST: &str = "10.60.0.1";
+// Outside every lab subnet: 10.60.0.1 is lab 1's host gateway, the harness's REST address.
+const FSR_DEST: &str = "10.99.0.1";
 const FSR_PORT: &str = "9997";
 const FSR_DEST6: &str = "2001:db8:60::1";
 /// VRF slots follow the names (`pbr::slots`): `vrf-red` 192, `vrf-v6` 193;
@@ -1384,7 +1385,14 @@ async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
         .in_netns(
             NETNS_HELPER_IMAGE,
             "router-b",
-            &["ip", "addr", "add", &format!("{FSR_DEST}/32"), "dev", "lo"],
+            &[
+                "ip",
+                "addr",
+                "replace",
+                &format!("{FSR_DEST}/32"),
+                "dev",
+                "lo",
+            ],
         )
         .await?;
     w.dock
@@ -1411,7 +1419,7 @@ async fn fsr_redirect(w: &mut World) -> anyhow::Result<()> {
             ],
         )
         .await?;
-    super::bgp::gobgp(w, &["global", "rib", "add", "-a", "ipv4", "10.60.0.0/24"]).await?;
+    super::bgp::gobgp(w, &["global", "rib", "add", "-a", "ipv4", "10.99.0.0/24"]).await?;
     fsr_probe_until(w, 1, "router-b refuses: the packet is forwarded").await?;
 
     let pbr_up = pat("pbr-installed", &[]);

@@ -818,6 +818,7 @@ pub async fn run(
                             Ok(pkt) if !accept_crypto_sequence(&cfg, &status, &data, &pkt) => {
                                 warn!(
                                     link = %cfg.attach_point, neighbor = %packet::router_id(&pkt),
+                                    evt = "ospf-crypto-sequence-not-increasing",
                                     "ospf packet crypto sequence number not increasing, dropping"
                                 );
                             }
@@ -1374,7 +1375,7 @@ impl LinkManager {
         for (router, sr) in &seen {
             if old.get(router) != Some(sr) {
                 info!(area = %area_id, router = %router, algorithms = ?sr.algorithms,
-                    srgb = ?sr.srgb, "ospf sr capabilities received"
+                    srgb = ?sr.srgb, evt = "ospf-sr-capabilities-received", "ospf sr capabilities received"
                 );
             }
         }
@@ -1735,7 +1736,7 @@ impl LinkManager {
             if old.get(key) != Some(t) {
                 info!(area = %area_id, router = %key.0, local = %t.local_addr,
                     max_bandwidth = t.max_bandwidth, max_reservable = t.max_reservable,
-                    "ospf te link received"
+                    evt = "ospf-te-link-received", "ospf te link received"
                 );
             }
         }
@@ -2661,7 +2662,7 @@ impl Host for LinkManager {
 
     async fn down(&self, peer: IpAddr, _interface: Option<String>, diag: BfdDiag) {
         let IpAddr::V4(peer) = peer else { return };
-        info!(peer = %peer, diag = %diag, evt = "bfd-session-down", "ospf: bfd session down");
+        info!(peer = %peer, diag = %diag, evt = "ospf-bfd-session-down", "ospf: bfd session down");
         for entry in self.links.lock().await.values() {
             let _ = entry.commands.send(LinkCommand::BfdDown(peer));
         }

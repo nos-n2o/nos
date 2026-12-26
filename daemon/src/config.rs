@@ -59,6 +59,13 @@ pub async fn fetch_config_versioned(
     }
 }
 
+/// A daemon finished reconciling config `commit` (the version `fetch_config_versioned`
+/// returned): the generic `config-applied` milestone (#2051). The e2e harness orders a
+/// quiet window after it ("the daemon applied the config, nothing more follows").
+pub fn applied(commit: u64) {
+    tracing::info!(commit, evt = "config-applied", "config applied");
+}
+
 /// Subscribes to diff events for `scopes`. Used purely as a resync
 /// **trigger**: the caller never inspects a diff's content, only the fact
 /// that an event arrived; the config itself always comes from a fresh

@@ -226,8 +226,8 @@ pub async fn isis_frr_lan(w: &mut World) -> anyhow::Result<()> {
             up_at(v, "L2") && !present_at(v, "L1")
         })
         .await?;
-        // timer: isis hello-interval 1s x3 (L1 must stay absent over several holds)
-        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        // Packet clock: twelve frames (hello 1 s x 3 each way: several holds); L1 stays absent.
+        super::capture::clock(a, "eth0", "", 12, 60).await?;
         let v = a.wait_state(SHOW_NEIGHBORS, 5, |v| up_at(v, "L2")).await?;
         anyhow::ensure!(!present_at(&v, "L1"), "level 1 came up across areas: {v}");
         anyhow::Ok(())
@@ -411,15 +411,11 @@ async fn kernel_until(
     secs: u64,
     ok: impl Fn(&str) -> bool,
 ) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        last = kernel_routes(w, prefix).await.unwrap_or_default();
-        if ok(&last) {
-            return Ok(last);
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    anyhow::bail!("kernel route {prefix} never matched within {secs}s; last: {last:?}")
+    crate::poll::until(secs, &format!("kernel route {prefix} matches"), || async {
+        let out = kernel_routes(w, prefix).await.unwrap_or_default();
+        Ok(ok(&out).then_some(out))
+    })
+    .await
 }
 
 /// The `show isis route` row of `prefix`.
@@ -499,7 +495,7 @@ fn four_up(v: &Value) -> bool {
     rows(v)
         .iter()
         .filter(|r| r["system_id"] == FRR_SID && r["state"] == "Up")
-        .count()
+        .fold(0, |n, _| n + 1)
         == 4
 }
 
@@ -643,10 +639,7 @@ pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
     let steps = async {
         a.wait_state(SHOW_NEIGHBORS, 90, four_up).await?;
         log("our LSP refreshes every 9 s: the sequence climbs and no adjacency flaps");
-        let flaps = a.count_pat(
-            crate::events::Cursor::START,
-            pat("isis-adjacency-down", &[]),
-        );
+        let c_flap = a.events.cursor();
         a.wait_state(SHOW_DATABASE, 60, |v| {
             rows(v).iter().any(|r| {
                 r["lsp_id"].as_str().is_some_and(|i| i.starts_with(NOS_SID))
@@ -658,13 +651,7 @@ pub async fn isis_frr_lsp(w: &mut World) -> anyhow::Result<()> {
             o.contains("nos-a") && o.contains("Up")
         })
         .await?;
-        anyhow::ensure!(
-            a.count_pat(
-                crate::events::Cursor::START,
-                pat("isis-adjacency-down", &[])
-            ) == flaps,
-            "an adjacency flapped while our LSP refreshed"
-        );
+        a.assert_no_pat(c_flap, pat("isis-adjacency-down", &[]))?;
 
         log("redistribute static: FRR learns the prefix");
         a.provision_flags(&with_base(

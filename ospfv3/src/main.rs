@@ -225,7 +225,7 @@ async fn main() -> anyhow::Result<()> {
                 &full,
             ) {
                 Ok(()) => {
-                    info!(instance = %args.instance, "ospfv3 graceful restart marker written");
+                    info!(instance = %args.instance, evt = "ospfv3-graceful-restart-marker-written", "ospfv3 graceful restart marker written");
                 }
                 Err(e) => {
                     tracing::warn!(instance = %args.instance, error = %e, "cannot write ospfv3 graceful restart marker");
@@ -257,35 +257,39 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// Rewrites the running marker (deadline `now + grace`, current `Full`
-/// neighbors) every grace/4 seconds while a grace period is configured and
-/// restart mode is off. ponytail: a crash loses neighbors that went `Full`
-/// since the last refresh (they are not waited for), and a crash during
-/// restart mode leaves no marker (cold start); refresh cost is one small
-/// atomic file write per grace/4.
+/// neighbors) every grace/4 seconds, and at once when the `Full` set changed,
+/// while a grace period is configured and restart mode is off: a crash right
+/// after an adjacency formed must still find that neighbor (RFC 5187 §2.1).
+/// ponytail: the set is polled once a second; a crash inside that second
+/// loses its change, and a crash during restart mode leaves no marker (cold
+/// start). One small atomic file write per change or per grace/4.
 async fn keep_running_marker(links: std::sync::Arc<LinkManager>, path: PathBuf) {
     let mut announced = false;
+    let mut last = None;
+    let mut next_write = tokio::time::Instant::now();
     loop {
         let grace = links.grace_period();
-        // Poll every second until a grace period is configured and restart
-        // mode is over; then refresh every grace/4.
-        let mut secs = 1;
         if grace != 0 && !links.restart_active() {
             let full = links.full_neighbor_ids().await;
-            match boot::write_running_marker(&path, unix_now() + u64::from(grace), &full) {
-                Ok(()) if !announced => {
-                    announced = true;
-                    info!(
-                        grace_period = grace,
-                        evt = "ospfv3-running-marker-written",
-                        "ospfv3 running marker written"
-                    );
+            let now = tokio::time::Instant::now();
+            if last.as_ref() != Some(&full) || now >= next_write {
+                match boot::write_running_marker(&path, unix_now() + u64::from(grace), &full) {
+                    Ok(()) if !announced => {
+                        announced = true;
+                        info!(
+                            grace_period = grace,
+                            evt = "ospfv3-running-marker-written",
+                            "ospfv3 running marker written"
+                        );
+                    }
+                    Ok(()) => {}
+                    Err(e) => tracing::warn!(error = %e, "cannot write ospfv3 running marker"),
                 }
-                Ok(()) => {}
-                Err(e) => tracing::warn!(error = %e, "cannot write ospfv3 running marker"),
+                last = Some(full);
+                next_write = now + std::time::Duration::from_secs(u64::from(grace / 4).max(1));
             }
-            secs = u64::from(grace / 4).max(1);
         }
-        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }
 

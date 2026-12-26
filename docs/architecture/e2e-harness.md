@@ -92,16 +92,16 @@ A container cannot `modprobe`, so the docker host must have every module the lab
 ## Diagnosing and measuring flaky checks
 
 - **Negative checks (#1767)**: "X did not happen" needs a signal that the daemon processed the stimulus, not a window.
-  - `assert_absent_after(marker, marker_base, pattern, baseline)` waits for a positive marker line, lets the store go quiet (`Logs::barrier`), then counts `pattern` once; `assert_absent(pattern, baseline)` when the phase already awaited the marker.
-  - Markers: a line the daemon logs once it processed the change (`policy changed in place`, `config resolved`, `spanning tree plan updated in place`), or a marker sent after the stimulus through the same ordered channel: `Router::add_marker_static(n)` adds `marker_prefix(n)` (`100.127.<n>.0/24`), and its `learned`/`added route` line on the peer proves every earlier UPDATE on that session was processed. Each check takes its own `n`.
+  - Typed order: `none_before(cur, .., bad, marker)` with a marker from the same daemon; `config-applied{commit}` (`nos_daemon::config::applied`) is the generic marker of "the daemon applied the config, nothing more comes".
+  - Other markers: a milestone the daemon emits once it processed the change, or a route marker sent through the same ordered channel (`Router::add_marker_static(n)`, `100.127.<n>.0/24`), whose route event proves every earlier UPDATE on that session was processed.
   - REST counters: `snapshot` + `assert_unchanged(path, before, extract)`; for "no session reset" `bgp_flaps()` before the stimulus and `assert_no_flap(before)` after (a reset moves `flap_count` at once; the `established` line comes a connect-retry later).
-  - `assert_quiet` (a timed window) stays only with `// timer: <name> <value>` (a protocol timer is the subject: MRAI, damping, hold, GR, dead interval) or `// quiet: <reason>` (no sound marker yet) on the line above; a unit test enforces it in the phase files of `rpl`, `drivers`, `multi-*`, `ospf-*` and `base`. Baselines: `count_fresh`, never 0, scoped patterns.
+  - A protocol timer is `events::gap(..).within(t, Band)` with a `// timer: <name> <value>` comment. `assert_quiet` is gone; a window with no observable marker stays in `log-allow.txt` with a hard reason.
 - **Races found in `multi` (#1753)**: each looked like a product failure and was a harness race.
   - A commit reply does not wait for the daemons: `evpn-esi-auto` polls `GET /v1/lacp` until the aggregate has an `actor_key` (`nos-lacpd` applies the diff after the reply).
   - A NIC reconnected to a docker network may be enslaved by `nos-interfaced` before the harness reads it, and a bond slave's `address` is the bond's: `link_back` reads `bonding_slave/perm_hwaddr` first.
   - A helper container must not hold the gateway address (`10.50.0.1`, the harness host) with ARP defaults: it answers and announces it, and the routers send their REST replies to it for about 30 s, so log lines never arrive. `evpn-esi`'s FRR PE gets `arp_ignore=1` and `arp_announce=2` before it adds the address. Probe: `ip neigh show <gateway>` in a router's netns (helper `NETNS_HELPER_IMAGE`).
   - Two snooping bridges with queriers on one stretched domain: the Linux bridge floods one's queries over the VXLAN, and, when it arrives first, the other sends no query of its own to its local ports and ignores IGMP leaves (seen in a capture on `vx10100` and `bond1`: no group-specific query after the leave). This was a product gap, fixed in `nos-fdbd` (it drops the peer's queries on `vx<vni>`'s ingress, `docs/protocols/evpn-vxlan.md`); `evpn-mcast` keeps both queriers and reads the drop counters back.
-- **Failure output**: `assert_quiet` lists each offending line as `+<ms>ms <line>` (offset from the baseline-th match, or the last stored line when the baseline is 0; max 10 lines, then "and N more") plus the window. `wait_new` and `assert_quiet` log `baseline=<n>` when they start; `wait_new`'s timeout error shows the last 3 matching lines, so a stale-line false pass is visible.
+- **Failure output**: `Events::check` fails the phase on `Dropped`, `Lagged` or a `seq` gap; a timed-out `events.next` lists the last events of that source.
 - **`Logs::barrier`**: returns when the store length is unchanged for 2 consecutive 250ms polls (capped at 10s, then it warns and returns). It is quiescence, not a guarantee that every line was delivered.
 - **`ip link set down` stimuli (#1338)**: `nos-interfaced` re-ups every configured link on its 10 s reapply tick, undoing the cut inside a 5 s wait. Sync the cut to a fresh `reconciled interfaces` line on that router (`ospf.rs::sync_to_reapply`) before the `down`.
 - **Soak**: `make e2e-soak GROUP=<g> N=<n>` (`tools/ci/e2e-soak.sh`) runs one group n times serially (groups create and tear down their own containers, so runs are independent). `GROUP` is one group of `nos-e2e groups`; `all` is not accepted (it is the groups in sequence, one soak per group).
@@ -140,7 +140,7 @@ A container cannot `modprobe`, so the docker host must have every module the lab
 ## Phase time budgets (#1771)
 
 - Every phase prints one line after its verdict: `[nos-e2e] phase <name> PASS|FAIL <secs>s (waits <w>s, quiet <q>s) budget <b>s [OVER]`.
-  - `waits` is the summed time of every log wait (`wait`, `wait_new`), `quiet` the summed `assert_quiet` windows. Concurrent waits (`join_all` over two routers) add up, so `waits` can exceed the phase time. REST polls are not counted.
+  - `waits` is the summed time of every wait on the log or events. Concurrent waits (`join_all` over two routers) add up, so `waits` can exceed the phase time. REST polls are not counted.
   - A timed-out phase prints a `FAIL` line too.
 - Budgets: `tools/e2e/budgets.txt`, `<phase> <secs>`, sparse. A phase not listed has 60 s. A unit test keeps the file in `phases::ALL` order, every value above 60 s and at or under the phase's hang limit.
 - An overrun prints `OVER` and warns; the phase still passes. `NOS_E2E_BUDGET_FAIL=1` makes it a phase failure (`phase X took 140s, budget 120s`). CI sets nothing yet.
@@ -190,7 +190,7 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 
 ## LACP failure dumps and state barriers (#1337)
 
-- A failed `assert_quiet`, `wait_lacp_ports` timeout or the looped-LACPDU check appends every `nos_lacp::`/`nos_interface`/`bond` line of the window with `+<ms>ms` offsets (`Router::lacp_dump`), because the pattern's own matches never show the dip behind them.
+- A failed `wait_lacp_ports` timeout or the looped-LACPDU check appends every `nos_lacp::`/`nos_interface`/`bond` line of the window with `+<ms>ms` offsets (`Router::lacp_dump`), because the pattern's own matches never show the dip behind them.
 - Steps that follow a convergence use `lacp_settled` (all ports Distributing, in sync, no churn, held across one coalescing window), never a count of log lines that stopped growing.
 - The `lacp` timers (3s fast `Current_While`, 8s churn) assume the routers get real CPU: do not run the phase below 2 full vCPUs per router container.
 - A helper that takes over a veth (the kernel 802.3ad bond in `lacp_linux_peer`) must first delete the port's `Interface` (`nos-provision --delete-interface <name>`, repeatable): `nos-interfaced` re-applies every configured interface's master each 10 s and would release the helper's enslavement (#1332).
@@ -208,7 +208,7 @@ Two paths write `ci-red` issues. Both write through `tools/ci/ci-red.sh <title> 
 
 ## Independent phases: fresh lab, standby lab, events (#2035)
 
-- **Rule.** A phase waits on the order of typed events (`GET /v1/events`, [events.md](events.md)) or on REST state, never on a window. `tools/e2e/log-allow.txt` counts the log-regex calls and sleeps still left per phase file; a count may only go down (`lint_tests.rs`, `NOS_E2E_BLESS=1` rewrites it). `# pace: <why>` marks traffic pacing in a Python helper.
+- **Rule.** A phase waits on the order of typed events (`GET /v1/events`, [events.md](events.md)) or on REST state, never on a window. `tools/e2e/log-allow.txt` lists the few log-regex calls and sleeps that stay, each with a hard reason (a secret that must be in no log line, a shell `sleep` inside a helper container, a stimulus pace); a count may only go down (`lint_tests.rs`, `NOS_E2E_BLESS=1` rewrites it). `Cursor::START` outside `events.rs` needs `// start-ok: <reason>` (`start-allow.txt`). `# pace: <why>` marks traffic pacing in a Python helper.
 - **Fresh lab per unit** (`NOS_E2E_FRESH=1`, off by default): the reset removes the lab and starts a new one instead of re-seeding the config. Each group ends with `resets: n fresh (total, mean)`.
 - **Fixtures** (`NOS_E2E_FIXTURES=1`, with the orchestrator): every phase runs on its own lab, preceded by its `Requires` chain as the fixture (`order::independent_units`). A chain head repeats once per dependent; extract the head's setup into a cheap fixture when that costs too much.
 - **Standby lab** (`NOS_E2E_STANDBY=1`, `NOS_E2E_STANDBY_LAB=<k>`): `orchestrate.rs` runs each step as its own `nos-e2e` process on one of two lab slots (the lab id is process-wide). While unit N runs, the lab of unit N+1 boots on the other slot, only when neither unit has a timer check (`phases::TIMER_PHASES`, the `## Timer phases` list in [e2e-phases.md](../e2e-phases.md)). The used lab is removed in the background, never during a timer unit.

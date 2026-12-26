@@ -277,6 +277,7 @@ mod tests {
             as_override: false,
             remove_private_as: None,
             default_originate: None,
+            refresh_tokens: None,
             ao_current_key: Some(1),
             ao_rnext_key: Some(2),
             ao_packets_good: Some(3),

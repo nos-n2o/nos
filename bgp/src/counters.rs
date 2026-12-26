@@ -6,11 +6,12 @@
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Mutex;
 
-use nos_proto::{MessageCounts, NotificationInfo, ResetReason};
+use nos_proto::{AddressFamily, MessageCounts, NotificationInfo, ResetReason};
 use tokio::time::Instant;
 
 use crate::fsm::FsmOutcome;
 use crate::message::BgpMessage;
+use crate::refresh_limit::{RefreshLimiter, BURST};
 
 #[derive(Default)]
 struct Dir {
@@ -77,6 +78,8 @@ pub struct CountersSnapshot {
     pub last_received: Option<NotificationInfo>,
     pub last_reset: Option<ResetReason>,
     pub flaps: u64,
+    /// Fewest ROUTE-REFRESH tokens over the families asked (#2051).
+    pub refresh_tokens: u32,
 }
 
 #[derive(Default)]
@@ -87,6 +90,8 @@ pub struct PeerCounters {
     notif_sent: Notif,
     notif_received: Notif,
     reset: Mutex<Option<ResetReason>>,
+    /// Peer-driven ROUTE-REFRESH limiter, one per family (#629); a session start clears it.
+    refresh: Mutex<std::collections::HashMap<AddressFamily, RefreshLimiter>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -134,6 +139,19 @@ impl PeerCounters {
         });
     }
 
+    /// Takes a refresh token of `family`; `false` = rate-limited.
+    pub fn refresh_allow(&self, family: AddressFamily) -> bool {
+        lock(&self.refresh)
+            .entry(family)
+            .or_default()
+            .allow(Instant::now())
+    }
+
+    /// A new session starts with full limiters.
+    pub fn refresh_reset(&self) {
+        lock(&self.refresh).clear();
+    }
+
     pub fn snapshot(&self) -> CountersSnapshot {
         CountersSnapshot {
             received: self.received.snapshot(),
@@ -142,6 +160,11 @@ impl PeerCounters {
             last_received: info(&self.notif_received),
             last_reset: *lock(&self.reset),
             flaps: self.flaps.load(Relaxed),
+            refresh_tokens: lock(&self.refresh)
+                .values_mut()
+                .map(|l| l.tokens(Instant::now()))
+                .min()
+                .unwrap_or(BURST),
         }
     }
 }
@@ -187,5 +210,19 @@ mod tests {
             (s.flaps, s.last_reset),
             (1, Some(ResetReason::HoldTimerExpired))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_tokens_follow_the_limiter() {
+        let c = PeerCounters::default();
+        assert_eq!(c.snapshot().refresh_tokens, BURST);
+        let f = AddressFamily::Ipv4Unicast;
+        assert!(c.refresh_allow(f) && c.refresh_allow(f) && !c.refresh_allow(f));
+        assert_eq!(c.snapshot().refresh_tokens, 0);
+        tokio::time::advance(std::time::Duration::from_secs(20)).await;
+        assert_eq!(c.snapshot().refresh_tokens, BURST);
+        assert!(c.refresh_allow(f));
+        c.refresh_reset();
+        assert_eq!(c.snapshot().refresh_tokens, BURST);
     }
 }

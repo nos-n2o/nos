@@ -661,6 +661,7 @@ impl LinuxInterfaceDriver {
                     conversations = want.redirects.len(),
                     links = desired.links.len(),
                     discard_wrong = desired.discard_wrong,
+                    evt = "lacp-conversation-steering-installed",
                     "lacp conversation steering installed"
                 );
             }
@@ -704,7 +705,7 @@ impl LinuxInterfaceDriver {
             // forwarding on a parent with carrier): log it once so the state
             // stays observable (#1194, #932).
             if !failsafe && self.stp.lock().unwrap().first_log(index, kernel) {
-                info!(interface = %name, state = ?want, "bridge port state set");
+                info!(interface = %name, state = ?want, evt = "bridge-port-state", "bridge port state set");
             }
             return Ok(());
         }
@@ -728,9 +729,9 @@ impl LinuxInterfaceDriver {
             mem.first_log(index, kernel);
         }
         if failsafe {
-            info!(interface = %name, "bridge port enslaved blocking");
+            info!(interface = %name, state = %"Blocking", evt = "bridge-port-state", "bridge port enslaved blocking");
         } else {
-            info!(interface = %name, state = ?want, "bridge port state set");
+            info!(interface = %name, state = ?want, evt = "bridge-port-state", "bridge port state set");
         }
         Ok(())
     }
@@ -995,7 +996,7 @@ impl LinuxInterfaceDriver {
                         self.links.applied();
                     }
                     Err(e) => {
-                        warn!(interface = %interface, address = %net, error = %e, "failed to remove interface address");
+                        warn!(interface = %interface, address = %net, error = %e, evt = "interface-address-failed", "failed to remove interface address");
                     }
                 }
             }
@@ -1007,7 +1008,7 @@ impl LinuxInterfaceDriver {
                     self.links.applied();
                 }
                 Err(e) => {
-                    warn!(interface = %interface, address = %net, error = %e, "failed to adopt interface address");
+                    warn!(interface = %interface, address = %net, error = %e, evt = "interface-address-failed", "failed to adopt interface address");
                 }
             }
         }
@@ -1018,7 +1019,7 @@ impl LinuxInterfaceDriver {
                     self.links.applied();
                 }
                 Err(e) => {
-                    warn!(interface = %interface, address = %net, error = %e, "failed to add interface address");
+                    warn!(interface = %interface, address = %net, error = %e, evt = "interface-address-failed", "failed to add interface address");
                 }
             }
         }
@@ -1268,7 +1269,7 @@ impl LinuxInterfaceDriver {
                     )
                     .execute()
                     .await?;
-                info!(interface = %interface, sub_interface = %subname, mtu, "applied sub-interface mtu");
+                info!(interface = %interface, sub_interface = %subname, mtu, evt = "applied-sub-interface-mtu", "applied sub-interface mtu");
                 self.links.applied();
             }
 

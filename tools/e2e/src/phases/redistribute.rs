@@ -1,7 +1,5 @@
 //! Redistribution between protocols against real containers (#1531).
 
-use std::time::Duration;
-
 use anyhow::bail;
 
 use super::bgp::{expect_route_tag, gobgp, policy_file, start_gobgp};
@@ -33,24 +31,25 @@ fn ospf(router_id: &str) -> Vec<String> {
 /// Polls GoBGP's Adj-RIB-In from router-a until `prefix` is `present` (or
 /// gone); returns the last listing.
 async fn gobgp_adj_in(w: &World, prefix: &str, present: bool) -> anyhow::Result<String> {
-    let mut last = String::new();
-    for _ in 0..70 {
-        last = gobgp(w, &["neighbor", IP_A.s(), "adj-in"]).await?;
-        if last.contains(prefix) == present {
-            return Ok(last);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!(
-        "GoBGP adj-in never {} {prefix}: {last}",
-        if present { "listed" } else { "dropped" }
+    crate::poll::until(
+        70,
+        &format!(
+            "GoBGP adj-in {} {prefix}",
+            if present { "lists" } else { "dropped" }
+        ),
+        || async {
+            let out = gobgp(w, &["neighbor", IP_A.s(), "adj-in"]).await?;
+            Ok((out.contains(prefix) == present).then_some(out))
+        },
     )
+    .await
 }
 
 /// `redistribute-ospf-bgp` (#1560): router-b originates `ASBR_PREFIX` into
 /// OSPF; router-a redistributes it from OSPF into BGP towards GoBGP. The
 /// stamp (`REDISTRIBUTE_TAG_DEFAULT`, then `--redistribute-tag`, then a
 /// policy) lives only in router-a's loc-rib: GoBGP sees no extra attribute.
+// start-ok: fresh lab: the first stamped redistribution event of this phase
 pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     let mut fa = strings(&[
         "--address",
@@ -125,14 +124,13 @@ pub async fn redistribute_ospf_bgp(w: &mut World) -> anyhow::Result<()> {
     gobgp_adj_in(w, ASBR_PREFIX, false).await?;
 
     log("back, with an explicit tag: re-announced as tag 7");
-    let before = a.count_pat(crate::events::Cursor::START, stamped(7));
+    let c_seven = a.events.cursor();
     b.provision_flags(&fb).await?;
     let mut with_tag = fa.clone();
     with_tag.extend(strings(&["--redistribute-tag", "7"]));
     a.provision_flags(&with_tag).await?;
     gobgp_adj_in(w, ASBR_PREFIX, true).await?;
-    a.wait_n_pat(crate::events::Cursor::START, &stamped(7), (before) + 1, 60)
-        .await?;
+    a.wait_pat(c_seven, &stamped(7), 60).await?;
     expect_route_tag(a, ASBR_PREFIX, None, Some(7)).await?;
 
     log("a redistribute policy changes the tag locally; the session stays up");
@@ -218,13 +216,19 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         "tag-203",
     ]));
     a.provision_flags(&with_import).await?;
-    let lsa = |lsid: &str| format!("ospf lsa originated lsa_type=5 link_state_id={lsid} ");
-    let before_r3 = a.count(&lsa(TAGGED_LSID));
+    let lsa = |lsid: &str, tag: Option<u32>| {
+        let mut f = vec![kv("lsa_type", "5"), kv("link_state_id", lsid)];
+        if let Some(t) = tag {
+            f.push(kv("tag", &t.to_string()));
+        }
+        pat("ospf-lsa-originated", &f)
+    };
+    let c_r3 = a.events.cursor();
     gobgp(w, &["global", "rib", "add", BGP_ONLY, "-a", "ipv4"]).await?;
     gobgp(w, &["global", "rib", "add", TAGGED, "-a", "ipv4"]).await?;
 
     log("untagged BGP route -> OSPF external stamped with the default tag");
-    a.wait(&format!("{}.*tag={STAMP}$", lsa(BGP_ONLY_LSID).trim_end()))
+    a.wait_pat(c_r3, lsa(BGP_ONLY_LSID, Some(STAMP)), 90)
         .await?;
     b.wait_route(BGP_ONLY, true, Some("Ospf"), None, None, None)
         .await?;
@@ -244,7 +248,7 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         90,
     )
     .await?;
-    a.assert_absent(&lsa(TAGGED_LSID), before_r3).await?;
+    a.assert_no_pat(c_r3, lsa(TAGGED_LSID, None))?;
 
     log("an OSPF route stamped by router-b is not redistributed into BGP");
     let mut tagged_b = fb.clone();
@@ -277,8 +281,8 @@ pub async fn redistribute_loop(w: &mut World) -> anyhow::Result<()> {
         "--redistribute-to-ospf-policy",
         "lsa-tag-7",
     ]));
+    let c_tag7 = a.events.cursor();
     a.provision_flags(&with_policy).await?;
-    a.wait(&format!("{}.*tag=7$", lsa(TAGGED_LSID).trim_end()))
-        .await?;
+    a.wait_pat(c_tag7, lsa(TAGGED_LSID, Some(7)), 90).await?;
     Ok(())
 }

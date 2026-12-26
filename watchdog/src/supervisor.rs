@@ -257,7 +257,7 @@ pub async fn supervise_one(
             uid = spec.uid.map(|i| i.0),
             gid = spec.uid.map(|i| i.1),
             env = %spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","),
-            evt_key = "*", evt = "starting", "starting"
+            evt_key = "*", evt = "process-starting", "starting"
         );
         let start = Instant::now();
 
@@ -275,7 +275,7 @@ pub async fn supervise_one(
         let mut child = match command.spawn() {
             Ok(child) => {
                 // The child inherits our MDWE (set once at start, irrevocable).
-                info!(process = %spec.name, pid = child.id(), mdwe = mdwe_active(), "spawned");
+                info!(process = %spec.name, pid = child.id(), mdwe = mdwe_active(), evt = "process-spawned", "spawned");
                 child
             }
             Err(e) => {
@@ -308,7 +308,7 @@ pub async fn supervise_one(
             tokio::select! {
                 status = child.wait() => {
                     match status {
-                        Ok(status) => warn!(process = %spec.name, %status, hint = sigsys_hint(status), evt_key = "*", evt = "exited", "exited"),
+                        Ok(status) => warn!(process = %spec.name, %status, hint = sigsys_hint(status), evt_key = "*", evt = "process-exited", "exited"),
                         Err(e) => error!(process = %spec.name, error = %e, "wait() failed"),
                     }
                     break true;

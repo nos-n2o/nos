@@ -4,8 +4,6 @@
 //! IP-in-IP (`isis-remote-lfa`) or an SR tunnel (`isis-remote-lfa-sr`). State
 //! is read from router-a's REST views first; the data plane from `tcpdump`.
 
-use std::time::Duration;
-
 use serde_json::Value;
 
 use super::bgp::{frozen, mpls_ready};
@@ -74,7 +72,10 @@ fn isis_flags(
 
 /// How many adjacencies of `v` (`show isis neighbors`) are `Up`.
 fn up_count(v: &Value) -> usize {
-    rows(v).iter().filter(|r| r["state"] == "Up").count()
+    rows(v)
+        .iter()
+        .filter(|r| r["state"] == "Up")
+        .fold(0, |n, _| n + 1)
 }
 
 /// The `show isis route` row field `key` of `prefix` as text.
@@ -102,7 +103,7 @@ pub(super) async fn forwarding(w: &World, routers: &[&str]) -> anyhow::Result<()
 }
 
 /// Runs `tcpdump -c 1 <filter>` on `at` (timeout 30 s) and a 100-packet ping
-/// from router-a's VRF to `dst` together; 6 s in, router-a's eth1 is deleted
+/// from router-a's VRF to `dst` together; after three pings on the wire, router-a's eth1 is deleted
 /// (both veth ends go, the primary route with them). Returns the capture.
 pub(super) async fn ping_across_cut(
     w: &World,
@@ -112,6 +113,17 @@ pub(super) async fn ping_across_cut(
     dst: &str,
 ) -> anyhow::Result<String> {
     let tcpdump = ["timeout", "30", "tcpdump", "-c", "1", "-ni", iface, filter];
+    // The cut waits for three pings on the wire, not for time.
+    let flowing = [
+        "timeout",
+        "30",
+        "tcpdump",
+        "-c",
+        "3",
+        "-ni",
+        "eth1",
+        "icmp or icmp6",
+    ];
     // The ping runs across the cut: one started after it pays the container
     // start and can miss the window where the backup is the only route (#735).
     let ping = [
@@ -122,7 +134,7 @@ pub(super) async fn ping_across_cut(
         dock.in_netns(HOST_IMAGE, at, &tcpdump),
         dock.in_netns(HOST_IMAGE, "router-a", &ping),
         async {
-            tokio::time::sleep(Duration::from_secs(6)).await;
+            dock.in_netns(HOST_IMAGE, "router-a", &flowing).await?;
             log("cutting router-a's eth1");
             dock.ip(
                 NETNS_HELPER_IMAGE,
@@ -467,6 +479,7 @@ async fn reconverge(
 /// Cutting router-a's link to router-b carries the ping as IP-in-IP to
 /// router-d (`tcpdump` there) until SPF moves the primary to router-e; the
 /// link back restores both; `remote-lfa` off on router-d deletes `rlfa100`.
+// start-ok: the ring is fresh: the tunnel device is created and deleted once in this phase
 pub async fn isis_remote_lfa(w: &mut World) -> anyhow::Result<()> {
     ring_up(w, false).await?;
     let (a, d) = (w.a()?, w.get(D)?);
@@ -535,11 +548,17 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
         "router-a: {}",
         route_row(&v, &b_prefix).expect("row")
     ));
-    a.wait_new(
-        &format!(
-            "installed labelled route prefix={b_prefix} .*{label}.* gateway={e_addr} .*backup=true"
+    // A labelled route is a milestone, not a `RouteChanged` (only plain and SRv6 routes are).
+    a.wait_pat(
+        crate::events::Cursor::START, // start-ok: the labelled backup is installed once in this phase
+        pat(
+            "installed-labelled-route",
+            &[
+                kv("prefix", &b_prefix),
+                kv("gateway", &e_addr),
+                kv("backup", "true"),
+            ],
         ),
-        0,
         60,
     )
     .await?;
@@ -555,9 +574,10 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
     )
     .await?;
     for id in RING {
-        w.get(id)?
-            .assert_absent("created remote lfa tunnel device", 0)
-            .await?;
+        w.get(id)?.assert_no_pat(
+            crate::events::Cursor::START, // start-ok: never in this phase, whole run
+            pat("created-remote-lfa-tunnel-device", &[]),
+        )?;
     }
 
     log("router-a's link to router-b cut: the ping reaches router-e labelled for router-d");
@@ -571,13 +591,19 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
         .backup(true)
         .tunnel(true);
     let base = a.count_route(&added);
+    let c_sr_off = w.get(D)?.events.cursor();
     for id in RING {
         set_isis(w.get(id)?, None, Some(false)).await?;
     }
     w.get(D)?
-        .wait(&format!(
-            "created remote lfa tunnel device device={RLFA_DEVICE}"
-        ))
+        .wait_pat(
+            c_sr_off,
+            pat(
+                "created-remote-lfa-tunnel-device",
+                &[kv("device", RLFA_DEVICE)],
+            ),
+            60,
+        )
         .await?;
     tunnel_backup(a, &b_prefix, &d_lo, base).await?;
     w.remove(D).await;

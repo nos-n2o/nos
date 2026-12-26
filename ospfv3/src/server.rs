@@ -131,6 +131,7 @@ async fn handle_connection(
                     {
                         info!(
                             instance = %instance, routes = r.len(), parts,
+                            evt = "ospfv3-redistribute-snapshot-assembled",
                             "assembled chunked redistribute snapshot"
                         );
                     }

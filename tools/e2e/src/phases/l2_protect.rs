@@ -10,7 +10,6 @@
 //! `GET /v1/storm-control`, and `GET /v1/interfaces/eth1`.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use anyhow::{ensure, Context as _};
 use nos_proto::{
@@ -37,7 +36,7 @@ pub(super) fn dockerfile() -> String {
         "FROM {DEBIAN_BASE}\n\
          RUN for i in 1 2 3; do apt-get -o Acquire::Retries=5 update && \
          apt-get -o Acquire::Retries=5 install -y --no-install-recommends iproute2 python3 tcpdump && break; \
-         sleep 5; done; rm -rf /var/lib/apt/lists/*; python3 --version\n"
+         done; rm -rf /var/lib/apt/lists/*; python3 --version\n"
     )
 }
 
@@ -160,7 +159,8 @@ pub(super) async fn send_and_count_et(
 ) -> anyhow::Result<Seen> {
     let kind = if same { "same" } else { "var" };
     let script = format!(
-        "python3 /opt/l2p_count.py {listen} {secs} {ethertype} > /tmp/seen & sleep 1; \
+        "rm -f /tmp/ready; python3 /opt/l2p_count.py {listen} {secs} {ethertype} > /tmp/seen & \
+         until [ -e /tmp/ready ]; do :; done; \
          python3 /opt/l2p_send.py {from} {count} {interval_ms} {src5} {dst} {kind} {ethertype}; wait; cat /tmp/seen"
     );
     let (_, out) = w.dock.exec(L, &["sh", "-c", &script]).await?;
@@ -240,7 +240,7 @@ async fn dynamic_on(a: &Router, port: &str) -> anyhow::Result<usize> {
     Ok(v["macs"].as_array().map_or(0, |m| {
         m.iter()
             .filter(|e| e["interface"] == port && e["kind"] == "dynamic")
-            .count()
+            .fold(0, |n, _| n + 1)
     }))
 }
 
@@ -294,6 +294,7 @@ pub async fn l2_protect(w: &mut World) -> anyhow::Result<()> {
     res.and(down)
 }
 
+// start-ok: fresh lab: enslave, storm-control and limit events are first of their function
 async fn steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
 
@@ -341,15 +342,10 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     .await?;
     // A burst may overshoot by what one tick missed (#2019): the tick trims
     // it right after the log line, so the port settles at exactly 8.
-    let mut learned = dynamic_on(a, "eth1").await?;
-    for _ in 0..10 {
-        if learned == 8 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        learned = dynamic_on(a, "eth1").await?;
-    }
-    ensure!(learned == 8, "eth1 holds {learned} dynamic entries, not 8");
+    crate::poll::until(10, "eth1 settles at 8 dynamic entries", || async {
+        Ok((dynamic_on(a, "eth1").await? == 8).then_some(()))
+    })
+    .await?;
 
     log("mac limit 8, action drop: sources 9 to 12 never reach eth2, a known one still passes");
     let before_drop = a.events.cursor();
@@ -361,19 +357,32 @@ async fn steps(w: &World) -> anyhow::Result<()> {
         },
     )
     .await?;
-    clear_fdb(a).await?;
-    // learning is back after the clear (count 0 < 8): wait for the restore.
+    // The drop key cuts the still full port again: that event proves the
+    // daemon applied the config. A clear before it can run against the old
+    // log cut and race the config apply.
     a.wait_pat(
         before_drop,
         pat(
-            "mac-limit-cleared",
+            "mac-limit-reached",
             &[kv("interface", "eth1"), kv("domain", "d1")],
         ),
         10,
     )
-    .await
-    .ok();
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    .await?;
+    clear_fdb(a).await?;
+    // Learning is back after the clear (count 0 < 8): read the kernel port flag.
+    crate::poll::until(30, "eth1 learns again", || async {
+        let o = w
+            .dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-a",
+                &["bridge", "-d", "link", "show", "dev", "eth1"],
+            )
+            .await?;
+        Ok(o.contains("learning on").then_some(()))
+    })
+    .await?;
     let seen = send_and_count(w, "eth1", "eth2", 12, 250, "0200000000", BCAST, false, 6).await?;
     // router-l's kernel may add its own MAC (an RS, an NS) to the port's
     // entries: the limit counts it, so it takes one slot of the 8.
@@ -415,6 +424,7 @@ async fn steps(w: &World) -> anyhow::Result<()> {
     storm(w).await
 }
 
+// start-ok: fresh lab: enslave, storm-control and limit events are first of their function
 async fn storm(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     log("storm control 100 pps, burst 10, action drop");

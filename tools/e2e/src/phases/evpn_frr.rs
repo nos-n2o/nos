@@ -8,9 +8,7 @@
 //! each side reports. With `df-algorithm preference` (#1946) both name the same
 //! DF whatever the preferences. Forwarding is not tested.
 
-use std::time::Duration;
-
-use anyhow::{bail, Context as _};
+use anyhow::Context as _;
 use reqwest::Method;
 use serde_json::Value;
 
@@ -108,6 +106,7 @@ async fn fdb_table(a: &Router) -> anyhow::Result<Value> {
 }
 
 /// Starts router-a (with the DF wait timer) and FRR as its EVPN peer.
+// start-ok: fresh lab: the VXLAN device, DF election and MAC learn happen once per phase
 async fn start(w: &mut World, es: bool) -> anyhow::Result<()> {
     w.start(A, Some(evpn_flags()), &[DF_WAIT_ARG]).await?;
     if es {
@@ -187,17 +186,10 @@ async fn frr_json_until(
     secs: u64,
     ok: impl Fn(&Value) -> bool,
 ) -> anyhow::Result<Value> {
-    let mut last = Value::Null;
-    for _ in 0..secs {
-        if let Ok(v) = frr_vtysh_json(w, cmd).await {
-            if ok(&v) {
-                return Ok(v);
-            }
-            last = v;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("FRR `{cmd}` never matched within {secs}s: {last}")
+    crate::poll::until(secs, &format!("FRR `{cmd}` matches"), || async {
+        Ok(frr_vtysh_json(w, cmd).await.ok().filter(|v| ok(v)))
+    })
+    .await
 }
 
 /// `ip`/`bridge` inside router-f.
@@ -210,16 +202,11 @@ async fn frr_sh(w: &World, cmd: &str) -> anyhow::Result<()> {
 /// `frr_sh` until it succeeds: after an ES comes back zebra holds the bond
 /// protodown for its startup delay, and the kernel refuses FDB writes meanwhile.
 async fn frr_sh_retry(w: &World, cmd: &str, secs: u64) -> anyhow::Result<()> {
-    let mut last = String::new();
-    for _ in 0..secs {
-        let (code, out) = w.dock.exec("router-f", &["sh", "-c", cmd]).await?;
-        if code == 0 {
-            return Ok(());
-        }
-        last = out;
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    bail!("router-f `{cmd}` kept failing for {secs}s: {last}")
+    crate::poll::until(secs, &format!("router-f `{cmd}` succeeds"), || async {
+        let (code, _) = w.dock.exec("router-f", &["sh", "-c", cmd]).await?;
+        Ok((code == 0).then_some(()))
+    })
+    .await
 }
 
 fn es_of(v: &Value) -> Value {
@@ -256,6 +243,7 @@ pub async fn evpn_esi_frr(w: &mut World) -> anyhow::Result<()> {
     }
 }
 
+// start-ok: fresh lab: the VXLAN device, DF election and MAC learn happen once per phase
 async fn esi_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let bond = bond_name(a, "bond1").await?;
@@ -296,10 +284,22 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
     log("NOS's reading: modulo (FRR's alg 2 is none to NOS), no AC-DF; the winner follows the lab addresses");
     anyhow::ensure!(t["segments"][0]["df_algorithm"] == "Modulo", "{t}");
     let role = if nos_is_df() { "df" } else { "non-df" };
-    a.wait(&format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={role} algorithm=modulo ac_df=false pes={}",
-        ordered.join(",")
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "df-elected",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("esi", ESI),
+                kv("port", &bond),
+                kv("role", role),
+                kv("algorithm", "modulo"),
+                kv("ac_df", "false"),
+                kv("pes", &ordered.join(",")),
+            ],
+        ),
+        60,
+    )
     .await?;
     // timer: df-wait 12s (the election applies when the DF wait ends)
     let t = fdb_wait(a, 40, |t| {
@@ -415,6 +415,7 @@ async fn esi_steps(w: &World) -> anyhow::Result<()> {
 
 /// Sets NOS's `df-preference` and checks both sides name the same DF. Returns
 /// whether NOS is the DF. NOS's DF wait is over by then, so it re-elects at once.
+// start-ok: fresh lab: the VXLAN device, DF election and MAC learn happen once per phase
 async fn preference_step(
     w: &World,
     a: &Router,
@@ -433,10 +434,21 @@ async fn preference_step(
     // Deterministic: the winner is the higher preference, a tie the lower address.
     let nos_df = pref > FRR_DF_PREF || (pref == FRR_DF_PREF && ip_u32(IP_A.s()) < ip_u32(IP_G.s()));
     let role = if nos_df { "df" } else { "non-df" };
-    a.wait(&format!(
-        "df elected domain={EVPN_DOMAIN} esi={ESI} port={bond} role={role} algorithm=preference ac_df=[a-z]* pes={}",
-        ordered.join(",")
-    ))
+    a.wait_pat(
+        crate::events::Cursor::START,
+        pat(
+            "df-elected",
+            &[
+                kv("domain", EVPN_DOMAIN),
+                kv("esi", ESI),
+                kv("port", bond),
+                kv("role", role),
+                kv("algorithm", "preference"),
+                kv("pes", &ordered.join(",")),
+            ],
+        ),
+        60,
+    )
     .await?;
     let t = fdb_wait(a, 40, |t| {
         t["segments"][0]["designated_forwarder"] == nos_df
@@ -492,6 +504,7 @@ fn frr_mac(v: &Value, mac: &str) -> Option<(String, u64, u64)> {
     clippy::many_single_char_names,
     reason = "router and view handles, as in the other phases"
 )]
+// start-ok: fresh lab: the VXLAN device, DF election and MAC learn happen once per phase
 async fn mobility_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
     let m = EVPN_MOBILE_MAC;
@@ -597,6 +610,7 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
             break;
         }
         // FRR claims the MAC (a higher sequence each time), then NOS pins it again.
+        let c_move = a.events.cursor();
         frr_sh(w, &format!("bridge fdb del {m} dev vx{EVPN_VNI} master 2>/dev/null; bridge fdb del {m} dev d2 master 2>/dev/null; bridge fdb add {m} dev d2 master dynamic")).await?;
         let _ = fdb_wait(a, 20, |t| has_mac(t, m, "Remote")).await;
         let _ = netns_a(
@@ -619,7 +633,17 @@ async fn mobility_steps(w: &World) -> anyhow::Result<()> {
             ],
         )
         .await;
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        // NOS pinned the MAC again (learned) or froze it.
+        a.events
+            .next(c_move, "MAC learned again or frozen", 60, |e| {
+                crate::events::milestone_matches(e, "duplicate-mac-detected-freezing", &[])
+                    || crate::events::milestone_matches(
+                        e,
+                        "local-mac-learned",
+                        &[kv("domain", EVPN_DOMAIN), kv("mac", m)],
+                    )
+            })
+            .await?;
     }
     a.wait_pat(frozen0, &frozen, 60).await?;
     log("clear bgp mac-mobility releases it");

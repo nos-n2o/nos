@@ -195,7 +195,11 @@ async fn announce_restart(inst: &instance::Instance, path: &std::path::Path, pla
     }
     inst.engine.lock().planned_shutdown = Some(hold);
     inst.engine.kick();
-    info!(hold, "isis graceful restart: planned restart announced");
+    info!(
+        hold,
+        evt = "isis-gr-planned-restart-announced",
+        "isis graceful restart: planned restart announced"
+    );
     tokio::time::sleep(PR_GRACE).await;
 }
 

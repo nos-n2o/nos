@@ -19,10 +19,14 @@ fn beats() -> &'static Mutex<HashMap<(String, String), Instant>> {
 
 /// Notes a beat from `role`/`name`.
 pub fn record(role: &str, name: &str) {
-    beats()
+    let first = beats()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .insert((role.into(), name.into()), Instant::now());
+        .insert((role.into(), name.into()), Instant::now())
+        .is_none();
+    if first {
+        tracing::info!(role, name, evt = "first-heartbeat", "first heartbeat");
+    }
 }
 
 /// Forgets `role`/`name`: a new spawn is exempt until it beats for the first time.

@@ -340,13 +340,24 @@ const BOOT_SETTLE: Duration = Duration::from_secs(10);
 /// waits on a 10 s tick shows at 9-12 s; a loaded runner stays under 3 s.
 const REST_LIMIT: Duration = Duration::from_secs(6);
 
-/// Fails a start whose REST API took longer than `REST_LIMIT`.
-fn check_rest_limit(name: &str, rest: Duration) -> anyhow::Result<()> {
+/// Extra allowance per router booting at the same time: every daemon issues
+/// its ML-DSA identity at boot, so five parallel boots on a 4-core runner
+/// take 5.4-6.3 s with no tick involved. Five add 2 s, under the 9 s tick floor.
+const REST_PER_PEER: Duration = Duration::from_millis(500);
+
+/// The limit for a start with `together` routers booting at once.
+fn rest_limit(together: usize) -> Duration {
+    REST_LIMIT + REST_PER_PEER * u32::try_from(together.saturating_sub(1)).unwrap_or(u32::MAX)
+}
+
+/// Fails a start whose REST API took longer than `rest_limit(together)`.
+fn check_rest_limit(name: &str, rest: Duration, together: usize) -> anyhow::Result<()> {
+    let limit = rest_limit(together);
     anyhow::ensure!(
-        rest <= REST_LIMIT,
-        "{name}: REST ready after {:.1} s, over the {} s limit (a reconcile tick on the boot path? #1768)",
+        rest <= limit,
+        "{name}: REST ready after {:.1} s, over the {:.1} s limit (a reconcile tick on the boot path? #1768)",
         rest.as_secs_f64(),
-        REST_LIMIT.as_secs()
+        limit.as_secs_f64()
     );
     Ok(())
 }
@@ -460,13 +471,18 @@ impl Router {
     /// Attaches to a router that was just launched or rebooted and waits until
     /// its REST API answers and its boot log is read.
     pub async fn ready(dock: &Dock, id: Id) -> anyhow::Result<Self> {
+        Self::ready_among(dock, id, 1).await
+    }
+
+    /// [`Router::ready`] for one of `together` routers launched at once.
+    pub async fn ready_among(dock: &Dock, id: Id, together: usize) -> anyhow::Result<Self> {
         let since = Instant::now();
         let router = Self::attach(dock, id).await?;
         router.wait_ready().await?;
         let rest = since.elapsed();
         router.logs.settle(BOOT_SETTLE).await;
         log(ready_line(id.name, rest, since.elapsed()));
-        check_rest_limit(id.name, rest)?;
+        check_rest_limit(id.name, rest, together)?;
         Ok(router)
     }
 
@@ -936,6 +952,7 @@ impl Router {
         .map(|(_, body)| body)
     }
 
+    // start-ok: a state fact (Full) true since attach; callers wait once per router
     /// Waits for the typed event "`protocol` neighbor `neighbor` on `link` reached Full"
     /// (any time since attach: like the log wait it replaces, #2035).
     pub async fn wait_ospf_full(
@@ -975,6 +992,7 @@ impl Router {
         .await
     }
 
+    // start-ok: any time since attach: the route is a state fact
     /// Waits for the typed `RouteChanged` event of `prefix` (any time since attach, like
     /// the log wait it replaces). `source` is matched inside the source name, `None`
     /// fields are not checked.
@@ -1007,6 +1025,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: an LSA stays once flooded
     /// Waits for a typed `OspfLsa` event (any time since attach, like the log wait it
     /// replaces); `None` fields are not checked.
     pub async fn wait_lsa(
@@ -1064,6 +1083,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: a neighbor state reached, once per phase
     /// Waits for a typed `OspfNeighborState` event (`state`: `init`, `two-way`, `down`);
     /// the link is taken as the old log pattern spelled it.
     pub async fn wait_neighbor_state(
@@ -1091,6 +1111,7 @@ impl Router {
             .map(drop)
     }
 
+    // start-ok: a role reached, once per phase
     /// Waits for a typed `OspfInterfaceRole` event; `dr` and `bdr` are checked when given.
     pub async fn wait_role(
         &self,
@@ -1267,7 +1288,7 @@ impl Router {
     }
 
     /// Waits until the KEEPALIVE count of the peer grew by `n` since this call.
-    async fn wait_keepalives(&self, n: u64) -> anyhow::Result<()> {
+    pub async fn wait_keepalives(&self, n: u64) -> anyhow::Result<()> {
         let keepalives = |v: &Value| -> Option<u64> {
             v.as_array()?
                 .iter()
@@ -1312,6 +1333,7 @@ impl Router {
         self.events.last_field(name, want, field)
     }
 
+    // start-ok: count helper: callers diff two counts
     /// Route events matching `q` since attach.
     pub fn count_route(&self, q: &crate::events::RouteQ) -> usize {
         self.events.count_q(crate::events::Cursor::START, q)
@@ -1364,6 +1386,7 @@ impl Router {
         .await
     }
 
+    // start-ok: count helper: callers diff two counts
     /// The events matching `q` since attach (a `Pat` or a `RouteQ`).
     pub fn count_ev(&self, q: &dyn crate::events::EvQ) -> usize {
         self.events.count_ev(crate::events::Cursor::START, q)
@@ -1403,6 +1426,7 @@ impl Router {
         clippy::needless_pass_by_value,
         reason = "a call site passes a temporary `pat(..)`"
     )]
+    // start-ok: count helper: callers diff two counts
     pub fn assert_count_pat(&self, p: impl crate::events::AsPat, was: usize) -> anyhow::Result<()> {
         let (name, want) = p.parts();
         let n = self.count_pat(crate::events::Cursor::START, (name, want));
@@ -1497,6 +1521,20 @@ impl Router {
             .map(drop)
     }
 
+    /// Waits until `/v1/bgp/summary` shows the session with `peer` Established: state, for a
+    /// session that may have come up before any cursor (an old pair a new peer joins).
+    pub async fn wait_peer_up(&self, peer: &str, secs: u64) -> anyhow::Result<()> {
+        self.wait_state("/v1/bgp/summary", secs, |v| {
+            v.as_array().into_iter().flatten().any(|i| {
+                i["result"].as_array().into_iter().flatten().any(|p| {
+                    p["remote_address"].as_str() == Some(peer) && p["state"] == "Established"
+                })
+            })
+        })
+        .await
+        .map(drop)
+    }
+
     /// How many events of the [`crate::events::Pat`] came after `from`.
     #[allow(
         clippy::needless_pass_by_value,
@@ -1574,6 +1612,7 @@ impl Router {
         Ok(())
     }
 
+    // start-ok: count helper: callers diff two counts
     /// How many times a BGP session of this router reached Established (typed
     /// `BgpSession` events since attach): the typed twin of counting the log line.
     pub fn count_established(&self) -> usize {
@@ -1641,6 +1680,69 @@ impl Router {
             self.name()
         );
         Ok(())
+    }
+
+    /// "The daemon applied the config, then nothing happened" (#2051): waits for the first
+    /// `ConfigCommitted` after `from` (commit N), then for `daemon`'s (`nos-bgpd`, a prefix of
+    /// the event source) `config-applied` with commit >= N, and fails when an event `bad`
+    /// accepts sits between `from` and that marker. One daemon's events are in one queue,
+    /// so the marker proves its `bad` would already be there. `secs` is the failure bound.
+    #[allow(
+        dead_code,
+        reason = "first callers land with the bgp.rs conversion (#2051)"
+    )]
+    pub async fn quiet_after_commit(
+        &self,
+        from: crate::events::Cursor,
+        daemon: &str,
+        secs: u64,
+        bad: impl Fn(&nos_proto::TelemetryEvent) -> bool,
+    ) -> anyhow::Result<()> {
+        let c = self
+            .events
+            .next(from, "ConfigCommitted", secs, |e| {
+                matches!(e.kind, nos_proto::EventKind::ConfigCommitted { .. })
+            })
+            .await?;
+        let nos_proto::EventKind::ConfigCommitted { commit: n } = c.ev.kind else {
+            unreachable!("matched above")
+        };
+        self.events
+            .none_before(
+                from,
+                &format!("{daemon} config-applied commit>={n}"),
+                secs,
+                bad,
+                |e| {
+                    e.source.starts_with(daemon)
+                        && matches!(&e.kind, nos_proto::EventKind::Milestone { name, fields }
+                        if name == "config-applied"
+                            && fields.iter().any(|(k, v)| {
+                                k == "commit" && v.parse::<u64>().is_ok_and(|v| v >= n)
+                            }))
+                },
+            )
+            .await
+    }
+
+    /// Waits until the peer's ROUTE-REFRESH limiter is back at its burst (`refresh_tokens`
+    /// of `/v1/bgp/summary`, #2051): the next request will not be dropped. State, not time.
+    #[allow(
+        dead_code,
+        reason = "first callers land with the bgp.rs conversion (#2051)"
+    )]
+    pub async fn wait_refresh_burst(&self, peer: &str) -> anyhow::Result<()> {
+        self.wait_state("/v1/bgp/summary", 60, |v| {
+            // `[{"instance": .., "result": [peer, ..]}, ..]`
+            v.as_array().into_iter().flatten().any(|i| {
+                i["result"].as_array().into_iter().flatten().any(|p| {
+                    p["remote_address"].as_str() == Some(peer)
+                        && p["refresh_tokens"].as_u64() == Some(2)
+                })
+            })
+        })
+        .await
+        .map(drop)
     }
 
     /// No BGP session reaches Established over `dials` connect attempts of this router
@@ -1712,59 +1814,10 @@ impl Router {
         self.count(pattern)
     }
 
-    /// Asserts (#190) that the first `after` line past `after_baseline` came
-    /// under `max_ms` after the latest `before` line (both from this
-    /// router's own logs, so no cross-host clock).
-    pub fn assert_delay_under(
-        &self,
-        (before, before_baseline): (&str, usize),
-        (after, after_baseline): (&str, usize),
-        max_ms: u64,
-    ) -> anyhow::Result<()> {
-        let Some(d) = self
-            .logs
-            .delay_ms(before, before_baseline, after, after_baseline)
-        else {
-            bail!(
-                "{}: no '{before}' (past {before_baseline}, have {}) then '{after}' (past {after_baseline}, have {}) pair to time",
-                self.name(),
-                self.count(before),
-                self.count(after)
-            );
-        };
-        log(format!(
-            "{}: '{after}' came {d}ms after '{before}'",
-            self.name()
-        ));
-        if d >= max_ms {
-            bail!(
-                "{}: '{after}' took {d}ms (>= {max_ms}ms) after '{before}'",
-                self.name()
-            );
-        }
-        Ok(())
-    }
-
     /// Daemon timestamp of the newest stored log line (0 if none): a mark to
     /// pass to `timeline_since` later.
     pub fn log_mark(&self) -> u64 {
         self.logs.stamp_of(".", None).unwrap_or(0)
-    }
-
-    /// `(ms since mark, "<router> <line>")` of every `pattern` match stamped at
-    /// or after `mark`, once the log store has gone quiet.
-    pub async fn timeline_since(&self, pattern: &str, mark: u64) -> Vec<(i64, String)> {
-        self.logs.barrier().await;
-        self.logs
-            .matches_from(pattern, mark)
-            .into_iter()
-            .map(|(t, l)| {
-                (
-                    i64::try_from(t).unwrap_or(i64::MAX) - i64::try_from(mark).unwrap_or(0),
-                    format!("{} {l}", self.name()),
-                )
-            })
-            .collect()
     }
 
     /// Every lacp/interface line stamped at or after `from` (`+<ms>ms` from
@@ -1834,22 +1887,6 @@ impl Router {
         }
     }
 
-    /// #1767: "`pattern` did not happen" proven by a positive marker instead of
-    /// a window. Waits (60 s) for a new `marker` line past `marker_base` (a
-    /// line the daemon logs only once it has processed the stimulus, or a
-    /// marker sent after the stimulus through the same ordered channel), lets
-    /// the log store go quiet, then counts `pattern` once.
-    pub async fn assert_absent_after(
-        &self,
-        marker: &str,
-        marker_base: usize,
-        pattern: &str,
-        baseline: usize,
-    ) -> anyhow::Result<()> {
-        self.wait_new(marker, marker_base, 60).await?;
-        self.assert_absent(pattern, baseline).await
-    }
-
     /// Adds the static `marker_prefix(n)` via `REDISTRIBUTE_GATEWAY` to `rt1`
     /// (#1767), leaving every redistribute rule as it is: the marker leaves
     /// this router only where the phase's own rules and policies export a
@@ -1866,33 +1903,6 @@ impl Router {
         Ok(prefix)
     }
 
-    /// `assert_absent_after` once the marker was already awaited: no new
-    /// `pattern` match past `baseline`, after the log store went quiet.
-    pub async fn assert_absent(&self, pattern: &str, baseline: usize) -> anyhow::Result<()> {
-        self.logs.barrier().await;
-        let new = self.logs.matches_since(pattern, baseline);
-        if new.is_empty() {
-            return Ok(());
-        }
-        let origin = self
-            .logs
-            .stamp_of(pattern, baseline.checked_sub(1))
-            .unwrap_or(0);
-        let mut before = self.logs.tail(pattern, new.len() + 3);
-        before.truncate(before.len().saturating_sub(new.len()));
-        bail!(
-            "{}",
-            quiet_failure(
-                self.name(),
-                pattern,
-                "after the stimulus was processed",
-                origin,
-                &new,
-                &before
-            )
-        )
-    }
-
     /// One `GET path`, reduced by `extract`: the snapshot `assert_unchanged`
     /// compares against (#1767).
     pub async fn snapshot(
@@ -1904,16 +1914,14 @@ impl Router {
         Ok(extract(&serde_json::from_str(&body)?))
     }
 
-    /// The same `snapshot` again, after the log store went quiet, must equal
-    /// `before` (#1767): a REST counter that did not move, checked once the
-    /// positive marker of the stimulus was awaited.
+    /// The same `snapshot` again must equal `before` (#1767): a REST counter that
+    /// did not move, checked once the positive marker of the stimulus was awaited.
     pub async fn assert_unchanged(
         &self,
         path: &str,
         before: &Value,
         extract: impl Fn(&Value) -> Value,
     ) -> anyhow::Result<()> {
-        self.logs.barrier().await;
         let now = self.snapshot(path, extract).await?;
         ensure!(
             &now == before,
@@ -1944,51 +1952,6 @@ impl Router {
             self.name()
         );
         Ok(())
-    }
-
-    /// Asserts no *new* match appears for `secs` seconds after `baseline`.
-    pub async fn assert_quiet(
-        &self,
-        pattern: &str,
-        baseline: usize,
-        secs: u64,
-    ) -> anyhow::Result<()> {
-        log(format!(
-            "{}: quiet check '{pattern}' baseline={baseline}",
-            self.name()
-        ));
-        // Offsets are relative to the baseline-th match, or to the last line
-        // stored now when the baseline is 0.
-        let origin = self
-            .logs
-            .stamp_of(pattern, baseline.checked_sub(1))
-            .unwrap_or(0);
-        tokio::time::sleep(Duration::from_secs(secs)).await;
-        crate::timing::add_quiet(Duration::from_secs(secs));
-        let new = self.logs.matches_since(pattern, baseline);
-        if new.is_empty() {
-            return Ok(());
-        }
-        // The matches before the baseline show the transitions that preceded.
-        let mut before = self.logs.tail(pattern, new.len() + 3);
-        before.truncate(before.len().saturating_sub(new.len()));
-        let from = if origin > 0 {
-            origin
-        } else {
-            self.log_mark().saturating_sub(secs * 1000)
-        };
-        bail!(
-            "{}{}",
-            quiet_failure(
-                self.name(),
-                pattern,
-                &format!("within a {secs}s window"),
-                origin,
-                &new,
-                &before
-            ),
-            self.lacp_dump(from).await
-        )
     }
 }
 
@@ -2060,35 +2023,6 @@ pub fn neighbor_in(report: &Value, peer: &str, link: &str, state: &str) -> bool 
         .flatten()
         .flat_map(|r| r["result"].as_array().into_iter().flatten())
         .any(|n| n["neighbor_router_id"] == peer && n["link"] == link && n["state"] == state)
-}
-
-/// The `assert_quiet` failure text: each offending line as `+<ms>ms <line>`
-/// (capped at 10), and the window.
-fn quiet_failure(
-    name: &str,
-    pattern: &str,
-    window: &str,
-    origin: u64,
-    new: &[(u64, String)],
-    before: &[String],
-) -> String {
-    let mut s = format!(
-        "{name}: {} unexpected new log line(s) matching '{pattern}' {window}:",
-        new.len()
-    );
-    for (t, l) in new.iter().take(10) {
-        let _ = write!(s, "\n  +{}ms {l}", t.saturating_sub(origin));
-    }
-    if new.len() > 10 {
-        let _ = write!(s, "\n  and {} more", new.len() - 10);
-    }
-    if !before.is_empty() {
-        s.push_str("\n  preceding matches:");
-        for l in before {
-            let _ = write!(s, "\n    {l}");
-        }
-    }
-    s
 }
 
 /// Largest body one batched `PUT` sends: under `nos-restd`'s default body
@@ -2296,23 +2230,14 @@ mod tests {
     #[test]
     fn rest_limit_is_six_seconds() {
         let s = |ms| Duration::from_millis(ms);
-        assert!(check_rest_limit("router-a", s(6000)).is_ok());
-        let e = check_rest_limit("router-a", s(9500))
+        assert!(check_rest_limit("router-a", s(6000), 1).is_ok());
+        let e = check_rest_limit("router-a", s(9500), 1)
             .unwrap_err()
             .to_string();
         assert!(e.contains("router-a") && e.contains("9.5 s"));
-    }
-
-    #[test]
-    fn quiet_failure_lists_offsets_and_caps_at_ten() {
-        let new: Vec<_> = (0..12u64).map(|i| (1000 + i, format!("l{i}"))).collect();
-        let s = quiet_failure("a", "p", "within a 5s window", 990, &new, &["old1".into()]);
-        assert!(s.contains("12 unexpected"));
-        assert!(s.contains("5s window"));
-        assert!(s.contains("+10ms l0"));
-        assert!(s.contains("+19ms l9"));
-        assert!(!s.contains("l10"));
-        assert!(s.contains("and 2 more\n  preceding matches:\n    old1"));
+        // Five parallel boots measured 6.3 s: fine; a 10 s tick is not.
+        assert!(check_rest_limit("router-a", s(6300), 5).is_ok());
+        assert!(check_rest_limit("router-a", s(9000), 5).is_err());
     }
 
     #[test]

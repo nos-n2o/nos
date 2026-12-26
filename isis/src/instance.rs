@@ -182,12 +182,15 @@ fn log_steps(steps: &[Step]) {
     for s in steps {
         match s {
             Step::T3Expired => {
-                info!("isis graceful restart: t3 expired, own lsps flooded with overload");
+                info!(
+                    evt = "isis-gr-t3-expired",
+                    "isis graceful restart: t3 expired, own lsps flooded with overload"
+                );
             }
             Step::LevelDone { level, synced } => {
-                info!(level = %level, synced, "isis graceful restart: done");
+                info!(level = %level, synced, evt = "isis-gr-level-done", "isis graceful restart: done");
             }
-            Step::Finished => info!("isis graceful restart: finished"),
+            Step::Finished => info!(evt = "isis-gr-finished", "isis graceful restart: finished"),
         }
     }
 }

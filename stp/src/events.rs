@@ -4,6 +4,12 @@
 //! the table in the tests pins the text. Fields follow the message in the
 //! order the site declares them (`docs/protocols/stp.md`, "Log lines").
 
+/// The milestone name (`evt`) of a message: the same words, hyphenated (#2051).
+#[must_use]
+pub fn tag(message: &str) -> String {
+    message.replace(' ', "-")
+}
+
 pub const ROOT_CHANGED: &str = "root bridge changed";
 pub const PVST_ROOT_CHANGED: &str = "pvst root bridge changed";
 pub const PORT_STATE_CHANGED: &str = "port state changed";

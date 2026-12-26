@@ -82,7 +82,7 @@ while True:
         sock = socket.create_connection((IP_A, 179), timeout=5)
         break
     except OSError:
-        time.sleep(1)
+        time.sleep(1)  # pace: connect retry rate of the scripted peer
 sock.settimeout(None)
 sock.sendall(msg(1, open_body))
 while recv(sock) != 1:
@@ -98,13 +98,13 @@ def drain():
 
 def keepalive():
     while True:
-        time.sleep(10)
+        time.sleep(10)  # pace: BGP keepalive interval of the scripted peer (hold 90 s)
         sock.sendall(msg(4, b""))
 
 
 threading.Thread(target=drain, daemon=True).start()
 threading.Thread(target=keepalive, daemon=True).start()
-time.sleep(2)
+time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
 
 sock.sendall(update_mp(1, 2, socket.inet_aton(NEXT_HOP), MCAST, socket.AF_INET))
 sock.sendall(update_mp(2, 1, socket.inet_pton(socket.AF_INET6, "2001:db8::1"), V6, socket.AF_INET6))
@@ -112,4 +112,4 @@ sock.sendall(update_evpn())
 sock.sendall(update_legacy(CONTROL))
 print("unneg: sent", flush=True)
 while True:
-    time.sleep(60)
+    time.sleep(60)  # pace: parks the scripted peer, keepalives run in the thread

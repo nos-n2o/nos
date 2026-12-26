@@ -3,8 +3,6 @@
 //! syslog collector of `syslog` is the consumer: `logging syslog` by name.
 //! Also `ping <name>` through the same server (the `nos-probed` consumer).
 
-use std::time::Duration;
-
 use anyhow::{bail, Context as _};
 use nos_proto::schema::{DnsServer, Host};
 
@@ -69,7 +67,7 @@ async fn count(w: &World, pattern: &str) -> anyhow::Result<usize> {
     Ok(plain_docker_logs(w, "router-a")
         .await?
         .matches(pattern)
-        .count())
+        .fold(0, |n, _| n + 1))
 }
 
 async fn wait_count(w: &World, pattern: &str, before: usize, secs: u64) -> anyhow::Result<()> {
@@ -182,19 +180,27 @@ pub async fn syslog_dns(w: &mut World) -> anyhow::Result<()> {
 
     log("ping by name through the same resolver (nos-probed)");
     set_hosts(w, &format!("{} {NAME}.{SEARCH}\n", IP_DNS.s())).await?;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    let (status, body) = a
-        .rest(
-            reqwest::Method::POST,
-            "/v1/ping",
-            Some(&format!(
-                r#"{{"host":"{NAME}","routing_table":"rt1","count":3,"timeout_ms":1000}}"#
-            )),
-        )
-        .await?;
-    if status != 200 || body.matches("event: reply").count() != 3 {
-        bail!("ping {NAME} by name: {status}: {body}");
-    }
+    // The resolver reads the hosts file on change: ping until the name resolves.
+    crate::poll::until(
+        60,
+        &format!("ping {NAME} by name gets 3 replies"),
+        || async {
+            let (status, body) = a
+                .rest(
+                    reqwest::Method::POST,
+                    "/v1/ping",
+                    Some(&format!(
+                        r#"{{"host":"{NAME}","routing_table":"rt1","count":3,"timeout_ms":1000}}"#
+                    )),
+                )
+                .await?;
+            Ok(
+                (status == 200 && body.matches("event: reply").fold(0, |n, _| n + 1) == 3)
+                    .then_some(()),
+            )
+        },
+    )
+    .await?;
 
     log("cleanup");
     a.edit(|c| {

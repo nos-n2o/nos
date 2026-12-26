@@ -54,7 +54,11 @@ pub async fn ntp_chrony(w: &mut World) -> anyhow::Result<()> {
             None,
         )
         .await?;
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    crate::poll::until(60, "chronyd answers", || async {
+        let (code, _) = w.dock.exec(CHRONY, &["chronyc", "-n", "tracking"]).await?;
+        Ok((code == 0).then_some(()))
+    })
+    .await?;
     let (_, ver) = w.dock.exec(CHRONY, &["chronyd", "--version"]).await?;
     log(format!("chrony: {}", ver.trim()));
 

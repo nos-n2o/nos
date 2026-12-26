@@ -145,9 +145,9 @@ pub(crate) fn handle_rx(
                 Ok(ra) => {
                     let (managed, other, lifetime) = (ra.managed, ra.other, ra.router_lifetime);
                     if info_bucket.take(now) {
-                        info!(interface = %cfg.interface, source = %rx.src, lifetime, managed, other, "foreign router advertisement");
+                        info!(interface = %cfg.interface, source = %rx.src, lifetime, managed, other, evt = "foreign-router-advertisement", "foreign router advertisement");
                     } else {
-                        debug!(interface = %cfg.interface, source = %rx.src, lifetime, managed, other, "foreign router advertisement");
+                        debug!(interface = %cfg.interface, source = %rx.src, lifetime, managed, other, evt = "foreign-router-advertisement", "foreign router advertisement");
                     }
                     let conflicts = own.map_or_else(Vec::new, |o| packet::inconsistencies(o, &ra));
                     status.ra_received(rx.src, ra, !conflicts.is_empty(), now);

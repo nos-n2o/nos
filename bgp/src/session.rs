@@ -1626,7 +1626,7 @@ impl SessionManager {
         if slot.max_prefix_held() {
             debug!(
                 instance = %self.instance, peer = %remote,
-                "rejecting inbound tcp connection from peer held by maximum prefix limit"
+                evt = "rejecting-inbound-tcp-connection-from-peer-held-by-maximum-prefix-limit", "rejecting inbound tcp connection from peer held by maximum prefix limit"
             );
             return;
         }
@@ -1741,6 +1741,7 @@ impl SessionManager {
             if let Some(refused) = self.refused(None) {
                 info!(
                     instance = %self.instance, peer = %remote, refused,
+                    evt = "bgp-listen-range-connection-rejected",
                     "rejecting inbound tcp connection from an address outside every listen-range"
                 );
             }
@@ -1771,6 +1772,7 @@ impl SessionManager {
         let epoch = self.dynamic.lock().expect("dynamic poisoned").bump(remote);
         info!(instance = %self.instance, peer = %remote, range = %range,
             peer_group = %slot.peer.peer_group,
+            evt = "bgp-dynamic-peer-created",
             "bgp dynamic peer created from listen-range"
         );
         tokio::spawn(self.clone().reap_dynamic(remote, slot.clone(), epoch));
@@ -2437,6 +2439,7 @@ fn to_peer_summary(
         last_notification_received: c.last_received,
         last_reset_reason: c.last_reset,
         flap_count: c.flaps,
+        refresh_tokens: Some(c.refresh_tokens),
         received_prefixes: established
             .then(|| rib.received_prefixes(slot.peer.remote_address))
             .flatten()

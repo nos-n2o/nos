@@ -2448,7 +2448,7 @@ impl BgpRib {
         candidates.retain(|(route, _)| {
             let feasible = self.next_hop_feasible(route.next_hop);
             if !feasible && log {
-                debug!(origin = ?route.origin, %prefix, next_hop = ?route.next_hop, "bgp: candidate excluded, next hop unresolvable");
+                debug!(origin = ?route.origin, %prefix, next_hop = ?route.next_hop, evt = "candidate-excluded-next-hop-unresolvable", "bgp: candidate excluded, next hop unresolvable");
             }
             feasible
         });

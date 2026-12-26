@@ -301,7 +301,12 @@ impl Pki {
     /// watchdog's own identity. The CA is never re-issued: its life is
     /// 10 years and it is ephemeral (a restart re-keys all).
     pub fn clock_stepped(&self, old: i64, new: i64) {
-        warn!(old, new, "clock stepped: rotating every IPC certificate");
+        warn!(
+            old,
+            new,
+            evt = "clock-stepped-rotating-certificates",
+            "clock stepped: rotating every IPC certificate"
+        );
         match self.ca.crl_der() {
             Ok(crl) => {
                 if let Err(e) = self.identity.set_crl(&crl) {

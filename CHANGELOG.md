@@ -20,6 +20,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035). Bursts of kernel route changes and per-item milestones are sent in batches (`RouteChangedBatch`, `evt_key`): a 75,000-route install is a few hundred events and none is shed.
 
 - **OSPFv3 SRv6 locators** (RFC 9513): `nos-ospfv3d` advertises the `srv6-locator` of the routing tables that name the instance (Locator LSA, SRv6 Capabilities TLV, a router prefix), installs the locator routes of its neighbours and re-originates them across an ABR. See [OSPFv3](docs/protocols/ospfv3.md#advertise-an-srv6-locator-rfc-9513).
+- **`GET /v1/events` milestones**: every daemon emits `config-applied{commit}` once it reconciled a committed config, `nos-bgpd` emits `refresh-dropped{peer,afi}` when its ROUTE-REFRESH limiter drops a request, and `show bgp neighbor` (and `GET /v1/bgp/...`) lists `refresh_tokens`, the limiter tokens left (#2051)
 
 ### Fixed
 
@@ -27,6 +28,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **LACP micro-BFD**: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it, so the peer sees no detection-time expiry (#2035).
 - A static route redistributed into BGP in the same commit as its redistribute policy is no longer advertised to peers for an instant before the policy withdraws it (#2025).
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
+- **OSPF and OSPFv3 Loading**: a neighbor in Loading whose last requested LSA arrived by flooding from another neighbor now reaches Full; before, it stayed in Loading until the adjacency restarted.
 
 ## 0.1.0 - 2026-12-16
 

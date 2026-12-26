@@ -68,6 +68,7 @@ async fn shows_auth(w: &World, method: &str, key_id: u8) -> anyhow::Result<()> {
 /// the method). Finally an unauthenticated FRR `bfdd` (`router-f`, no RFC 5880
 /// §6.7 support) stays Down against the authenticated profile and comes Up once
 /// the authentication is removed everywhere.
+// start-ok: fresh lab: each session up and auth failure happens once per phase
 pub async fn bfd_auth(w: &mut World) -> anyhow::Result<()> {
     let mut fa = A.base_flags();
     fa.extend(bfd_route(BFD_PREFIX_B, IP_B.s()));

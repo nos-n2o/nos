@@ -190,9 +190,21 @@ async fn join(
         {
             return Ok(());
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await; // pace: IGMP report resend rate
     }
     bail!("{}: {group} never in the membership", r.name())
+}
+
+/// `oism-remote-interest-changed` of `domain` with exactly these `flows` (`""`: none left).
+fn interest(e: &nos_proto::TelemetryEvent, domain: &str, flows: &str) -> bool {
+    let nos_proto::EventKind::Milestone { name, fields } = &e.kind else {
+        return false;
+    };
+    let f = |k: &str, v: &str| fields.iter().any(|(fk, fv)| fk == k && fv == v);
+    name == "oism-remote-interest-changed"
+        && f("table", L3_TABLE)
+        && f("domain", domain)
+        && f("flows", flows)
 }
 
 /// The entries of `GET /v1/mroute` for `group`.
@@ -208,6 +220,7 @@ fn entries<'a>(v: &'a Value, group: &str) -> Vec<&'a Value> {
 /// to a PE without a listener, the leave, and one IPv6 SSM group (over the
 /// IPv4 underlay: router-b's RPF is the IPv6 Type-5 via the IPv4-mapped VTEP).
 /// Needs Linux >= 6.5 (VXLAN MDB) on the host kernel, like `evpn-mcast`.
+// start-ok: fresh lab: the roles, relay set, interest and flood entries are first events of this phase
 pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![
         (A, Some(pe_flags(A, L3_RD_A)), &[]),
@@ -322,9 +335,7 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     log(format!(
         "the listener behind router-b joins {G_REMOTE}: router-b's SBD originates an SBD-SMET"
     ));
-    let interest =
-        format!("oism remote interest changed table={L3_TABLE} domain=sbd flows=\\*,{G_REMOTE}");
-    let base = a.count(&interest);
+    let c_interest = a.events.cursor();
     join(
         w,
         b,
@@ -338,7 +349,11 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         s.contains("\"route_type\":6") && s.contains(G_REMOTE)
     })
     .await?;
-    a.wait_new(&interest, base, 30).await?;
+    a.events
+        .next(c_interest, "SBD interest in the remote group", 30, |e| {
+            interest(e, "sbd", &format!("*,{G_REMOTE}"))
+        })
+        .await?;
 
     log("a stream from the source on bd-a reaches router-b's listener across the SBD");
     let (got, ttl) = stream(w, (SRC, HL), (RCV_B, HL), SOURCE, G_REMOTE, 100).await?;
@@ -381,10 +396,13 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
     }
 
     log("the leave withdraws the SBD-SMET: router-a stops routing into the SBD");
-    let cleared = format!("oism remote interest changed table={L3_TABLE} domain=sbd flows=$");
-    let base = a.count(&cleared);
+    let c_cleared = a.events.cursor();
     host(w, RCV_B, &["igmp3-leave", HL, "10.202.0.9", G_REMOTE]).await?;
-    a.wait_new(&cleared, base, 60).await?;
+    a.events
+        .next(c_cleared, "SBD interest cleared", 60, |e| {
+            interest(e, "sbd", "")
+        })
+        .await?;
 
     log(format!(
         "IPv6: the listener behind router-b joins ({SOURCE6},{G6})"
@@ -513,6 +531,7 @@ async fn ipmg(r: &Router) -> anyhow::Result<()> {
     clippy::many_single_char_names,
     reason = "a, b, c are the routers, w the world"
 )]
+// start-ok: fresh lab: the roles, relay set, interest and flood entries are first events of this phase
 pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
     const RD_C: &str = "65003:5000";
     // Each listener gets every packet once, routed once (TTL 7): a second
@@ -537,7 +556,7 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
         (c, [IP_A.s(), IP_B.s()]),
     ] {
         for peer in peers {
-            r.wait(&format!("bgp session established.*{peer}")).await?;
+            r.wait_peer_up(peer, 90).await?;
         }
     }
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
@@ -737,7 +756,7 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
             c_smet = true;
             break;
         }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await; // pace: IGMP report resend rate
     }
     if !c_smet {
         bail!("router-c's bd-r SMET for {IPMG_G} never reached router-b");
@@ -751,10 +770,14 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    b.wait(&format!(
-        "oism remote interest changed table={L3_TABLE} domain=bd-r flows=\\*,{IPMG_G}"
-    ))
-    .await?;
+    b.events
+        .next(
+            crate::events::Cursor::START,
+            "bd-r interest in the group",
+            60,
+            |e| interest(e, "bd-r", &format!("*,{IPMG_G}")),
+        )
+        .await?;
     join(
         w,
         b,
@@ -771,10 +794,14 @@ pub async fn evpn_oism_ipmg(w: &mut World) -> anyhow::Result<()> {
         IPMG_G,
     )
     .await?;
-    a.wait(&format!(
-        "oism remote interest changed table={L3_TABLE} domain=sbd flows=\\*,{IPMG_G}"
-    ))
-    .await?;
+    a.events
+        .next(
+            crate::events::Cursor::START,
+            "SBD interest in the group",
+            60,
+            |e| interest(e, "sbd", &format!("*,{IPMG_G}")),
+        )
+        .await?;
 
     for (rcv, who) in [
         (
@@ -957,6 +984,7 @@ fn pim_domain(name: &str, vni: u32, rd: &str, addr: &str) -> BroadcastDomain {
 /// bd-a's source to FRR (`pim register-stop received`); an external source
 /// behind FRR reaches router-b's listener (TTL 5); `gateway-bd` makes
 /// router-a want every flow on bd-a (`(*,*)`).
+// start-ok: fresh lab: the roles, relay set, interest and flood entries are first events of this phase
 pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![
         (A, Some(pe_flags(A, L3_RD_A)), &[]),
@@ -1122,14 +1150,17 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
             got.1
         );
     }
-    let cleared = format!("oism remote interest changed table={L3_TABLE} domain=sbd flows=$");
-    let base = b.count(&cleared);
+    let c_cleared = b.events.cursor();
     frr_s0(
         w,
         &format!("no ip igmp join-group {PEG_G_SSM} {PEG_SOURCE_B}"),
     )
     .await?;
-    b.wait_new(&cleared, base, 120).await?;
+    b.events
+        .next(c_cleared, "SBD interest cleared", 120, |e| {
+            interest(e, "sbd", "")
+        })
+        .await?;
 
     log(format!(
         "router-a, PEG DR of bd-a, registers ({PEG_SOURCE_A},{PEG_G_ASM}) to FRR, the RP"
@@ -1214,10 +1245,14 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    a.wait(&format!(
-        "oism remote interest changed table={L3_TABLE} domain=bd-a flows=\\*,0.0.0.0,\\*,::"
-    ))
-    .await?;
+    a.events
+        .next(
+            crate::events::Cursor::START,
+            "bd-a interest in every flow",
+            60,
+            |e| interest(e, "bd-a", "*,0.0.0.0,*,::"),
+        )
+        .await?;
 
     for h in [PEG_SRC_A, PEG_SRC_B, PEG_RCV_B] {
         w.dock.container_remove(h).await;

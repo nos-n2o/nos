@@ -972,6 +972,10 @@ impl ConfigStore {
     async fn expire(&self, generation: u64) {
         let mut pending = self.0.pending.lock().await;
         if pending.as_ref().is_none_or(|p| p.generation != generation) {
+            info!(
+                evt = "confirm-timer-idle",
+                "confirm timer fired, commit already confirmed or replaced"
+            );
             return;
         }
         let Some(p) = pending.take() else { return };
