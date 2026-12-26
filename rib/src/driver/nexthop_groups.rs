@@ -316,8 +316,11 @@ impl NexthopTable {
         }
         self.hops = hop_of.iter().map(|(id, h)| (h.clone(), *id)).collect();
         // The kernel keeps no BGP gateway set: the known ones stay (#2071).
-        let mut vias: HashMap<u32, Vec<IpAddr>> =
-            self.groups.drain().map(|((via, _), id)| (id, via)).collect();
+        let mut vias: HashMap<u32, Vec<IpAddr>> = self
+            .groups
+            .drain()
+            .map(|((via, _), id)| (id, via))
+            .collect();
         self.members.clear();
         let mut max = 0;
         for r in records.iter().filter(|r| range.contains(&r.id)) {
