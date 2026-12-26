@@ -14,10 +14,11 @@ Best route per prefix for one routing table (`nos-ribd`, one process per `Routin
 - **Chunked BGP/EVPN/VPN/OSPF `Full`** (16 MiB frame cap): `server::FullStaging` stages `FullPart`s per connection and applies only the assembled closing `Full`, never half a table.
 - **Kernel gate** (#653): `reconcile::KernelGate` serialises every kernel write; lock order gate then `Rib` lock, held across snapshot + driver call; never from a query path. A failed apply/delta `mark_dirty`s it and `run` re-applies the whole table at once (at most 1/s).
 - **Startup hold** (#654, #1894): `KernelGate::start_hold` before the server, only if `has_nos_routes`; the first resync picks the configured sources; until each one's `Full` or 120 s only routes (and ILM entries, #1897) this process never installed stay. `docs/internals/rib.md`.
-- **Failed route ops:** `drain` runs every op and returns the first error; a failed, deferred or skipped install leaves its slot unset (#686).
-- **Two kernel slots per prefix** `(prefix, false)` primary and `(prefix, true)` backup (`BACKUP_METRIC_V4` 1000, `BACKUP_METRIC_V6` 2000); `RibEntry.backup`, `next_hops` and the discard flag are part of entry equality, so a change re-installs the winner. Discard routes are `RTN_BLACKHOLE`.
+- **Failed route ops:** `drain` runs every op, returns the first error; a failed, deferred or skipped install leaves its slot unset (#686).
+- **Two kernel slots per prefix** `(prefix, false)` primary and `(prefix, true)` backup (`BACKUP_METRIC_V4` 1000, `BACKUP_METRIC_V6` 2000); entry equality covers `backup`, `next_hops`, discard: a change re-installs. Discard routes are `RTN_BLACKHOLE`.
 - **Static variants** (#1556): one entry per prefix (gateway + `next-hops` as hops); `distance` is a per-entry preference; a `blackhole` has no hops, never redistributed; per-hop `RibEntry.interfaces` (#1616). `docs/internals/rib.md`.
-- **Recursive statics** (#1527): `Rib::reresolve`, depth 4; unresolved ones stay `show route` candidates only. `docs/internals/rib.md`.
+- **Recursive statics** (#1527): `Rib::reresolve`, depth 4; unresolved ones stay `show route` candidates only.
+- **BGP next hops** (#2071): kernel sees `Rib::kernel_entry`; IGP changes walk `gw_index`.
 - **Replace, never del+add** (#598, #1895): a changed hop set or form: IPv4 appends then deletes, IPv6 `NLM_F_REPLACE` (`slot_op`); only vanished slots are deleted.
 - **Nexthop groups** (#1587): primary 2+ hops = `RTA_NH_ID`, slots compare by `(key, Form)`; ids `table_id << 20 | seq`, collected after the route phases, adopted on restart, errors fall back inline. `docs/internals/rib.md`.
 - **Route ownership** (#1514): every route NOS installs carries `rtm_protocol` 200 (`NOS_RTPROT`); `extract_route` skips every other protocol (foreign routes are never deleted); an `EEXIST` add is replaced once, `replaced foreign route`. `docs/architecture/linux-drivers.md`.
@@ -28,4 +29,4 @@ Best route per prefix for one routing table (`nos-ribd`, one process per `Routin
 
 - Config, watchdog, one-shot IPC and `main()` bootstrap come from `nos-daemon`. `reconcile_tests.rs` runs the resync against `nos-test-support`'s fakes and a recording `RibDriver` (#344).
 
-Details: [internals](../docs/internals/rib.md) (scope, EVPN IP-VRF, backup/tunnel/discard/ECMP routes, per-module notes), [routing tables](../docs/protocols/routing-tables.md), [EVPN/VXLAN](../docs/protocols/evpn-vxlan.md).
+Details: [internals](../docs/internals/rib.md) (scope, EVPN IP-VRF, backup/tunnel/discard/ECMP routes, BGP next hops), [routing tables](../docs/protocols/routing-tables.md), [EVPN/VXLAN](../docs/protocols/evpn-vxlan.md).

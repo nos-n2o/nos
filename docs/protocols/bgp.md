@@ -467,7 +467,7 @@ Constrain VPN distribution with RT-Constraint (RFC 4684):
 - Add `address-family rt-constraint` next to `vpnv4`, `vpnv6` or `l2vpn-evpn` in the peer-group (commit refuses it alone). It is negotiated only when both sides advertise AFI 1 / SAFI 132.
 - `nos-bgpd` originates one membership route per import Route Target of this instance (VRF `vpn`, the `l2vpn-evpn` import RTs of its broadcast domains and IP-VRFs), from its own AS (the confederation identifier when set). No import RT, nothing originated.
 - A peer with the family negotiated receives VPN and EVPN routes only for the Route Targets it announced; the default route (prefix length 0) means everything, and a peer that announced nothing receives no VPN or EVPN route. A peer without the family is unaffected.
-- A membership change adds or withdraws the matching routes at once. A route reflector re-advertises memberships with Originator ID and Cluster List, never back to the sender.
+- A membership change adds or withdraws the matching routes at once. A route reflector re-advertises memberships with Cluster List as RFC 4684 section 3.2 says: toward a client with its own router ID as Originator ID, also back to the client that sent it (two clients importing one Route Target both get the membership); toward a non-client the client's path when the best one is a non-client's.
 - EVPN: only locally originated routes are filtered; Ethernet Segment (Type-4) routes are never held back.
 - Partial prefixes (33 to 95 bits) match the first `length - 32` bits of the Route Target and a 32-bit prefix matches every Route Target; RFC 4684 section 4 does not define this, so it is an inference.
 - Export and import policy do not apply to membership routes. There is no `show` command for them; the log lines `rtc membership learned|withdrawn|advertised|advertisement withdrawn` show the exchange.
@@ -631,6 +631,8 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"Interface":{"interface":"eth
 `set next-hop self|unchanged` overrides the default, and `delete next-hop` restores it. An export policy can also set the next hop of individual routes (see [Routing policy](routing-policy.md#statements)). Over REST the values are `"SelfAddress"` and `"Unchanged"`.
 
 A received route is used only if its next hop is reachable through the routing table (RFC 4271 §9.1.2): through a connected subnet, a static route or an OSPF route. A route whose next hop is not reachable stays in the router's Adj-RIB-In but is left out of best-path selection, and the router logs `bgp: candidate excluded, next hop unresolvable`. It becomes a candidate again as soon as a route to its next hop appears.
+
+A next hop that is not on a connected subnet (iBGP between loopbacks over OSPF or IS-IS, a default route) is resolved by `nos-ribd`: the kernel route goes via the IGP neighbours of the covering route, ECMP included. All prefixes behind one BGP next hop share one kernel nexthop group, so an IGP path change moves them with one kernel request. `show route` still lists the BGP next hop.
 
 ### Best path
 
@@ -1029,6 +1031,9 @@ Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for
   - a received route with the next hop unchanged (iBGP default) with the received label;
   - a received route with next-hop-self (eBGP default, or `next-hop self`) with a label of its own. `nos-ribd` allocates it (from 100000, one per prefix, kept across restarts) and installs an MPLS entry that swaps it to the received label (pops it for label 3). The route is sent only once the label is known.
 - One label per route: a route with a label stack is malformed (the Multiple Labels capability is not supported).
+- A next hop that is not adjacent (a remote loopback) is installed via the IGP neighbour toward it, with the cover's labels (segment routing) and then the received label. Over a cover without labels (a static route, a plain OSPF route) only the received label is pushed: this works only when the IGP neighbour is the router that owns the label; a transit router drops the traffic. `nos-ribd` logs `labeled next hop resolved through a cover without labels` once per next hop.
+- A restart of `nos-bgpd` keeps the MPLS swap entries: its first MPLS push waits for the End-of-RIB of every configured labeled peer and family, at most 120 s. NOS sends End-of-RIB for the labeled families on every session (RFC 4724 section 2), graceful restart or not.
+- `maximum-prefix` (`ipv4-labeled`, `ipv6-labeled`) counts the labeled routes held from the peer, and a malformed UPDATE (RFC 7606 treat-as-withdraw) withdraws its labeled routes too.
 - `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
 - Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
 - Not supported yet: graceful restart for the labeled families (their paths go when the session ends), an IPv6 labeled route over an IPv4 next hop is shown but not installed (as for unicast).

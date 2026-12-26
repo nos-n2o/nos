@@ -987,7 +987,7 @@ impl Rib {
         self.best_routes()
             .into_iter()
             .filter(|(p, e)| self.goes_to_kernel(p, e))
-            .filter_map(|(p, e)| Some((p, self.kernel_entry(&e)?)))
+            .filter_map(|(p, e)| Some((p, self.to_kernel(e)?)))
             .collect()
     }
 
@@ -1018,7 +1018,7 @@ impl Rib {
             // #2071: what the kernel gets is the resolved view; an
             // unresolved `Bgp` winner becomes a removal.
             if let Some(e) = change.take() {
-                *change = self.kernel_entry(&e);
+                *change = self.to_kernel(e);
             }
         }
         held.sort_unstable();
@@ -1322,8 +1322,13 @@ impl Rib {
     /// when no hop resolves. A backup is resolved the same way (dropped when
     /// it does not). Every other source is unchanged.
     pub fn kernel_entry(&self, e: &RibEntry) -> Option<RibEntry> {
+        self.to_kernel(e.clone())
+    }
+
+    /// `kernel_entry` by value: a non-BGP entry passes without a copy.
+    fn to_kernel(&self, e: RibEntry) -> Option<RibEntry> {
         if e.source != RouteSource::Bgp || e.is_discard() {
-            return Some(e.clone());
+            return Some(e);
         }
         let mut out = e.clone();
         let mut hops: Vec<NextHop> = Vec::new();
