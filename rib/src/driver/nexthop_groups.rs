@@ -315,7 +315,9 @@ impl NexthopTable {
             }
         }
         self.hops = hop_of.iter().map(|(id, h)| (h.clone(), *id)).collect();
-        self.groups.clear();
+        // The kernel keeps no BGP gateway set: the known ones stay (#2071).
+        let mut vias: HashMap<u32, Vec<IpAddr>> =
+            self.groups.drain().map(|((via, _), id)| (id, via)).collect();
         self.members.clear();
         let mut max = 0;
         for r in records.iter().filter(|r| range.contains(&r.id)) {
@@ -331,11 +333,12 @@ impl NexthopTable {
                 let mut paired: Vec<_> = k.drain(..).zip(ids).collect();
                 paired.sort();
                 let (k2, ids2): (Vec<_>, Vec<_>) = paired.into_iter().unzip();
-                // ponytail: the kernel keeps no BGP gateway set, so an adopted
+                // ponytail: after a restart no set is known, so an adopted
                 // group is content-addressed until its first repoint gives it
                 // its key back; two adopted sets of equal content share one
                 // map slot (the other still serves its routes, #2071).
-                self.groups.insert((Vec::new(), k2), r.id);
+                let via = vias.remove(&r.id).unwrap_or_default();
+                self.groups.insert((via, k2), r.id);
                 self.members.insert(r.id, ids2);
             }
         }
@@ -662,6 +665,41 @@ mod tests {
             .map(|s| (*s, Some(key(std::slice::from_ref(&b)))))
             .collect();
         assert_eq!(t.plan_repoints(&plain), vec![]);
+    }
+
+    /// #2071: each full reconcile seeds from a dump, which carries no BGP
+    /// gateway set. The sets already known stay, so an unchanged table plans
+    /// no replace (seen in `next-hop-reachability`: one per tick).
+    #[test]
+    fn a_seed_keeps_the_known_gateway_sets() {
+        let mut t = table();
+        let a = hop("10.0.0.1", 2);
+        let via = |g: &str| -> GroupKey {
+            let members = key(std::slice::from_ref(&a)).1;
+            (vec![g.parse().unwrap()], members)
+        };
+        let (k1, k2) = (via("203.0.113.1"), via("203.0.113.2"));
+        let (g1, g2) = (t.ensure(&k1).unwrap(), t.ensure(&k2).unwrap());
+        let group = |id: u32| NexthopRecord {
+            id,
+            group: Some(vec![(g1.members[0], 1)]),
+            ..Default::default()
+        };
+        let records = [
+            NexthopRecord {
+                id: g1.members[0],
+                gateway: Some(a.0),
+                oif: a.1,
+                ..Default::default()
+            },
+            group(g1.group),
+            group(g2.group),
+        ];
+        t.seed(&records);
+        let (s1, s2) = (slot("10.1.0.0/16"), slot("10.2.0.0/16"));
+        t.reset_slots(HashMap::from([(s1, g1.group), (s2, g2.group)]), []);
+        let want = HashMap::from([(s1, Some(k1)), (s2, Some(k2))]);
+        assert_eq!(t.plan_repoints(&want), vec![]);
     }
 
     /// #2071: a group whose every route goes is deleted in one request; one

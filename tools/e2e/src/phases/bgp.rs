@@ -3081,16 +3081,18 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
 
     log("raising router-a's bd-ospf cost: one group replace moves the prefix to eth0.0");
     let per_prefix = crate::events::RouteQ::new(NHR_PREFIX, true).replaced(true);
-    let (moved0, per0) = (a.events.cursor(), a.count_route(&per_prefix));
+    let replaced =
+        crate::events::RouteQ::keys("replaced-nexthop-group", ["members=1 ".to_string()]);
+    let (moved0, per0) = (a.count_route(&replaced), a.count_route(&per_prefix));
     a.provision(&nhr_bd_profile("ospf-nhr-cost", Some("10")))
         .await?;
-    a.wait_pat(
-        moved0,
-        pat("replaced-nexthop-group", &[kv("members", "1")]),
-        60,
-    )
-    .await?;
+    a.wait_n_route(&replaced, moved0, 60).await?;
     nhr_kernel(w, &[IP_B.s(), "nhid"], &[b_svi]).await?;
+    // An idle full reconcile (every 10 s) writes no group again.
+    let (idle, settled) = (a.events.cursor(), a.count_route(&replaced));
+    a.wait_pat(idle, pat("reconciling-kernel-routes", &[]), 30)
+        .await?;
+    a.assert_count_route(&replaced, settled)?;
     a.assert_count_route(&per_prefix, per0)?;
     log("restoring the bd-ospf profile: the prefix is back on both links");
     a.provision(&nhr_bd_profile(OSPF_PROFILE, None)).await?;
@@ -5880,7 +5882,12 @@ async fn start_gobgp_as(w: &World, afi_safis: &[&str], asn: u32) -> anyhow::Resu
 
 /// `start_gobgp_as`, with `gr`: RFC 4724 graceful restart (restart and helper
 /// roles) enabled for every family in `afi_safis`.
-async fn start_gobgp_gr(w: &World, afi_safis: &[&str], asn: u32, gr: bool) -> anyhow::Result<()> {
+pub(crate) async fn start_gobgp_gr(
+    w: &World,
+    afi_safis: &[&str],
+    asn: u32,
+    gr: bool,
+) -> anyhow::Result<()> {
     start_gobgp_full(w, afi_safis, asn, gr, &[]).await
 }
 
