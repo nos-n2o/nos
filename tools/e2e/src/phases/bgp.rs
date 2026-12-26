@@ -1974,8 +1974,8 @@ async fn reflector_rtc(
 ) -> anyhow::Result<()> {
     let (a, b, c) = (w.a()?, w.b()?, w.c()?);
     let pe = |rid: &str, ip: &str, rd: &str, lo: &str| {
-        let mut f = client(rid, ip);
-        f.extend(strings(&[
+        let mut flags = client(rid, ip);
+        flags.extend(strings(&[
             "--vpn",
             "--rtc",
             "--vpn-table",
@@ -1989,7 +1989,7 @@ async fn reflector_rtc(
             "--vpn-loopback-address",
             lo,
         ]));
-        f
+        flags
     };
     let learned = pat(
         "rtc-membership-learned",
@@ -2010,9 +2010,9 @@ async fn reflector_rtc(
     );
     log("rt-constraint through the reflector: both clients import vpn-rt");
     for peer in [IP_B.s(), IP_C.s()] {
-        let mut f = hub(peer);
-        f.extend(strings(&["--vpn", "--rtc"]));
-        a.provision_flags(&f).await?;
+        let mut flags = hub(peer);
+        flags.extend(strings(&["--vpn", "--rtc"]));
+        a.provision_flags(&flags).await?;
     }
     b.provision_flags(&pe(RID_B, IP_B.s(), VPN_RD_B, VPN_EXPORT_B))
         .await?;

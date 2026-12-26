@@ -719,6 +719,26 @@ impl SessionManager {
             let mut bgp_rib = self.bgp_rib.lock().await;
             bgp_rib.set_local_identity(local.asn, local.router_id, local.cluster_id);
             bgp_rib.set_confederation(local.confed_id);
+            // With the table, under one lock: `labeled_client` never sees a
+            // table without the peers its first ILM push waits for (#2071).
+            bgp_rib.set_labeled_peers(
+                desired
+                    .iter()
+                    .filter(|p| p.shutdown.is_none())
+                    .flat_map(|p| {
+                        p.address_families
+                            .iter()
+                            .filter(|f| {
+                                matches!(
+                                    f,
+                                    AddressFamily::Ipv4LabeledUnicast
+                                        | AddressFamily::Ipv6LabeledUnicast
+                                )
+                            })
+                            .map(|f| (p.remote_address, *f))
+                    })
+                    .collect(),
+            );
             bgp_rib.set_routing_table(routing_table);
             bgp_rib.set_redistribute_policy(redistribute_policy);
             bgp_rib.set_fdb_domains(fdb_domains);
@@ -1035,9 +1055,13 @@ impl SessionManager {
         }
     }
 
-    /// The ILM set of labeled unicast.
-    pub async fn labeled_ilm(&self) -> Vec<nos_proto::IlmRoute> {
-        self.bgp_rib.lock().await.labeled_ilm()
+    /// The ILM set of labeled unicast, `None` while the first push is held
+    /// (`IlmHold`, #2071).
+    pub async fn labeled_ilm(&self) -> Option<Vec<nos_proto::IlmRoute>> {
+        let mut rib = self.bgp_rib.lock().await;
+        let rib = rib.quiet();
+        rib.ilm_ready(std::time::Instant::now())
+            .then(|| rib.labeled_ilm())
     }
 
     /// Installs the IGP cost table polled by `igp_client`.

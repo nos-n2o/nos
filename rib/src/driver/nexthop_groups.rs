@@ -25,7 +25,12 @@ pub type Slot = (IpNet, bool);
 pub type HopKey = (IpAddr, Option<u32>, bool, Vec<u32>);
 /// A group's members with their weight (1 = equal cost, UCMP #1783),
 /// sorted. Hop objects are shared; only the group differs per weight vector.
-pub type GroupKey = Vec<(HopKey, u16)>;
+pub type Members = Vec<(HopKey, u16)>;
+/// What a group is addressed by: the BGP next hops it stands for (#2071,
+/// `RibEntry.via`; empty: a plain content-addressed group) and its members.
+/// A BGP gateway set has a group of its own even when another set resolves
+/// to the same hops, so an IGP move of one is one replace of its group.
+pub type GroupKey = (Vec<IpAddr>, Members);
 
 /// The ids `ensure` reserved: what `linux.rs` must still create, in order
 /// (hops first, the group last).
@@ -121,7 +126,7 @@ impl NexthopTable {
     /// `None`: out of ids, nothing is left reserved.
     pub fn reserve_hops(&mut self, key: &GroupKey) -> Option<Plan> {
         let mut plan = Plan::default();
-        for (hop, _) in key {
+        for (hop, _) in &key.1 {
             let id = if let Some(id) = self.hops.get(hop) {
                 *id
             } else if let Some(id) = self.alloc() {
@@ -142,7 +147,7 @@ impl NexthopTable {
     pub fn weighted(plan: &Plan, key: &GroupKey) -> Vec<(u32, u16)> {
         plan.members
             .iter()
-            .zip(key)
+            .zip(&key.1)
             .map(|(m, (_, w))| (*m, *w))
             .collect()
     }
@@ -160,8 +165,9 @@ impl NexthopTable {
     /// group, with the group key it wants (`None`: leaves group form or
     /// cannot say). A group is repointed to `K'` when every slot using it is
     /// in `want` (an untouched user would be moved too), all want the same
-    /// `K'` (2+ hops, not the current key), and no other live or already
-    /// chosen group has `K'` (the key map stays injective).
+    /// `K'` (2+ hops or a BGP gateway set's, not the current key), and no
+    /// other live or already chosen group has `K'` (the key map stays
+    /// injective).
     pub fn plan_repoints(&self, want: &HashMap<Slot, Option<GroupKey>>) -> Vec<(u32, GroupKey)> {
         let mut by_group: HashMap<u32, (usize, Option<&Option<GroupKey>>, bool)> = HashMap::new();
         for (slot, k) in want {
@@ -183,12 +189,36 @@ impl NexthopTable {
                 (same && n == self.refs.get(&g).copied().unwrap_or(0)).then_some((g, k))
             })
             .filter(|(g, k)| {
-                k.len() >= 2 && !self.groups.contains_key(*k) && self.members.contains_key(g)
+                (k.1.len() >= 2 || !k.0.is_empty())
+                    && !self.groups.contains_key(*k)
+                    && self.members.contains_key(g)
             })
             .map(|(g, k)| (g, k.clone()))
             .collect();
         out.sort_by_key(|(g, _)| *g);
         out.retain(|(_, k)| claimed.insert(k.clone()));
+        out
+    }
+
+    /// The groups every route of which `gone` removes (#2071): deleting one
+    /// takes all its routes in one request. Groups also kept by routes the
+    /// shadow does not hold (the startup hold) are not among them.
+    pub fn plan_deletes(&self, gone: &[Slot]) -> Vec<u32> {
+        if !self.reconciled {
+            return Vec::new();
+        }
+        let mut n: HashMap<u32, usize> = HashMap::new();
+        for s in gone {
+            if let Some(g) = self.slots.get(s) {
+                *n.entry(*g).or_default() += 1;
+            }
+        }
+        let mut out: Vec<u32> = n
+            .into_iter()
+            .filter(|(g, c)| self.refs.get(g) == Some(c))
+            .map(|(g, _)| g)
+            .collect();
+        out.sort_unstable();
         out
     }
 
@@ -292,7 +322,7 @@ impl NexthopTable {
             max = max.max(r.id & SEQ_MAX);
             let Some(group) = &r.group else { continue };
             let ids: Vec<u32> = group.iter().map(|(id, _)| *id).collect();
-            let mut key: Option<GroupKey> = group
+            let mut key: Option<Members> = group
                 .iter()
                 .map(|(i, w)| Some((hop_of.get(i)?.clone(), *w)))
                 .collect();
@@ -301,7 +331,11 @@ impl NexthopTable {
                 let mut paired: Vec<_> = k.drain(..).zip(ids).collect();
                 paired.sort();
                 let (k2, ids2): (Vec<_>, Vec<_>) = paired.into_iter().unzip();
-                self.groups.insert(k2, r.id);
+                // ponytail: the kernel keeps no BGP gateway set, so an adopted
+                // group is content-addressed until its first repoint gives it
+                // its key back; two adopted sets of equal content share one
+                // map slot (the other still serves its routes, #2071).
+                self.groups.insert((Vec::new(), k2), r.id);
                 self.members.insert(r.id, ids2);
             }
         }
@@ -343,9 +377,9 @@ mod tests {
         (gw.parse().unwrap(), Some(oif), false, vec![])
     }
     fn key(hops: &[HopKey]) -> GroupKey {
-        let mut k: GroupKey = hops.iter().map(|h| (h.clone(), 1)).collect();
+        let mut k: Members = hops.iter().map(|h| (h.clone(), 1)).collect();
         k.sort();
-        k
+        (Vec::new(), k)
     }
     fn slot(p: &str) -> Slot {
         (p.parse().unwrap(), false)
@@ -376,6 +410,7 @@ mod tests {
         let equal = key(&[a.clone(), b.clone()]);
         let mut weighted = vec![(a, 1), (b, 3)];
         weighted.sort();
+        let weighted: GroupKey = (Vec::new(), weighted);
         let p1 = t.ensure(&equal).unwrap();
         let p2 = t.ensure(&weighted).unwrap();
         assert_ne!(p1.group, p2.group);
@@ -594,6 +629,56 @@ mod tests {
             (slot("10.2.0.0/16"), Some(k)),
         ]);
         assert_eq!(t.plan_repoints(&want).len(), 1);
+    }
+
+    /// #2071: two BGP gateway sets over the same hops are two groups (hops
+    /// shared), so one set's IGP move is one replace of its own group, a
+    /// one-member group included.
+    #[test]
+    fn a_bgp_gateway_set_has_its_own_group_and_moves_alone() {
+        let mut t = table();
+        let (a, b) = (hop("10.0.0.1", 2), hop("10.0.0.2", 3));
+        let via = |g: &str, h: &[HopKey]| -> GroupKey { (vec![g.parse().unwrap()], key(h).1) };
+        let g1 = t
+            .ensure(&via("203.0.113.1", std::slice::from_ref(&a)))
+            .unwrap();
+        let g2 = t
+            .ensure(&via("203.0.113.2", std::slice::from_ref(&a)))
+            .unwrap();
+        assert_ne!(g1.group, g2.group);
+        assert!(g2.new_hops.is_empty(), "the hop object is shared");
+        let slots: Vec<Slot> = (0..100).map(|i| slot(&format!("10.1.{i}.0/24"))).collect();
+        for s in &slots {
+            t.set_slot(*s, Some(g1.group));
+        }
+        t.set_slot(slot("10.2.0.0/16"), Some(g2.group));
+        let moved = via("203.0.113.1", std::slice::from_ref(&b));
+        let want: HashMap<Slot, Option<GroupKey>> =
+            slots.iter().map(|s| (*s, Some(moved.clone()))).collect();
+        assert_eq!(t.plan_repoints(&want), vec![(g1.group, moved)]);
+        // A plain one-hop key never repoints (it is inline).
+        let plain: HashMap<Slot, Option<GroupKey>> = slots
+            .iter()
+            .map(|s| (*s, Some(key(std::slice::from_ref(&b)))))
+            .collect();
+        assert_eq!(t.plan_repoints(&plain), vec![]);
+    }
+
+    /// #2071: a group whose every route goes is deleted in one request; one
+    /// still used by another route, or before the first reconcile, is not.
+    #[test]
+    fn a_group_is_deleted_only_with_all_its_routes() {
+        let mut t = table();
+        let p = t
+            .ensure(&key(&[hop("10.0.0.1", 2), hop("10.0.0.2", 3)]))
+            .unwrap();
+        let (s1, s2) = (slot("10.1.0.0/16"), slot("10.2.0.0/16"));
+        t.set_slot(s1, Some(p.group));
+        t.set_slot(s2, Some(p.group));
+        assert_eq!(t.plan_deletes(&[s1]), [] as [u32; 0]);
+        assert_eq!(t.plan_deletes(&[s1, s2]), vec![p.group]);
+        t.reconciled = false;
+        assert_eq!(t.plan_deletes(&[s1, s2]), [] as [u32; 0]);
     }
 
     #[test]

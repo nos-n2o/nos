@@ -2792,6 +2792,7 @@ fn parse_update(
                         + m.flowspec_vpn.len()
                         + m.vpn.len()
                         + m.rtc.len()
+                        + m.labeled.len()
                 })
                 .sum::<usize>();
         update.treat_as_withdraw_prefixes = u32::try_from(count).unwrap_or(u32::MAX);
@@ -2800,7 +2801,7 @@ fn parse_update(
         let reach = std::mem::take(&mut update.mp_reach);
         update.mp_unreach.extend(reach.into_iter().map(|m| {
             MpUnreachNlri {
-                labeled: Vec::new(),
+                labeled: m.labeled,
                 afi: m.afi,
                 safi: m.safi,
                 withdrawn: m.nlri,

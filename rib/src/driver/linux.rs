@@ -29,7 +29,7 @@ use rtnetlink::{
 use tracing::{debug, info, trace, warn};
 
 use super::mpls::{self, Mpls, Sysctl};
-use super::nexthop_groups::{GroupKey, NexthopTable};
+use super::nexthop_groups::{GroupKey, Members, NexthopTable};
 use super::route_channel::RouteChannel;
 use super::srv6;
 use super::{table_registry, DriverError, RibDriver};
@@ -230,6 +230,15 @@ fn slots(prefix: IpNet, entry: &RibEntry) -> Vec<(Slot, Hops)> {
     out
 }
 
+/// The BGP gateway set a slot's group is keyed by (#2071): the entry's
+/// `via` for its primary, none for a backup.
+fn slot_via(slot: Slot, best_routes: &HashMap<IpNet, RibEntry>) -> &[IpAddr] {
+    match best_routes.get(&slot.0) {
+        Some(e) if !slot.1 => &e.via,
+        _ => &[],
+    }
+}
+
 /// One slot's next hops, each a gateway, (when known) the local kernel
 /// interface it's reachable over and the MPLS labels it pushes (empty: plain
 /// IP) — see `RibEntry::next_hops`. Two or more are one `RTA_MULTIPATH`
@@ -341,9 +350,22 @@ impl Placed {
     }
 }
 
-/// `LinuxRibDriver::form_for` without the driver.
-fn form(disabled: bool, rejected: &HashSet<Key>, hops: &[NextHop], backup: bool) -> Form {
-    if backup || disabled || hops.len() < 2 || hops.iter().any(|h| h.srv6_sid().is_some()) {
+/// `LinuxRibDriver::form_for` without the driver. `via`: a resolved BGP
+/// gateway set (#2071), a group even for one hop (the kernel cannot replace a
+/// plain nexthop by a group, so the group exists from the start).
+fn form(
+    disabled: bool,
+    rejected: &HashSet<Key>,
+    hops: &[NextHop],
+    backup: bool,
+    via: bool,
+) -> Form {
+    if backup
+        || disabled
+        || hops.is_empty()
+        || (hops.len() < 2 && !via)
+        || hops.iter().any(|h| h.srv6_sid().is_some())
+    {
         return Form::Inline;
     }
     let k = key(hops);
@@ -474,9 +496,15 @@ impl LinuxRibDriver {
 
     /// How `hops` at a slot want to be installed: a group for a primary
     /// multipath route unless groups are off or this hop set was refused.
-    fn form_for(&self, hops: &[NextHop], backup: bool) -> Form {
+    fn form_for(&self, hops: &[NextHop], backup: bool, via: &[IpAddr]) -> Form {
         let disabled = self.groups_disabled.load(Ordering::SeqCst);
-        form(disabled, &self.rejected.lock().unwrap(), hops, backup)
+        form(
+            disabled,
+            &self.rejected.lock().unwrap(),
+            hops,
+            backup,
+            !via.is_empty(),
+        )
     }
 
     /// `.match_name()` performs a targeted (non-dump) `RTM_GETLINK`
@@ -828,12 +856,12 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         source: Option<RouteSource>,
-        backup: bool,
-        tunnel: bool,
+        (backup, tunnel, via): (bool, bool, &[IpAddr]),
         old: Option<&RouteMessage>,
     ) -> Result<Placed, DriverError> {
         let replace = old.is_some();
-        let want_group = self.form_for(hops, backup) == Form::Group;
+        let via = if backup { &[][..] } else { via };
+        let want_group = self.form_for(hops, backup, via) == Form::Group;
         let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
         // An `Evpn` route leaves `onlink` through the L3 VNI's bridge: its
         // gateway is the remote VTEP, resolved by `sync_l3vni`'s neighbour.
@@ -912,8 +940,10 @@ impl LinuxRibDriver {
         }
         let onlink = labelled || shared_dev.is_some();
         let mut gid = None;
-        if want_group && hops.len() >= 2 {
-            gid = self.ensure_group(table_id, prefix, &hops, onlink).await?;
+        if want_group && (hops.len() >= 2 || !via.is_empty()) {
+            gid = self
+                .ensure_group(table_id, prefix, &hops, onlink, via)
+                .await?;
         }
         let route = match gid {
             Some(g) => group_route(prefix, table_id, g),
@@ -1190,7 +1220,7 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         old: Option<(&Hops, Option<u32>)>,
-        (source, backup, tunnel): (Option<RouteSource>, bool, bool),
+        (source, backup, tunnel, via): (Option<RouteSource>, bool, bool, &[IpAddr]),
     ) -> Result<Placed, DriverError> {
         let old_msg = old.and_then(|(h, g)| del_message(prefix, h, table_id, backup, g));
         let placed = self
@@ -1199,8 +1229,7 @@ impl LinuxRibDriver {
                 prefix,
                 hops,
                 source,
-                backup,
-                tunnel,
+                (backup, tunnel, via),
                 old_msg.as_ref(),
             )
             .await?;
@@ -1222,8 +1251,9 @@ impl LinuxRibDriver {
     ) -> Result<(), DriverError> {
         type Slots = HashMap<Slot, Hops>;
         type Olds = HashMap<Slot, (Hops, Option<u32>)>;
+        type Item = (IpNet, Olds, Slots, Option<RouteSource>, (bool, Vec<IpAddr>));
         self.ensure_nh_table(table_id).await;
-        let mut items: Vec<(IpNet, Olds, Slots, Option<RouteSource>, bool)> = {
+        let mut items: Vec<Item> = {
             let installed = self.installed.lock().unwrap();
             let nexthops = self.nexthops.lock().unwrap();
             let table_installed = installed.get(&table_id);
@@ -1243,10 +1273,11 @@ impl LinuxRibDriver {
                         .collect();
                     let source = new.as_ref().map(|e| e.source);
                     let tunnel = new.as_ref().is_some_and(|e| e.backup_tunnel);
+                    let via = new.as_ref().map_or_default(|e| e.via.clone());
                     let new: Slots = new
                         .as_ref()
                         .map_or_default(|e| slots(*prefix, e).into_iter().collect());
-                    (*prefix, old, new, source, tunnel)
+                    (*prefix, old, new, source, (tunnel, via))
                 })
                 .collect()
         };
@@ -1265,17 +1296,42 @@ impl LinuxRibDriver {
             }
         };
         let mut want: HashMap<Slot, Option<GroupKey>> = HashMap::new();
-        for (_, old, new, source, _) in &items {
+        for (_, old, new, source, (_, via)) in &items {
             for (slot, (_, gid)) in old {
                 if gid.is_some() && !slot.1 {
                     let key = self
-                        .repoint_key(table_id, *slot, new.get(slot), *source)
+                        .repoint_key(table_id, *slot, new.get(slot), *source, via)
                         .await;
                     want.insert(*slot, key);
                 }
             }
         }
         let replaced = self.replace_groups(table_id, &want).await;
+        // #2071: a group every route of which goes (a BGP next hop's cover
+        // vanished) is deleted, and the kernel takes its routes with it: one
+        // request for all of them.
+        let gone: Vec<Slot> = items
+            .iter()
+            .flat_map(|(_, old, new, ..)| {
+                old.iter()
+                    .filter(|(s, (_, g))| !s.1 && g.is_some() && !new.contains_key(s))
+                    .map(|(s, _)| *s)
+            })
+            .collect();
+        let dropped_groups = self.delete_whole_groups(table_id, &gone).await;
+        for (prefix, old, _, _, _) in &mut items {
+            let taken: Vec<Slot> = old
+                .iter()
+                .filter(|(s, (_, g))| !s.1 && g.is_some_and(|g| dropped_groups.contains(&g)))
+                .map(|(s, _)| *s)
+                .collect();
+            for slot in taken {
+                if let Some((hops, _)) = old.remove(&slot) {
+                    log_removed(*prefix, &key(&hops), table_id, false);
+                }
+                set(slot, None, None);
+            }
+        }
         for (_, old, new, _, _) in &mut items {
             let moved: Vec<Slot> = old
                 .iter()
@@ -1293,7 +1349,7 @@ impl LinuxRibDriver {
             }
         }
         let errors = drain(items.into_iter().map(
-            |(prefix, old, new, source, tunnel)| async move {
+            |(prefix, old, new, source, (tunnel, via))| async move {
                 // A changed slot is replaced in place (make-before-break), a
                 // vanished one removed, a new one added.
                 let mut result = Ok(());
@@ -1301,7 +1357,8 @@ impl LinuxRibDriver {
                 for slot in all {
                     let (o, n) = (old.get(&slot), new.get(&slot));
                     let old_shape = o.map(|(h, g)| (key(h), form_of(*g)));
-                    let new_shape = n.map(|h| (key(h), self.form_for(h, slot.1)));
+                    let via = if slot.1 { &[][..] } else { &via[..] };
+                    let new_shape = n.map(|h| (key(h), self.form_for(h, slot.1, via)));
                     let op = slot_op(old_shape.as_ref(), new_shape.as_ref());
                     let step = match (op, o, n) {
                         (SlotOp::Remove, Some((o, g)), _) => self
@@ -1314,7 +1371,7 @@ impl LinuxRibDriver {
                                 prefix,
                                 n,
                                 o.map(|(h, g)| (h, *g)),
-                                (source, slot.1, tunnel),
+                                (source, slot.1, tunnel, via),
                             )
                             .await
                             .map(|placed| (shadow_after_install(placed.sent(), n), placed.gid())),
@@ -1333,24 +1390,63 @@ impl LinuxRibDriver {
         errors.into_iter().next().map_or(Ok(()), Err)
     }
 
+    /// Deletes every group all routes of which are in `gone` (#2071); the
+    /// kernel removes those routes with it. Returns the deleted ids; a failed
+    /// delete leaves its routes to the per-slot path.
+    async fn delete_whole_groups(&self, table_id: u32, gone: &[Slot]) -> Vec<u32> {
+        let planned = {
+            let tables = self.nexthops.lock().unwrap();
+            tables
+                .get(&table_id)
+                .map_or_default(|t| t.plan_deletes(gone))
+        };
+        let mut done = Vec::new();
+        for gid in planned {
+            match nh_send(Nexthop::Delete { id: gid }, ENOENT).await {
+                Ok(()) => {
+                    info!(
+                        id = gid,
+                        table_id,
+                        evt_key = "*",
+                        evt = "removed-nexthop-group-with-its-routes",
+                        "removed nexthop group with its routes"
+                    );
+                    done.push(gid);
+                }
+                Err(e) => {
+                    warn!(id = gid, table_id, error = %e, "cannot remove nexthop group, removing its routes one by one");
+                }
+            }
+        }
+        done
+    }
+
     /// The group key slot `slot` wants when it can follow a group replace
-    /// (#1588): a plain (unlabelled, non-EVPN) primary multipath route.
+    /// (#1588): a plain (unlabelled, non-EVPN) primary multipath route, or a
+    /// resolved BGP route (#2071, `via`), labelled or not, IPv4 over an IPv6
+    /// gateway included (kernel-probed; an IPv6 route over an IPv4 gateway is
+    /// what the kernel refuses).
     async fn repoint_key(
         &self,
         table_id: u32,
         slot: Slot,
         hops: Option<&Hops>,
         source: Option<RouteSource>,
+        via: &[IpAddr],
     ) -> Option<GroupKey> {
         let h = hops?;
-        let plain = self.form_for(h, slot.1) == Form::Group
+        let tagged = !via.is_empty() && !slot.1;
+        let v4 = slot.0.addr().is_ipv4();
+        let plain = self.form_for(h, slot.1, via) == Form::Group
             && source != Some(RouteSource::Evpn)
-            && h.iter()
-                .all(|x| x.labels.is_empty() && x.gateway.is_ipv4() == slot.0.addr().is_ipv4());
+            && h.iter().all(|x| {
+                (tagged || x.labels.is_empty()) && (x.gateway.is_ipv4() == v4 || (tagged && v4))
+            });
         if !plain {
             return None;
         }
-        self.member_key(table_id, slot.0, h, false).await
+        let labelled = h.iter().any(|x| !x.labels.is_empty());
+        self.member_key(table_id, slot.0, h, labelled, via).await
     }
 
     /// Replaces in place every group `want` moves as a whole to one new hop
@@ -1430,10 +1526,10 @@ impl LinuxRibDriver {
                         == Some(gid)
                 })
                 .count();
-            let weights: Vec<u16> = key.iter().map(|(_, w)| *w).collect();
+            let weights: Vec<u16> = key.1.iter().map(|(_, w)| *w).collect();
             info!(
                 id = gid,
-                members = key.len(),
+                members = key.1.len(),
                 slots,
                 table_id,
                 weights = ?weights,
@@ -1512,7 +1608,10 @@ impl LinuxRibDriver {
             .collect();
         let desired: HashMap<Slot, Shape> = desired_full
             .iter()
-            .map(|(slot, hops)| (*slot, (key(hops), self.form_for(hops, slot.1))))
+            .map(|(slot, hops)| {
+                let via = slot_via(*slot, best_routes);
+                (*slot, (key(hops), self.form_for(hops, slot.1, via)))
+            })
             .collect();
 
         // The kernel refuses a delete naming both `RTA_NH_ID` and a gateway
@@ -1529,8 +1628,9 @@ impl LinuxRibDriver {
                 let mut want: HashMap<Slot, Option<GroupKey>> = HashMap::new();
                 for slot in observed_gid.keys().filter(|s| !s.1) {
                     let source = best_routes.get(&slot.0).map(|e| e.source);
+                    let via = slot_via(*slot, best_routes);
                     let key = self
-                        .repoint_key(table_id, *slot, desired_full.get(slot), source)
+                        .repoint_key(table_id, *slot, desired_full.get(slot), source, via)
                         .await;
                     want.insert(*slot, key);
                 }
@@ -1653,8 +1753,7 @@ impl LinuxRibDriver {
                         slot.0,
                         &want,
                         source,
-                        slot.1,
-                        tunnel,
+                        (slot.1, tunnel, slot_via(slot, best_routes)),
                         old.as_ref(),
                     )
                     .await
@@ -2433,9 +2532,10 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         onlink: bool,
+        via: &[IpAddr],
     ) -> Option<GroupKey> {
         let mapped = map_hops(prefix.addr().is_ipv4(), hops);
-        let mut members: GroupKey = Vec::with_capacity(hops.len());
+        let mut members: Members = Vec::with_capacity(hops.len());
         for (h, m) in hops.iter().zip(&mapped) {
             // A nexthop object has no table to resolve its gateway in: the
             // egress is looked up in this table's VRF now.
@@ -2451,7 +2551,7 @@ impl LinuxRibDriver {
             members.push(((m.gateway, Some(oif), onlink, m.labels.clone()), weight));
         }
         members.sort();
-        Some(members)
+        Some((via.to_vec(), members))
     }
 
     /// The group of `hops` for a route to `prefix`, created with its hop
@@ -2463,8 +2563,9 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         onlink: bool,
+        via: &[IpAddr],
     ) -> Result<Option<u32>, DriverError> {
-        let Some(members) = self.member_key(table_id, prefix, hops, onlink).await else {
+        let Some(members) = self.member_key(table_id, prefix, hops, onlink, via).await else {
             return Ok(None);
         };
         let _create = self.create_lock.lock().await;
@@ -2503,7 +2604,7 @@ impl LinuxRibDriver {
             });
             result = nh_send(nh, 0).await;
             if result.is_ok() {
-                let weights: Vec<u16> = members.iter().map(|(_, w)| *w).collect();
+                let weights: Vec<u16> = members.1.iter().map(|(_, w)| *w).collect();
                 info!(
                     id = plan.group,
                     members = plan.members.len(),
@@ -3141,6 +3242,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
@@ -3167,6 +3269,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
@@ -3190,6 +3293,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: [
@@ -3223,6 +3327,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3539,6 +3644,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3570,6 +3676,7 @@ mod tests {
             tag: None,
             interfaces: BTreeMap::new(),
             class: None,
+            via: Vec::new(),
         };
         let backup = hop("10.0.0.3", Some(7), &[16004, 16009]);
         assert_eq!(slots(p, &entry)[1], ((p, true), vec![backup.clone()]));
@@ -3861,6 +3968,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -4077,22 +4185,27 @@ mod tests {
     fn only_a_primary_multipath_route_is_a_group() {
         let two = [hop2("10.0.0.1", None, &[]), hop2("10.0.0.2", None, &[])];
         let none = HashSet::new();
-        assert_eq!(form(false, &none, &two, false), Form::Group);
-        assert_eq!(form(false, &none, &two, true), Form::Inline);
-        assert_eq!(form(false, &none, &two[..1], false), Form::Inline);
-        assert_eq!(form(false, &none, &[], false), Form::Inline);
-        assert_eq!(form(true, &none, &two, false), Form::Inline);
+        assert_eq!(form(false, &none, &two, false, false), Form::Group);
+        assert_eq!(form(false, &none, &two, true, false), Form::Inline);
+        assert_eq!(form(false, &none, &two[..1], false, false), Form::Inline);
+        assert_eq!(form(false, &none, &[], false, false), Form::Inline);
+        assert_eq!(form(true, &none, &two, false, false), Form::Inline);
         // the same gateway twice cannot be a group
         let dup = [two[0].clone(), two[0].clone()];
-        assert_eq!(form(false, &none, &dup, false), Form::Inline);
+        assert_eq!(form(false, &none, &dup, false, false), Form::Inline);
         // a refused hop set goes inline, another set does not
         let refused = HashSet::from([key(&two)]);
-        assert_eq!(form(false, &refused, &two, false), Form::Inline);
+        assert_eq!(form(false, &refused, &two, false, false), Form::Inline);
         let other = [hop2("10.0.0.1", None, &[]), hop2("10.0.0.3", None, &[])];
-        assert_eq!(form(false, &refused, &other, false), Form::Group);
+        assert_eq!(form(false, &refused, &other, false, false), Form::Group);
         // labels make another hop set
         let labelled = [hop2("10.0.0.1", None, &[1]), hop2("10.0.0.2", None, &[])];
-        assert_eq!(form(false, &refused, &labelled, false), Form::Group);
+        assert_eq!(form(false, &refused, &labelled, false, false), Form::Group);
+        // #2071: a resolved BGP gateway set is a group even for one hop,
+        // never for a backup or a discard.
+        assert_eq!(form(false, &none, &two[..1], false, true), Form::Group);
+        assert_eq!(form(false, &none, &two[..1], true, true), Form::Inline);
+        assert_eq!(form(false, &none, &[], false, true), Form::Inline);
     }
 
     #[test]

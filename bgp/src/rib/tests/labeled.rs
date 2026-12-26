@@ -300,3 +300,53 @@ fn a_rejected_route_is_dropped_and_a_repeat_keeps_its_age() {
         0
     );
 }
+
+/// #2071 (owner Q7): the first ILM push waits for every configured labeled
+/// peer family's End-of-RIB, or `ILM_HOLD`; then it stays released.
+#[test]
+fn the_first_ilm_push_waits_for_the_labeled_end_of_rib_or_the_timer() {
+    let t0 = std::time::Instant::now();
+    let (mut rib, _rx) = setup();
+    assert!(!rib.ilm_ready(t0), "no config pass yet");
+    rib.set_labeled_peers(HashSet::from([
+        (addr(SRC), AddressFamily::Ipv4LabeledUnicast),
+        (addr(SRC), AddressFamily::Ipv6LabeledUnicast),
+    ]));
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv4LabeledUnicast);
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv4Unicast);
+    assert!(!rib.ilm_ready(t0), "ipv6 still owed");
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv6LabeledUnicast);
+    assert!(rib.ilm_ready(t0));
+    rib.set_labeled_peers(HashSet::from([(
+        addr(OBS),
+        AddressFamily::Ipv4LabeledUnicast,
+    )]));
+    assert!(rib.ilm_ready(t0), "latched");
+
+    let (mut rib, _rx) = setup();
+    rib.set_labeled_peers(HashSet::from([(
+        addr(SRC),
+        AddressFamily::Ipv4LabeledUnicast,
+    )]));
+    assert!(!rib.ilm_ready(t0));
+    assert!(
+        rib.ilm_ready(t0 + crate::rib::labeled::ILM_HOLD),
+        "the timer"
+    );
+}
+
+/// #2071: a labeled family gets its End-of-RIB without graceful restart.
+#[test]
+fn a_labeled_session_gets_an_end_of_rib_without_graceful_restart() {
+    let (mut rib, _rx) = setup();
+    let mut rx = reg(&mut rib, "10.0.0.9", true);
+    let eor: Vec<AddressFamily> = recv_all(&mut rx)
+        .into_iter()
+        .filter_map(|u| match u {
+            OutboundUpdate::EndOfRib(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(eor.contains(&AddressFamily::Ipv4LabeledUnicast), "{eor:?}");
+    assert!(!eor.contains(&AddressFamily::Ipv4Unicast), "{eor:?}");
+}

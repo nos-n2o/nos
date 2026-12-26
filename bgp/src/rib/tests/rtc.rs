@@ -296,7 +296,7 @@ fn ibgp_rtc(rib: &mut BgpRib, peer: &str, id: &str, local_pref: u32, keys: Vec<R
 }
 
 /// #2071, RFC 4684 section 3.2 rule i: a client's membership goes to every
-/// peer, the sender included; toward a client the ORIGINATOR_ID is the
+/// peer, the sender included; toward a client the `ORIGINATOR_ID` is the
 /// reflector's own router id, toward a non-client the client's (RFC 4456).
 #[test]
 fn a_client_membership_is_reflected_to_every_peer_and_back_to_the_sender() {

@@ -164,14 +164,22 @@ impl BgpRib {
                 self.propagate_add_path(prefix, Some(peer));
             }
         }
-        if self.gr.contains_key(&peer) {
-            let outbox = &self.peer_outboxes[&peer];
-            for family in AddressFamily::ALL {
-                // RT-Constraint's went out right after its dump.
-                if family != AddressFamily::RtConstraint && outbox.negotiated_afs.contains(&family)
-                {
-                    outbox.tx.send(OutboundUpdate::EndOfRib(family));
-                }
+        // RFC 4724 section 2 recommends End-of-RIB outside graceful restart
+        // too: labeled unicast always sends it, a restarted peer's first ILM
+        // push waits for it (#2071).
+        let gr = self.gr.contains_key(&peer);
+        let outbox = &self.peer_outboxes[&peer];
+        for family in AddressFamily::ALL {
+            let labeled = matches!(
+                family,
+                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+            );
+            // RT-Constraint's went out right after its dump.
+            if (gr || labeled)
+                && family != AddressFamily::RtConstraint
+                && outbox.negotiated_afs.contains(&family)
+            {
+                outbox.tx.send(OutboundUpdate::EndOfRib(family));
             }
         }
     }
@@ -725,6 +733,7 @@ impl BgpRib {
     /// re-announced since its restart is gone.
     pub fn end_of_rib(&mut self, peer: IpAddr, family: AddressFamily) {
         info!(peer = %peer, family = %family, evt = "received-end-of-rib", "received end-of-rib");
+        self.labeled_end_of_rib(peer, family);
         if self.gr_deadline.contains_key(&peer) {
             let count = self.purge_stale(peer, family);
             info!(peer = %peer, family = %family, count, evt_key = "*", evt = "purged-stale-routes-after-end-of-rib", "bgp: purged stale routes after end-of-rib");

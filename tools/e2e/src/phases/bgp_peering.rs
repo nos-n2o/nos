@@ -569,8 +569,8 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     let far = lu_far_next_hop(w).await;
     let restart = lu_restart_keeps_ilm(w, &label).await;
     match (far, restart) {
-        (Err(f), Err(r)) => bail!("{f:#}; and: {r:#}"),
-        (f, r) => f.and(r)?,
+        (Err(e1), Err(e2)) => bail!("{e1:#}; and: {e2:#}"),
+        (r1, r2) => r1.and(r2)?,
     }
 
     log("GoBGP withdraws: gone from REST and the kernel");

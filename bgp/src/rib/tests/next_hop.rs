@@ -157,3 +157,62 @@ fn mapped_next_hop_is_accepted_on_v4_sessions_only() {
     );
     assert!(rib.loc_rib.is_empty());
 }
+
+/// #2071: `set_igp` re-decides only the prefixes whose candidates' next hops
+/// resolve differently, with the same result as deciding every prefix: an
+/// incremental RIB walked through random IGP tables matches a fresh RIB given
+/// each table at once (its first `set_igp` decides everything).
+#[test]
+fn an_incremental_igp_change_decides_like_a_full_pass() {
+    let mut seed: u64 = 0x2071;
+    let mut rnd = |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let peers = ["10.0.0.3", "10.0.0.4"];
+    let mut updates = Vec::new();
+    for i in 0..120u64 {
+        for (k, peer) in peers.iter().enumerate() {
+            if rnd(3) == 0 && k == 1 {
+                continue;
+            }
+            let nh = format!("192.0.2.{}", 1 + rnd(8));
+            let p = format!("198.51.{i}.0/24");
+            updates.push((*peer, ebgp_update(vec![p.as_str()], vec![65003], &nh)));
+        }
+    }
+    let build = || {
+        let mut rib = new_rib(65100);
+        for p in peers {
+            register_peer(&mut rib, addr(p), true, addr(OWN));
+        }
+        for (peer, u) in &updates {
+            rib.handle_update(addr(peer), true, v4("3.3.3.3"), u, &accept_all_policy());
+        }
+        rib
+    };
+    let view = |rib: &BgpRib| -> std::collections::BTreeMap<IpNet, Option<IpAddr>> {
+        rib.loc_rib.iter().map(|(p, r)| (*p, r.next_hop)).collect()
+    };
+    let mut incremental = build();
+    for round in 0..12 {
+        let mut igp = HashMap::new();
+        for h in 1..=8 {
+            if rnd(3) != 0 {
+                igp.insert(
+                    prefix(&format!("192.0.2.{h}/32")),
+                    u32::try_from(rnd(5)).unwrap(),
+                );
+            }
+        }
+        if rnd(2) == 0 {
+            igp.insert(prefix("192.0.2.0/24"), 7);
+        }
+        incremental.set_igp(igp.clone());
+        let mut full = build();
+        full.set_igp(igp);
+        assert_eq!(view(&incremental), view(&full), "round {round}");
+    }
+}
