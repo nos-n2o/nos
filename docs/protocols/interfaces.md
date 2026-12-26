@@ -169,7 +169,7 @@ REST: `PUT $B/v1/transactions/mpls/interface/eth0/mpls-input` with body `true`, 
 - `nos-interfaced` writes `net.mpls.conf.eth0.input` (1 when set, 0 when unset). A steady state writes nothing.
 - It is a property of the physical interface, not of a subinterface.
 - The host kernel needs the module `mpls_router`. `nos-ribd` raises `net.mpls.platform_labels` when it can and never lowers it, see [Routing tables](routing-tables.md).
-- Do not set it on a link that faces a customer: a CE could then inject labelled packets.
+- Set it only on links to routers you trust. The kernel has one label table for all routing tables, so a neighbour on such a link can send a packet with any label, also the label of a VRF. This applies to a customer link and to a link to another AS, labeled-unicast eBGP peers included. NOS does not filter labels per link yet (#2072).
 - Check in the container: `cat /proc/sys/net/mpls/conf/eth0/input`.
 - Verified by the `mpls-input` e2e phase. `nos-provision --mpls-input-interface eth0` sets it.
 
