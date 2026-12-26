@@ -774,10 +774,7 @@ When OSPF stops cleanly (and no [graceful restart](#restart-without-dropping-rou
 
 **Known limits against the RFCs:**
 
-- Limit: `extended-sequence-numbers` (RFC 7474) interoperates NOS to NOS only: the header puts Key ID and Auth Data Len in swapped positions (#1792).
-- Limit: graceful restart (RFC 3623) of a LAN DR is held by NOS helpers only: FRR and BIRD neighbours re-elect on the respawn's one-way Hellos (see Other vendors, #1951).
-- Limit: an NSSA ABR installs another ABR's Type-7 default route (RFC 3101 §2.5, #1794).
-- Limit: segment-routing sub-TLVs put Algorithm and Weight in octet 2, RFC 8665 §5 and §6.1 have them in octet 3 (#1805).
+- By design (third-party helper behaviour): graceful restart (RFC 3623) of a LAN DR is held by NOS helpers only: FRR and BIRD neighbours re-elect on the respawn's one-way Hellos (see Other vendors).
 
 **Deviation from RFC 2328 §13.7 (#1626):** an `LSAck` header is normally dropped when the LSA is not on the retransmission list. Here an ack of an LSA this router advertises, in a newer instance than the held copy, is also a hint that the neighbor holds an instance of ours that we lost (forged, or from before a restart): the router sends one LSR for it (at most one per neighbor and LSA per second), installs the answer and re-originates above it (§13.4). An older instance flooded to us is answered with the database copy (§13 step 8).
 

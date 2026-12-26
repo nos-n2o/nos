@@ -312,6 +312,18 @@ jobs:
       - if: steps.canary.outcome == 'failure'
         run: echo "::warning::The newest nightly breaks Miri; bump MIRI_TOOLCHAIN in ci.yml once a fixed one exists (see CLAUDE.md \"Rust toolchain\")."
 
+  # A limit line that cites a closed issue is stale (#2069). Needs the live issue state, so nightly only.
+  limit-issues:
+    name: Limit issues open
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tools/ci/check-limit-issues.sh
+
   mutants:
     name: Mutation testing
     runs-on: ubuntu-latest
@@ -410,7 +422,7 @@ jobs:
     name: Alert on red
     runs-on: ubuntu-latest
     # Every job of this workflow must be listed here (a new job is added here too).
-    needs: [claude-md, docs-links, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, fuzz-smoke, musl]
+    needs: [claude-md, docs-links, yang, fmt, clippy, clippy-canary, test, coverage, audit, deny, sast, miri-gate, miri, miri-canary, mutants, limit-issues, fuzz-smoke, musl]
     if: >-
       always() && github.event_name != 'pull_request' &&
       (contains(needs.*.result, 'failure') ||

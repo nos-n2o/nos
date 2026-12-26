@@ -1031,6 +1031,7 @@ Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for
 - One label per route: a route with a label stack is malformed (the Multiple Labels capability is not supported).
 - `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
 - Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
+- Set `mpls input` only on links to trusted routers: see [Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link).
 - Not supported yet: graceful restart for the labeled families (their paths go when the session ends), an IPv6 labeled route over an IPv4 next hop is shown but not installed (as for unicast).
 
 ### Dynamic neighbours (listen-range)
