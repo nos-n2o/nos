@@ -847,6 +847,180 @@ fn police(rate: u64, burst: u32, unit: RateUnit) -> Action {
     })
 }
 
+fn police_idx(rate: u64, burst: u32, index: u32) -> Action {
+    Action::new(ActionKind::Police {
+        rate,
+        burst,
+        unit: RateUnit::Bytes,
+        index,
+    })
+}
+
+/// #2064: two filters naming one police index share one bucket (the second
+/// binds with its own, different parameters ignored), the dump reads the
+/// index back, and a row counts every matched packet of both filters.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn a_police_index_is_shared_and_read_back() {
+    let (_, b) = pair("i0", "i1", 70);
+    let pipe = || Action::new(ActionKind::Gact(Verdict::Pipe));
+    add(
+        b,
+        0,
+        1,
+        Protocol::Ip,
+        udp_dport(7200),
+        vec![police_idx(125_000, 200, 0x8000_0007), pipe()],
+    );
+    add(
+        b,
+        0,
+        2,
+        Protocol::Ip,
+        udp_dport(7201),
+        vec![police_idx(999_000, 99_999, 0x8000_0007), pipe()],
+    );
+    let shown = show("i1", "ingress");
+    assert!(shown.contains("police 0x80000007"), "{shown}");
+    assert!(
+        shown.contains("ref 2 bind 2"),
+        "one action, two filters: {shown}"
+    );
+    udp_burst(&dst4(70), 7200, 0, 6);
+    udp_burst(&dst4(70), 7201, 0, 4);
+    let rows = dump(b, Hook::Ingress, 0).unwrap();
+    let police: Vec<_> = rows.iter().filter(|r| r.action == "police").collect();
+    assert_eq!(police.len(), 2, "{rows:?}");
+    assert!(police.iter().all(|r| r.index == 0x8000_0007), "{rows:?}");
+    assert!(
+        police.iter().all(|r| r.packets == 10),
+        "shared counters: {rows:?}"
+    );
+    // One bucket: the 200-byte burst of the first filter limits both.
+    let conform: u64 = rows
+        .iter()
+        .filter(|r| r.action == "gact")
+        .map(|r| r.packets)
+        .sum();
+    assert!(conform < 10, "{conform}");
+    // Deleting both filters frees the action: a new bucket takes new parameters.
+    for prio in [1, 2] {
+        send(
+            &Request::DelFilter {
+                ifindex: b,
+                hook: Hook::Ingress,
+                chain: 0,
+                prio,
+                protocol: Protocol::Ip,
+                handle: 0,
+            },
+            &[],
+        )
+        .unwrap();
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    add(
+        b,
+        0,
+        1,
+        Protocol::Ip,
+        udp_dport(7200),
+        vec![police_idx(250_000, 400, 0x8000_0007), pipe()],
+    );
+    assert!(show("i1", "ingress").contains("rate 2Mbit burst 400b"));
+}
+
+/// #2067: `fq_codel` under a shaped class (`tbf` -> `ets` -> `tbf` ->
+/// `fq_codel`) and under an unshaped `ets` band; `ce_threshold` marks ECT
+/// packets that waited, and the qdisc dump reads the mark back.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn fq_codel_leaves_mark_ce_and_dump_their_xstats() {
+    use nos_tc::{dump_qdiscs, handle, Qdisc, QdiscKind, QDISC_ROOT};
+    let (a, _) = pair("f0", "f1", 71);
+    let qd = |parent, h, kind| {
+        send(
+            &Request::AddQdisc(Qdisc {
+                ifindex: a,
+                parent,
+                handle: h,
+                kind,
+            }),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("qdisc {h:#x} under {parent:#x}: {e}"));
+    };
+    let fq = |limit, ce| QdiscKind::FqCodel {
+        limit,
+        ecn: true,
+        ce_threshold_us: ce,
+    };
+    qd(
+        QDISC_ROOT,
+        handle(1, 0),
+        QdiscKind::Tbf {
+            rate: 125_000,
+            burst: 3_000,
+            limit: 100_000,
+        },
+    );
+    qd(
+        handle(1, 0),
+        handle(2, 0),
+        QdiscKind::Ets {
+            strict: 0,
+            quanta: vec![1500, 1500],
+            priomap: [0; 16],
+        },
+    );
+    // Band 0: shaped class, `fq_codel` under the class `tbf`.
+    qd(
+        handle(2, 1),
+        handle(0x10, 0),
+        QdiscKind::Tbf {
+            rate: 125_000,
+            burst: 3_000,
+            limit: 100_000,
+        },
+    );
+    qd(handle(0x10, 1), handle(0x20, 0), fq(100, Some(10)));
+    // Band 1: unshaped, `fq_codel` straight under the band, replaced in place.
+    qd(handle(2, 2), handle(0x21, 0), fq(200, None));
+    qd(handle(2, 2), handle(0x21, 0), fq(200, None));
+    let shown = run(&["tc", "-d", "qdisc", "show", "dev", "f0"]);
+    println!("FQ_CODEL {shown}");
+    assert!(shown.contains("limit 100p"), "{shown}");
+    assert!(shown.contains("limit 200p"), "{shown}");
+    assert!(shown.contains("ce_threshold 9us"), "{shown}");
+    // ECT(0) packets, all in band 0 (priority 0).
+    udp_burst(&dst4(71), 7300, 2, 60);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let q = dump_qdiscs(a).unwrap();
+    println!("QDISCS {q:?}");
+    let leaf = |h| {
+        q.iter()
+            .find(|x| x.handle == h && x.kind == "fq_codel")
+            .unwrap()
+    };
+    assert!(leaf(handle(0x20, 0)).ce_mark > 0, "{q:?}");
+    assert_eq!(leaf(handle(0x21, 0)).ce_mark, 0, "{q:?}");
+    assert!(q.iter().any(|x| x.kind == "tbf" && x.ce_mark == 0));
+    // Without the threshold or ECT nothing marks.
+    assert!(
+        send(
+            &Request::AddQdisc(Qdisc {
+                ifindex: a,
+                parent: handle(2, 2),
+                handle: handle(0x21, 0),
+                kind: fq(0, None),
+            }),
+            &[],
+        )
+        .is_err(),
+        "limit 0 refused before the kernel"
+    );
+}
+
 /// `act_police` in bytes: the kernel reads back the rate and burst it was
 /// given, and the excess is dropped (later actions see conforming packets
 /// only).

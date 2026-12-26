@@ -426,3 +426,50 @@ fn flower_never_parses_l4_of_a_first_fragment() {
     assert_eq!(probe(&[], "0"), 1);
     assert_eq!(probe(&["ip_flags", "nofrag"], "0"), 1);
 }
+
+/// #2064: every filter of a rate-limited rule binds the one police action
+/// (same kernel index: `ref`/`bind` count the filters), on ingress and egress;
+/// the other chain gets another index; the counters dump has one police row
+/// per shared action.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn a_rate_limited_rule_shares_one_police_across_its_filters() {
+    run(&["ip", "link", "add", "rl0", "type", "dummy"]);
+    run(&["ip", "link", "set", "rl0", "up"]);
+    let i = idx("rl0");
+    let limited = AclRule {
+        name: "rl".into(),
+        action: AclAction::Permit,
+        protocol: Some(AclProtocol::Tcp),
+        established: true,
+        rate_limit: Some(800_000),
+        rate_limit_burst: Some(20_000),
+        ..Default::default()
+    };
+    let c = compile(&acl(vec![limited])).unwrap();
+    // ACK and RST filters, per family and with the fragment twin: 4 filters
+    // here (permit has no twin) holding one action.
+    let mut d = LinuxDriver;
+    for (dir, hook) in [(Direction::In, "ingress"), (Direction::Out, "egress")] {
+        d.install(i, dir, ACL_CHAIN_A, &c).unwrap();
+        let shown = show("rl0", hook, ACL_CHAIN_A);
+        let indexes: Vec<&str> = shown
+            .lines()
+            .filter(|l| l.contains("police 0x"))
+            .map(|l| l.split_whitespace().nth(4).unwrap())
+            .collect();
+        assert!(indexes.len() >= 2, "{shown}");
+        assert!(indexes.iter().all(|x| *x == indexes[0]), "{shown}");
+        assert!(shown.contains("rate 800Kbit burst 20000b"), "{shown}");
+        d.install(i, dir, ACL_CHAIN_B, &c).unwrap();
+        let other = show("rl0", hook, ACL_CHAIN_B);
+        let first = other.lines().find(|l| l.contains("police 0x")).unwrap();
+        assert_ne!(first.split_whitespace().nth(4), Some(indexes[0]), "{other}");
+        let counters = d.counters(i, dir, ACL_CHAIN_A).unwrap();
+        assert_eq!(
+            counters.iter().filter(|k| k.police).count(),
+            1,
+            "{counters:?}"
+        );
+    }
+}

@@ -181,8 +181,8 @@ pub const TCA_STATS_PKT64: u16 = 8;
 pub const TCA_STATS_APP: u16 = 4;
 
 // include/uapi/linux/pkt_sched.h: `fq_codel`
-pub const TCA_FQ_CODEL_LIMIT: u16 = 3;
-pub const TCA_FQ_CODEL_ECN: u16 = 5;
+pub const TCA_FQ_CODEL_LIMIT: u16 = 2;
+pub const TCA_FQ_CODEL_ECN: u16 = 4;
 pub const TCA_FQ_CODEL_CE_THRESHOLD: u16 = 7;
 pub const TCA_FQ_CODEL_XSTATS_QDISC: u32 = 0;
 
