@@ -13,11 +13,11 @@ mod encode;
 mod genl;
 mod socket;
 
-pub use decode::{ClassStats, FilterStats};
+pub use decode::{ClassStats, FilterStats, QdiscStats};
 pub use encode::{
     encode, handle, Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Pedit, PeditFamily,
     Protocol, Qdisc, QdiscKind, RateUnit, Request, Verdict, FLAG_FRAG_IS_FIRST, FLAG_IS_FRAGMENT,
     QDISC_ROOT,
 };
 pub use genl::{Psample, Sample};
-pub use socket::{dump, dump_classes, psample, send, SampleSocket};
+pub use socket::{dump, dump_classes, dump_qdiscs, psample, send, SampleSocket};

@@ -193,10 +193,15 @@ pub enum ActionKind {
     },
     /// `act_police`: packets within `rate`/`burst` continue (`pipe`), the
     /// excess is dropped. Neither may be 0 (a rate of 0 is `Gact(Shot)`).
+    ///
+    /// `index` 0 lets the kernel pick; a non-zero one names the action: a
+    /// later filter naming the same index binds to it (one shared bucket;
+    /// its parameters are ignored while the action lives, #2064).
     Police {
         rate: u64,
         burst: u32,
         unit: RateUnit,
+        index: u32,
     },
     /// Storm control (#1778): within `rate`/`burst` the packet leaves the
     /// police (`continue`: the next action is skipped, the next filter runs
@@ -274,6 +279,13 @@ pub enum QdiscKind {
     },
     /// `tbf`: `rate` in bytes per second, `burst` and queue `limit` in bytes.
     Tbf { rate: u64, burst: u32, limit: u32 },
+    /// `fq_codel` (#2067): queue bound `limit` in packets, `CoDel` marks ECT
+    /// packets (`ecn`), `ce_threshold_us` marks CE above that sojourn time.
+    FqCodel {
+        limit: u32,
+        ecn: bool,
+        ce_threshold_us: Option<u32>,
+    },
 }
 
 /// One qdisc, created or replaced in place (`tc qdisc replace`).
@@ -447,9 +459,9 @@ fn tc_gen(action: i32) -> Vec<u8> {
 
 /// `struct tc_police`: `limit`/`mtu` 0, the rate in bytes per second
 /// (`~0` when it needs `TCA_POLICE_RATE64`), `burst` in 64 ns ticks.
-fn tc_police(exceed: i32, rate: u32, cell_log: u8, burst_ticks: u32) -> Vec<u8> {
+fn tc_police(index: u32, exceed: i32, rate: u32, cell_log: u8, burst_ticks: u32) -> Vec<u8> {
     let mut v = Vec::with_capacity(56);
-    v.extend_from_slice(&0u32.to_ne_bytes()); // index
+    v.extend_from_slice(&index.to_ne_bytes());
     v.extend_from_slice(&exceed.to_ne_bytes());
     v.extend_from_slice(&0u32.to_ne_bytes()); // limit
     v.extend_from_slice(&burst_ticks.to_ne_bytes());
@@ -481,11 +493,20 @@ fn rate_table(rate: u64) -> Vec<u8> {
 }
 
 /// `exceed` is `tc_police.action`, `conform` is `TCA_POLICE_RESULT`.
-fn police(p: &mut Vec<u8>, rate: u64, burst: u32, unit: RateUnit, exceed: i32, conform: i32) {
+fn police(
+    p: &mut Vec<u8>,
+    rate: u64,
+    burst: u32,
+    unit: RateUnit,
+    index: u32,
+    exceed: i32,
+    conform: i32,
+) {
     match unit {
         RateUnit::Bytes => {
             let small = u32::try_from(rate).ok();
             let tbf = tc_police(
+                index,
                 exceed,
                 small.unwrap_or(u32::MAX),
                 POLICE_CELL_LOG,
@@ -500,7 +521,7 @@ fn police(p: &mut Vec<u8>, rate: u64, burst: u32, unit: RateUnit, exceed: i32, c
         RateUnit::Packets => {
             // The kernel meters both modes against the one TBF burst.
             let ticks = burst_ticks(u64::from(burst), rate);
-            nla(p, TCA_POLICE_TBF, &tc_police(exceed, 0, 0, ticks));
+            nla(p, TCA_POLICE_TBF, &tc_police(index, exceed, 0, 0, ticks));
             nla(p, TCA_POLICE_PKTRATE64, &rate.to_ne_bytes());
             nla(p, TCA_POLICE_PKTBURST64, &u64::from(ticks).to_ne_bytes());
         }
@@ -593,11 +614,16 @@ fn action(tab: &mut Vec<u8>, index: u16, a: &Action) {
                 nla(p, TCA_SAMPLE_TRUNC_SIZE, &trunc.to_ne_bytes());
                 nla(p, TCA_SAMPLE_PSAMPLE_GROUP, &group.to_ne_bytes());
             }
-            ActionKind::Police { rate, burst, unit } => {
-                police(p, rate, burst, unit, TC_ACT_SHOT, TC_ACT_PIPE);
+            ActionKind::Police {
+                rate,
+                burst,
+                unit,
+                index,
+            } => {
+                police(p, rate, burst, unit, index, TC_ACT_SHOT, TC_ACT_PIPE);
             }
             ActionKind::PoliceStorm { rate, burst, unit } => {
-                police(p, rate, burst, unit, TC_ACT_PIPE, TC_ACT_UNSPEC);
+                police(p, rate, burst, unit, 0, TC_ACT_PIPE, TC_ACT_UNSPEC);
             }
             ActionKind::Mirror { ifindex } => {
                 let mut v = tc_gen(TC_ACT_PIPE);
@@ -833,6 +859,8 @@ fn check_qdisc(q: &Qdisc) -> io::Result<()> {
                 return Err(invalid("tbf rate and burst must be above 0"));
             }
         }
+        QdiscKind::FqCodel { limit: 0, .. } => return Err(invalid("fq_codel limit 0")),
+        QdiscKind::FqCodel { .. } => {}
     }
     Ok(())
 }
@@ -880,6 +908,20 @@ fn add_qdisc(q: &Qdisc, seq: u32) -> Vec<u8> {
                 nla(o, TCA_TBF_PARMS, &v);
                 nla(o, TCA_TBF_RATE64, &rate.to_ne_bytes());
                 nla(o, TCA_TBF_BURST, &burst.to_ne_bytes());
+            });
+        }
+        QdiscKind::FqCodel {
+            limit,
+            ecn,
+            ce_threshold_us,
+        } => {
+            nla(&mut body, TCA_KIND, &cstr("fq_codel"));
+            nested(&mut body, TCA_OPTIONS, |o| {
+                nla(o, TCA_FQ_CODEL_LIMIT, &limit.to_ne_bytes());
+                nla(o, TCA_FQ_CODEL_ECN, &u32::from(*ecn).to_ne_bytes());
+                if let Some(us) = ce_threshold_us {
+                    nla(o, TCA_FQ_CODEL_CE_THRESHOLD, &us.to_ne_bytes());
+                }
             });
         }
     }
@@ -1013,6 +1055,11 @@ pub(crate) fn dump_request(ifindex: u32, hook: Hook, chain: u32, seq: u32) -> Ve
         [ifindex, 0, hook.parent(), 0],
         &body,
     )
+}
+
+/// `RTM_GETQDISC` dump of every qdisc of the device.
+pub(crate) fn qdisc_dump_request(ifindex: u32, seq: u32) -> Vec<u8> {
+    message(RTM_GETQDISC, NLM_F_DUMP, seq, [ifindex, 0, 0, 0], &[])
 }
 
 /// `RTM_GETTCLASS` dump of every class of the device.

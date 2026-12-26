@@ -2980,6 +2980,26 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the QoS class of the packets.",
             "0 to 7, on a `permit` rule. The class overrides the one a `qos-profile` trust gave; `nos-qosd` schedules by it on the egress interface.",
         ),
+        Topic::AclRuleRateLimit => (
+            "Limit the rate of the packets a rule permits.",
+            "Bits per second, at least 8, on a `permit` rule. One policer per rule, interface and direction: the excess is dropped, `show acl` counts it. `log` and `mirror` still see every matched packet.",
+        ),
+        Topic::AclRuleRateLimitBurst => (
+            "Set the burst of the rate limit.",
+            "Bytes, not zero. Needs `rate-limit`. Unset is one second of rate, at least 16 KiB.",
+        ),
+        Topic::QosProfileClassAqm => (
+            "Manage the queue of the class (active queue management).",
+            "`fq-codel` puts a fq_codel qdisc under the class: ECT packets are marked CE instead of dropped. Needs `aqm-limit`. `none` keeps the plain FIFO.",
+        ),
+        Topic::QosProfileClassAqmLimit => (
+            "Bound the queue of the class.",
+            "Packets, at least 1; mandatory with `aqm fq-codel` (the shaper limit does not bound an fq_codel queue). Rule of thumb: shaper rate times the delay the class tolerates, divided by the packet size.",
+        ),
+        Topic::QosProfileClassEcnThreshold => (
+            "Mark CE above a queue delay (DCTCP step marking).",
+            "Microseconds, 1 to 1000000. Needs `aqm fq-codel`. Every ECT packet that waited longer is marked CE.",
+        ),
         Topic::MirrorSession => (
             "Mirror traffic to an interface or an ERSPAN collector.",
             "A session copies the frames of its sources (in, out or both) to a local interface (SPAN) or through an ERSPAN type II/III tunnel to a collector. At most four sessions. The copy happens in `tc` on the source's clsact, before storm control and the ACL; the original frame is unchanged.",

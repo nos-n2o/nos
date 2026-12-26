@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use tracing::{error, info, warn};
 
 use crate::compile::Compiled;
-use crate::driver::{idle, Direction, Driver};
+use crate::driver::{idle, unshared_limits, Direction, Driver};
 use crate::link_client::LinkTable;
 use crate::logger;
 use crate::plan::{Device, Plan};
@@ -236,6 +236,14 @@ impl<D: Driver> Engine<D> {
             name: Some(name.to_string()),
             acl: Some(acl.clone()),
         };
+        let apart = unshared_limits(ifindex, acl);
+        if !apart.is_empty() {
+            let rules: Vec<String> = apart
+                .iter()
+                .map(|(r, n)| format!("{}:{n}", acl.rule_names[*r as usize].0))
+                .collect();
+            warn!(interface = %dev, direction = %dir, acl = %name, ifindex, rules = %rules.join(","), "rate-limit is per filter on this interface: a rule (name:filters) can pass up to its filters times its rate");
+        }
         if acl.rule_mirrors.iter().flatten().count() > acl.mirror_dests.len() {
             info!(interface = %dev, direction = %dir, acl = %name, "mirror pending");
         }

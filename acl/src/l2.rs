@@ -264,6 +264,7 @@ mod tests {
             cookie: cookie.to_vec(),
             packets,
             bytes: packets * 60,
+            index: 0,
         }
     }
 

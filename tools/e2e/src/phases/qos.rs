@@ -8,7 +8,7 @@
 
 use anyhow::{ensure, Context as _};
 use nos_proto::schema::{
-    Acl, AclAction, AclProtocol, AclRule, QosClass, QosInterface, QosProfile, QosRemark,
+    Acl, AclAction, AclProtocol, AclRule, QosAqm, QosClass, QosInterface, QosProfile, QosRemark,
     QosScheduler, QosTrust,
 };
 use nos_proto::{Config, Interface};
@@ -38,6 +38,23 @@ fn profile() -> QosProfile {
                 weight: Some(4),
                 shaper_rate: Some(100_000),
                 shaper_burst: Some(20_000),
+                ..QosClass::default()
+            },
+            // #2067: class 3 shaped to 1 Mbit with a bounded fq_codel queue
+            // and step marking above 2 ms; class 4 unshaped, its own bound.
+            QosClass {
+                id: 3,
+                shaper_rate: Some(1000),
+                shaper_burst: Some(5000),
+                aqm: QosAqm::FqCodel,
+                aqm_limit: Some(100),
+                ecn_threshold: Some(2000),
+                ..QosClass::default()
+            },
+            QosClass {
+                id: 4,
+                aqm: QosAqm::FqCodel,
+                aqm_limit: Some(200),
                 ..QosClass::default()
             },
         ],
@@ -103,6 +120,11 @@ async fn tc(w: &World, args: &[&str]) -> anyhow::Result<String> {
 
 /// `packets` of class `class` on `eth2` in `GET /v1/qos`.
 async fn class_packets(a: &Router, class: u64) -> anyhow::Result<u64> {
+    class_field(a, class, "packets").await
+}
+
+/// One counter of class `class` on `eth2` in `GET /v1/qos`.
+async fn class_field(a: &Router, class: u64, field: &str) -> anyhow::Result<u64> {
     let (_, body) = a.rest(Method::GET, "/v1/qos", None).await?;
     let j: Value = serde_json::from_str(&body)?;
     j["interfaces"]
@@ -110,7 +132,7 @@ async fn class_packets(a: &Router, class: u64) -> anyhow::Result<u64> {
         .and_then(|i| i.iter().find(|x| x["interface"] == "eth2"))
         .and_then(|x| x["classes"].as_array())
         .and_then(|c| c.iter().find(|x| x["class"] == class))
-        .and_then(|x| x["packets"].as_u64())
+        .and_then(|x| x[field].as_u64())
         .with_context(|| format!("no class {class} of eth2 in {body}"))
 }
 
@@ -205,10 +227,19 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     );
     let qdisc = tc(w, &["qdisc", "show", "dev", "eth2"]).await?;
     ensure!(
-        qdisc.contains("qdisc ets") && qdisc.matches("qdisc tbf").collect::<Vec<_>>().len() == 2,
+        qdisc.contains("qdisc ets") && qdisc.matches("qdisc tbf").collect::<Vec<_>>().len() == 3,
         "{qdisc}"
     );
     ensure!(qdisc.contains("bands 8 strict 1"), "{qdisc}");
+    // #2067: fq_codel under the shaped class 3's tbf and under class 4's band.
+    ensure!(
+        qdisc.contains("limit 100p") && qdisc.contains("limit 200p"),
+        "{qdisc}"
+    );
+    ensure!(
+        qdisc.matches("qdisc fq_codel").collect::<Vec<_>>().len() == 2,
+        "{qdisc}"
+    );
     let ingress = tc(w, &["filter", "show", "dev", "eth1", "ingress"]).await?;
     ensure!(
         ingress.contains("pref 9") && ingress.contains("priority :5"),
@@ -275,6 +306,8 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     );
     ensure!(class_packets(a, 5).await? == 2, "class 5 did not move");
 
+    aqm(w).await?;
+
     log("removing the profile removes the qdiscs and the filters");
     a.edit(|c| {
         c.qos_profiles.clear();
@@ -289,4 +322,160 @@ pub async fn qos(w: &mut World) -> anyhow::Result<()> {
     let ingress = tc(w, &["filter", "show", "dev", "eth1", "ingress"]).await?;
     ensure!(!ingress.contains("pref 9"), "{ingress}");
     Ok(())
+}
+
+/// Router-b's `n` UDP datagrams of `payload` bytes to `FAR` with TOS `tos`,
+/// back to back (the lab image has no `IP_TOS` traffic generator but perl).
+async fn tos_burst(w: &World, tos: u8, n: u32, payload: u32) -> anyhow::Result<()> {
+    let script = format!(
+        "use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0); \
+         setsockopt($s, 0, 1, pack(\"I\", {tos})) or die \"tos: $!\"; \
+         my $d = sockaddr_in(9, inet_aton(\"{FAR}\")); \
+         send($s, \"x\" x {payload}, 0, $d) or die \"send: $!\" for 1..{n};"
+    );
+    w.dock
+        .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
+        .await
+        .context("router-b burst failed")
+        .map(drop)
+}
+
+/// DSCP 24 is class 3 (24 / 8); ECN 2 is ECT(0).
+const TOS_ECT: u8 = 24 << 2 | 2;
+const TOS_NOT_ECT: u8 = 24 << 2;
+
+/// Waits until class 3 has nothing queued, so a step starts on an empty queue.
+async fn drained(a: &Router) -> anyhow::Result<()> {
+    crate::poll::until(60, "class 3 has no backlog", || async {
+        Ok((class_field(a, 3, "backlog").await? == 0).then_some(()))
+    })
+    .await
+}
+
+/// #2067: `fq_codel` leaves. ECT packets above the step threshold are marked
+/// CE (counted, seen on the wire), never dropped below `aqm-limit`; a burst
+/// above the limit drops, bounded by it; non-ECT packets are dropped, not
+/// marked; a commit without `aqm-limit` is refused; removing `aqm` removes
+/// the leaf and the class still forwards.
+async fn aqm(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    // router-b's egress still stamps the last DSCP of the steps above (its
+    // pedit keeps the ECN bits): stamp class 3's.
+    set_dscp(w, 24).await?;
+    log("aqm: an ECT burst below the limit is marked CE (counted, on the wire), not dropped");
+    drained(a).await?;
+    let marked0 = class_field(a, 3, "ce_marked").await?;
+    let drops0 = class_field(a, 3, "drops").await?;
+    let client = a.rest.stream_client().await?;
+    let filter = format!("proto udp and host {FAR}");
+    let resp = open(
+        a,
+        &client,
+        &[("interface", "eth2"), ("filter", &filter), ("count", "20")],
+    )
+    .await?
+    .map_err(|s| anyhow::anyhow!("capture refused: {s}"))?;
+    // 60 packets of 1 kB: 60 kB through a 125 kB/s shaper with a 5 kB burst.
+    tos_burst(w, TOS_ECT, 60, 1000).await?;
+    let (_, pkts) = parse_pcapng(&resp.bytes().await?)?;
+    ensure!(pkts.len() == 20, "{} packets, want 20", pkts.len());
+    ensure!(
+        pkts.iter().all(|p| p.data[15] & 3 != 0),
+        "ECT lost on the wire"
+    );
+    ensure!(
+        pkts.iter().any(|p| p.data[15] & 3 == 3),
+        "no CE on the wire: {:x?}",
+        pkts.iter().map(|p| p.data[15]).collect::<Vec<_>>()
+    );
+    drained(a).await?;
+    ensure!(
+        class_field(a, 3, "ce_marked").await? > marked0,
+        "ce_marked did not move"
+    );
+    ensure!(
+        class_field(a, 3, "drops").await? == drops0,
+        "an ECT burst below aqm-limit was dropped"
+    );
+
+    log("aqm: a burst above the limit is dropped, the queue stays under aqm-limit");
+    tos_burst(w, TOS_ECT, 400, 1000).await?;
+    // ponytail: one read right after the burst; the bound is the oracle, not a time series.
+    ensure!(
+        class_field(a, 3, "backlog").await? <= 100 * 1100,
+        "backlog above aqm-limit 100 packets"
+    );
+    ensure!(
+        class_field(a, 3, "drops").await? > drops0,
+        "no drop above aqm-limit"
+    );
+    drained(a).await?;
+
+    log("aqm: non-ECT packets are dropped, not marked");
+    let marked = class_field(a, 3, "ce_marked").await?;
+    let drops = class_field(a, 3, "drops").await?;
+    tos_burst(w, TOS_NOT_ECT, 400, 1000).await?;
+    drained(a).await?;
+    ensure!(
+        class_field(a, 3, "drops").await? > drops,
+        "non-ECT burst not dropped"
+    );
+    ensure!(
+        class_field(a, 3, "ce_marked").await? == marked,
+        "a non-ECT packet was marked"
+    );
+
+    log("aqm: aqm fq-codel without aqm-limit is refused, the running config is unchanged");
+    let refused = a
+        .edit(|c| {
+            c.qos_profiles = vec![QosProfile {
+                classes: vec![QosClass {
+                    aqm_limit: None,
+                    ..profile().class(3)
+                }],
+                ..profile()
+            }];
+            Ok(())
+        })
+        .await;
+    let err = refused
+        .err()
+        .context("the commit was accepted")?
+        .to_string();
+    ensure!(err.contains("aqm-limit"), "refusal: {err}");
+    ensure!(
+        class_field(a, 3, "aqm_limit").await? == 100,
+        "the running aqm-limit changed"
+    );
+
+    log("aqm: re-applied without aqm, the leaves go and the class still forwards");
+    let cur = a.events.cursor();
+    a.edit(|c| {
+        let mut p = profile();
+        for k in &mut p.classes {
+            k.aqm = QosAqm::None;
+            k.aqm_limit = None;
+            k.ecn_threshold = None;
+        }
+        c.qos_profiles = vec![p];
+        Ok(())
+    })
+    .await?;
+    a.events
+        .next(cur, "qos-applied eth2", 90, |e| {
+            crate::events::milestone_matches(
+                e,
+                "qos-applied",
+                &[("interface".into(), "eth2".into())],
+            )
+        })
+        .await?;
+    let qdisc = tc(w, &["qdisc", "show", "dev", "eth2"]).await?;
+    ensure!(!qdisc.contains("fq_codel"), "{qdisc}");
+    let before = class_packets(a, 3).await?;
+    tos_burst(w, TOS_NOT_ECT, 5, 100).await?;
+    crate::poll::until(60, "class 3 forwards after aqm none", || async {
+        Ok((class_packets(a, 3).await? >= before + 5).then_some(()))
+    })
+    .await
 }

@@ -60,6 +60,7 @@ fn a_captured_kernel_dump_decodes_into_one_row_per_action() {
         cookie,
         packets: 3,
         bytes: 93,
+        index: 0,
     };
     assert_eq!(out, [row(vec![0, 0, 0, 7]), row(vec![])]);
 }
@@ -228,6 +229,7 @@ fn flower_rows_are_one_per_action_with_cookie_and_counters() {
         cookie,
         packets,
         bytes,
+        index: 0,
     };
     assert_eq!(
         out,
@@ -259,6 +261,7 @@ fn a_captured_mirred_dump_decodes_into_one_row() {
             cookie: vec![],
             packets: 2,
             bytes: 110,
+            index: 0,
         }]
     );
 }
@@ -340,4 +343,89 @@ fn a_class_dump_reports_an_error_and_skips_other_messages() {
     let mut cut = msg(NLMSG_DONE, 0);
     cut[0] = 60;
     assert!(class_part(&cut, &mut out).is_err());
+}
+
+/// A police action's index is the first word of `TCA_POLICE_TBF` (#2064); other
+/// actions and a police without options report 0.
+#[test]
+fn a_police_row_carries_its_kernel_index() {
+    let mut act = Vec::new();
+    nla(&mut act, TCA_ACT_KIND, b"police\0");
+    let mut popts = Vec::new();
+    nla(
+        &mut popts,
+        TCA_POLICE_TBF,
+        &[&10u32.to_ne_bytes()[..], &[0; 52]].concat(),
+    );
+    nla(&mut act, TCA_ACT_OPTIONS | NLA_F_NESTED, &popts);
+    let mut tab = Vec::new();
+    nla(&mut tab, 1 | NLA_F_NESTED, &act);
+    let mut bare = Vec::new();
+    nla(&mut bare, TCA_ACT_KIND, b"police\0");
+    nla(&mut tab, 2 | NLA_F_NESTED, &bare);
+    let mut opts = Vec::new();
+    nla(&mut opts, TCA_FLOWER_ACT | NLA_F_NESTED, &tab);
+    let mut a = Vec::new();
+    nla(&mut a, TCA_KIND, b"flower\0");
+    nla(&mut a, TCA_OPTIONS | NLA_F_NESTED, &opts);
+    let mut out = Vec::new();
+    dump_part(&entry(1, 1, &a), &mut out).unwrap();
+    assert_eq!(out.iter().map(|r| r.index).collect::<Vec<_>>(), [10, 0]);
+}
+
+fn qdisc_msg(handle: u32, parent: u32, kind: &[u8], app: Option<&[u8]>) -> Vec<u8> {
+    let mut body = attr(TCA_KIND, kind);
+    if let Some(app) = app {
+        body.extend(attr(TCA_STATS2 | NLA_F_NESTED, &attr(TCA_STATS_APP, app)));
+    }
+    let mut b = vec![0u8; 8];
+    b.extend_from_slice(&handle.to_ne_bytes());
+    b.extend_from_slice(&parent.to_ne_bytes());
+    b.extend_from_slice(&0u32.to_ne_bytes());
+    b.extend(body);
+    msg(RTM_NEWQDISC, &b)
+}
+
+/// `tc_fq_codel_xstats` (#2067): the type word, then the nine `u32` counters;
+/// `ecn_mark` is word 3 and `ce_mark` word 7.
+fn xstats(ty: u32, ecn: u32, ce: u32) -> Vec<u8> {
+    let w = [ty, 0, 0, ecn, 0, 0, 0, ce, 0, 0];
+    w.iter().flat_map(|x| x.to_ne_bytes()).collect()
+}
+
+#[test]
+fn a_qdisc_dump_reads_the_fq_codel_marks_only() {
+    let mut buf = qdisc_msg(0x20_0000, 0x1_0001, b"fq_codel\0", Some(&xstats(0, 5, 9)));
+    buf.extend(qdisc_msg(0x10_0000, 0xFFFF_FFFF, b"tbf\0", None));
+    buf.extend(qdisc_msg(
+        0x30_0000,
+        1,
+        b"fq_codel\0",
+        Some(&xstats(1, 7, 7)),
+    ));
+    buf.extend(qdisc_msg(0x40_0000, 1, b"fq_codel\0", Some(&[0; 8])));
+    buf.extend(error(0));
+    buf.extend(msg(RTM_NEWTFILTER, &[0; 4]));
+    buf.extend(msg(NLMSG_DONE, &[0; 4]));
+    let mut out = Vec::new();
+    assert!(qdisc_part(&buf, &mut out).unwrap());
+    let marks: Vec<_> = out
+        .iter()
+        .map(|q| (q.kind.as_str(), q.ecn_mark, q.ce_mark))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("fq_codel", 5, 9),
+            ("tbf", 0, 0),
+            ("fq_codel", 0, 0),
+            ("fq_codel", 0, 0)
+        ]
+    );
+    assert_eq!((out[0].handle, out[0].parent), (0x20_0000, 0x1_0001));
+    assert!(qdisc_part(&error(-1), &mut out).is_err());
+    assert!(qdisc_part(&msg(RTM_NEWQDISC, &[0; 4]), &mut out).is_err());
+    let mut cut = msg(NLMSG_DONE, &[0; 4]);
+    cut[0] = 60;
+    assert!(qdisc_part(&cut, &mut out).is_err());
 }

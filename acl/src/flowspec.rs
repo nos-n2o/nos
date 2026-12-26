@@ -7,7 +7,7 @@
 //! is refused, never approximated (owner decision D3 of #16).
 
 use crate::compile::LATER_FRAGMENT;
-use crate::driver::sample_kind;
+use crate::driver::{police_action, police_burst, sample_kind};
 use nos_proto::evpn_id::{parse_rt_any, RtAny};
 use nos_proto::{FlowBitOp, FlowComponent, FlowNumOp, FlowRule, FlowRuleAction};
 use nos_tc::{
@@ -36,8 +36,6 @@ pub const EXIT_CHAIN: u32 = 999;
 pub const PSAMPLE_GROUP: u32 = 0x46_5350;
 /// Bytes of a sampled packet, as the ACL's `log`.
 const SAMPLE_TRUNC: u32 = 128;
-/// Smallest police burst in bytes: a jumbo frame and then some.
-const MIN_BURST_BYTES: u64 = 16_384;
 
 /// Where a redirect Route Target leads (#1984): the VRF's routing table and
 /// the `skbedit` mark of its `ip rule` (`pbr::mark`).
@@ -478,12 +476,7 @@ fn actions(
             )]
             let rate = r.ceil() as u64;
             // ponytail: burst = one second of rate; a burst knob if it bites.
-            let floor = match unit {
-                RateUnit::Bytes => MIN_BURST_BYTES,
-                RateUnit::Packets => 1,
-            };
-            let burst = u32::try_from(rate.max(floor)).unwrap_or(u32::MAX);
-            out.push(ActionKind::Police { rate, burst, unit });
+            out.push(police_action(rate, police_burst(rate, unit), unit, 0));
         }
         None => {}
     }

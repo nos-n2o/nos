@@ -19,6 +19,22 @@ pub struct FilterStats {
     pub cookie: Vec<u8>,
     pub packets: u64,
     pub bytes: u64,
+    /// A `police` action's kernel index, shared by every filter bound to it
+    /// (see `ActionKind::Police.index`); 0 for other actions.
+    pub index: u32,
+}
+
+/// One qdisc with the `fq_codel` marks of its xstats (#2067).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QdiscStats {
+    pub handle: u32,
+    pub parent: u32,
+    /// The qdisc kind (`fq_codel`, `tbf`, ...).
+    pub kind: String,
+    /// `fq_codel` only: packets `CoDel` marked CE; 0 for any other kind.
+    pub ecn_mark: u64,
+    /// `fq_codel` only: packets marked by `ce_threshold`.
+    pub ce_mark: u64,
 }
 
 /// One qdisc class and its counters (`RTM_NEWTCLASS`, #1804).
@@ -111,6 +127,23 @@ fn stats(b: &[u8]) -> io::Result<(u64, u64)> {
     Ok((packets, bytes))
 }
 
+/// The kernel index of a `police` action: `tc_police.index`, the first word
+/// of `TCA_POLICE_TBF` (a filter dump has no `TCA_ACT_INDEX`). 0 for any other
+/// action.
+fn police_index(act: &[(u16, &[u8])], kind: &str) -> u32 {
+    if kind != "police" {
+        return 0;
+    }
+    find(act, TCA_ACT_OPTIONS)
+        .and_then(|o| attrs(o).ok())
+        .and_then(|o| {
+            find(&o, TCA_POLICE_TBF)
+                .filter(|t| t.len() >= 4)
+                .map(|t| u32_at(t, 0))
+        })
+        .unwrap_or(0)
+}
+
 /// One `RTM_NEWTFILTER` dump entry (header included) into one row per
 /// action. A priority's head entry has no options and yields nothing.
 fn filter(msg: &[u8], out: &mut Vec<FilterStats>) -> io::Result<()> {
@@ -139,11 +172,13 @@ fn filter(msg: &[u8], out: &mut Vec<FilterStats>) -> io::Result<()> {
         let action = find(&a, TCA_ACT_KIND)
             .map_or_default(|k| String::from_utf8_lossy(k).trim_end_matches('\0').to_owned());
         let (packets, bytes) = find(&a, TCA_ACT_STATS).map_or(Ok((0, 0)), stats)?;
+        let index = police_index(&a, &action);
         out.push(FilterStats {
             chain,
             prio,
             handle,
             action,
+            index,
             cookie: find(&a, TCA_ACT_COOKIE).unwrap_or_default().to_vec(),
             packets,
             bytes,
@@ -223,6 +258,59 @@ pub(crate) fn class_part(buf: &[u8], out: &mut Vec<ClassStats>) -> io::Result<bo
                 }
             }
             RTM_NEWTCLASS => out.push(class(msg)?),
+            _ => {}
+        }
+        at += len.next_multiple_of(4);
+    }
+    Ok(false)
+}
+
+/// One `RTM_NEWQDISC` message (header included). Only `fq_codel` has xstats
+/// to read: `TCA_STATS_APP` inside `TCA_STATS2` is `tc_fq_codel_xstats`, a
+/// `u32` type (0 = qdisc) then `maxpacket`, `drop_overlimit`, `ecn_mark`,
+/// `new_flow_count`, `new_flows_len`, `old_flows_len`, `ce_mark`, ...
+fn qdisc(msg: &[u8]) -> io::Result<QdiscStats> {
+    if msg.len() < 36 {
+        return Err(bad("short tcmsg"));
+    }
+    let top = attrs(&msg[36..])?;
+    let mut q = QdiscStats {
+        handle: u32_at(msg, 24),
+        parent: u32_at(msg, 28),
+        kind: find(&top, TCA_KIND)
+            .map_or_default(|k| String::from_utf8_lossy(k).trim_end_matches('\0').to_owned()),
+        ..QdiscStats::default()
+    };
+    if let Some(app) = find(&top, TCA_STATS2)
+        .map(attrs)
+        .transpose()?
+        .and_then(|a| find(&a, TCA_STATS_APP))
+        .filter(|x| x.len() >= 32 && u32_at(x, 0) == TCA_FQ_CODEL_XSTATS_QDISC)
+    {
+        q.ecn_mark = u64::from(u32_at(app, 12));
+        q.ce_mark = u64::from(u32_at(app, 28));
+    }
+    Ok(q)
+}
+
+/// One received buffer of a qdisc dump into `out`; `true` at `NLMSG_DONE`.
+pub(crate) fn qdisc_part(buf: &[u8], out: &mut Vec<QdiscStats>) -> io::Result<bool> {
+    let mut at = 0;
+    while at + 16 <= buf.len() {
+        let len = usize::try_from(u32_at(buf, at)).unwrap();
+        if len < 16 || at + len > buf.len() {
+            return Err(bad("truncated netlink message"));
+        }
+        let msg = &buf[at..at + len];
+        match u16_at(msg, 4) {
+            NLMSG_DONE => return Ok(true),
+            NLMSG_ERROR => {
+                let errno = errno_of(msg)?;
+                if errno != 0 {
+                    return Err(io::Error::from_raw_os_error(-errno));
+                }
+            }
+            RTM_NEWQDISC => out.push(qdisc(msg)?),
             _ => {}
         }
         at += len.next_multiple_of(4);

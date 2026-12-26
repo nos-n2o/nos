@@ -1,6 +1,6 @@
 //! The real kernel: `nos-tc` calls only, excluded from coverage (`nos-e2e qos` is its test).
 
-use nos_tc::{ClassStats, Request};
+use nos_tc::{ClassStats, QdiscStats, Request};
 
 use crate::kernel::{tolerated, Kernel};
 
@@ -17,5 +17,9 @@ impl Kernel for Linux {
 
     fn classes(&self, ifindex: u32) -> Vec<ClassStats> {
         nos_tc::dump_classes(ifindex).unwrap_or_default()
+    }
+
+    fn qdiscs(&self, ifindex: u32) -> Vec<QdiscStats> {
+        nos_tc::dump_qdiscs(ifindex).unwrap_or_default()
     }
 }

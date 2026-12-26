@@ -180,8 +180,8 @@ pub use port_aggregate::{
 pub use prefix_list::{PrefixList, PrefixListEntry};
 pub use probe_policy::ProbePolicy;
 pub use qos_profile::{
-    QosClass, QosDscpMap, QosInterface, QosPcpMap, QosProfile, QosRemark, QosScheduler, QosTrust,
-    DSCP_MAX, PCP_MAX, QOS_CLASSES, QOS_WEIGHT_MAX,
+    QosAqm, QosClass, QosDscpMap, QosInterface, QosPcpMap, QosProfile, QosRemark, QosScheduler,
+    QosTrust, DSCP_MAX, PCP_MAX, QOS_CLASSES, QOS_WEIGHT_MAX,
 };
 pub use ra_profile::{RaDnssl, RaPreference, RaPrefix, RaProfile, RaRdnss};
 pub use routing_table::{

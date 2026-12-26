@@ -6,7 +6,7 @@
 //! prio 20 resets it to 0, prio 21 sets it per class (`fw` on the mark), and
 //! prios 22/23 rewrite the DSCP of a remarked class.
 
-use nos_proto::schema::{Config, QosProfile, QosScheduler, QosTrust, QOS_CLASSES};
+use nos_proto::schema::{Config, QosAqm, QosProfile, QosScheduler, QosTrust, QOS_CLASSES};
 use nos_proto::{qos_mark, QOS_MARK_MASK};
 use nos_tc::{
     handle, Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Pedit, PeditFamily, Protocol,
@@ -55,6 +55,17 @@ pub fn ets_major(p: &QosProfile) -> u16 {
 /// The handle of the class qdisc of `class`.
 pub fn class_handle(p: &QosProfile, class: u8) -> u32 {
     handle(ets_major(p), u16::from(band(class)) + 1)
+}
+
+/// The handle of the `fq_codel` leaf of `class` (#2067): parent is the band
+/// (unshaped) or the class `tbf`'s pseudo class (shaped, [`tbf_class`]).
+pub fn leaf_handle(class: u8) -> u32 {
+    handle(0x20 + u16::from(band(class)), 0)
+}
+
+/// The class a shaped band's `tbf` offers its child qdisc.
+fn tbf_class(class: u8) -> u32 {
+    handle(0x10 + u16::from(band(class)), 1)
 }
 
 /// kbit/s to bytes/s.
@@ -113,17 +124,40 @@ pub fn qdiscs(ifindex: u32, profile: &QosProfile) -> Vec<Request> {
     for class in 0..QOS_CLASSES {
         let parent = class_handle(profile, class);
         let settings = profile.class(class);
-        match (settings.shaper_rate, settings.shaper_burst) {
-            (Some(rate), Some(burst)) => out.push(add(
-                parent,
-                handle(0x10 + u16::from(band(class)), 0),
-                tbf(rate, burst),
-            )),
-            _ => out.push(Request::DelQdisc {
-                ifindex,
-                parent,
-                handle: 0,
-            }),
+        let leaf = (settings.aqm == QosAqm::FqCodel).then(|| QdiscKind::FqCodel {
+            // Mandatory with `aqm fq-codel` (the commit refuses without it).
+            limit: settings.aqm_limit.unwrap_or(1),
+            ecn: true,
+            ce_threshold_us: settings.ecn_threshold,
+        });
+        let del = |parent| Request::DelQdisc {
+            ifindex,
+            parent,
+            handle: 0,
+        };
+        match (settings.shaper_rate, settings.shaper_burst, leaf) {
+            (Some(rate), Some(burst), Some(leaf)) => {
+                out.push(add(
+                    parent,
+                    handle(0x10 + u16::from(band(class)), 0),
+                    tbf(rate, burst),
+                ));
+                out.push(add(tbf_class(class), leaf_handle(class), leaf));
+            }
+            // A deleted `tbf` child becomes `noop`, and only a `tbf` replace
+            // after it makes a new `bfifo` (`tbf_change`): the delete comes
+            // first, the replace after it, or the class would drop everything.
+            (Some(rate), Some(burst), None) => {
+                out.push(del(tbf_class(class)));
+                out.push(add(
+                    parent,
+                    handle(0x10 + u16::from(band(class)), 0),
+                    tbf(rate, burst),
+                ));
+            }
+            (_, _, Some(leaf)) => out.push(add(parent, leaf_handle(class), leaf)),
+            // `ets` puts a default `pfifo` back under the band.
+            _ => out.push(del(parent)),
         }
     }
     out
@@ -335,7 +369,7 @@ pub fn teardown(ifindex: u32) -> Vec<Request> {
 
 #[cfg(test)]
 mod tests {
-    use nos_proto::schema::{QosClass, QosDscpMap, QosInterface, QosRemark};
+    use nos_proto::schema::{QosAqm, QosClass, QosDscpMap, QosInterface, QosRemark};
 
     use super::*;
 
@@ -404,8 +438,94 @@ mod tests {
             r.iter()
                 .filter(|x| matches!(x, Request::DelQdisc { .. }))
                 .count(),
-            7
+            8,
+            "seven unshaped bands, and the shaped class's tbf child (aqm none)"
         );
+    }
+
+    fn aqm_class(id: u8, shaped: bool, ecn: Option<u32>) -> QosClass {
+        QosClass {
+            id,
+            shaper_rate: shaped.then_some(1000),
+            shaper_burst: shaped.then_some(5000),
+            aqm: QosAqm::FqCodel,
+            aqm_limit: Some(100),
+            ecn_threshold: ecn,
+            ..QosClass::default()
+        }
+    }
+
+    /// #2067: the leaf sits under the band (unshaped) or under the class
+    /// `tbf` (shaped); the `tbf` replace comes before the leaf.
+    #[test]
+    fn an_aqm_class_gets_an_fq_codel_leaf_under_its_band_or_its_tbf() {
+        let mut p = profile();
+        p.classes = vec![aqm_class(3, true, Some(2000)), aqm_class(4, false, None)];
+        let r = qdiscs(4, &p);
+        let leaf = |class| {
+            r.iter().position(|x| match x {
+                Request::AddQdisc(q) => q.handle == leaf_handle(class),
+                _ => false,
+            })
+        };
+        let Request::AddQdisc(shaped) = &r[leaf(3).unwrap()] else {
+            panic!()
+        };
+        assert_eq!(shaped.parent, handle(0x10 + u16::from(band(3)), 1));
+        assert_eq!(
+            shaped.kind,
+            QdiscKind::FqCodel {
+                limit: 100,
+                ecn: true,
+                ce_threshold_us: Some(2000)
+            }
+        );
+        let tbf_at = r
+            .iter()
+            .position(
+                |x| matches!(x, Request::AddQdisc(q) if matches!(q.kind, QdiscKind::Tbf { .. })),
+            )
+            .unwrap();
+        assert!(tbf_at < leaf(3).unwrap(), "tbf first, leaf under it");
+        let Request::AddQdisc(plain) = &r[leaf(4).unwrap()] else {
+            panic!()
+        };
+        assert_eq!(plain.parent, class_handle(&p, 4));
+        assert_eq!(
+            plain.kind,
+            QdiscKind::FqCodel {
+                limit: 100,
+                ecn: true,
+                ce_threshold_us: None
+            }
+        );
+    }
+
+    /// A shaped class without `aqm` deletes the `tbf`'s child before the
+    /// `tbf` replace (a deleted child is `noop` and only `tbf_change` makes a
+    /// new `bfifo`); an unshaped one deletes the band's child.
+    #[test]
+    fn dropping_aqm_deletes_the_leaf_before_the_tbf_replace() {
+        let p = profile();
+        let r = qdiscs(4, &p);
+        let shaped_band = band(1);
+        let del = r
+            .iter()
+            .position(|x| {
+                matches!(x, Request::DelQdisc { parent, .. }
+                    if *parent == handle(0x10 + u16::from(shaped_band), 1))
+            })
+            .unwrap();
+        let tbf = r
+            .iter()
+            .position(
+                |x| matches!(x, Request::AddQdisc(q) if matches!(q.kind, QdiscKind::Tbf { .. })),
+            )
+            .unwrap();
+        assert_eq!(del + 1, tbf);
+        assert!(r.iter().any(
+            |x| matches!(x, Request::DelQdisc { parent, .. } if *parent == class_handle(&p, 2))
+        ));
     }
 
     #[test]
