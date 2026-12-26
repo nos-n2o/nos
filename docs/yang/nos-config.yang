@@ -4248,6 +4248,21 @@ module nos-config {
         type uint32;
         description "Set the shaper burst of a class.";
       }
+      leaf aqm {
+        type enumeration {
+          enum "None";
+          enum "FqCodel";
+        }
+        description "Manage the queue of the class (active queue management).";
+      }
+      leaf aqm_limit {
+        type uint32;
+        description "Bound the queue of the class.";
+      }
+      leaf ecn_threshold {
+        type uint32;
+        description "Mark CE above a queue delay (DCTCP step marking).";
+      }
     }
     leaf port_shaper_rate {
       type uint32;
@@ -4421,6 +4436,14 @@ module nos-config {
       leaf set_class {
         type uint8;
         description "Set the QoS class of the packets.";
+      }
+      leaf rate_limit {
+        type uint64;
+        description "Limit the rate of the packets a rule permits.";
+      }
+      leaf rate_limit_burst {
+        type uint32;
+        description "Set the burst of the rate limit.";
       }
       leaf next_hop {
         type inet:ip-address;

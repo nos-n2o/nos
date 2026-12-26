@@ -169,6 +169,7 @@ leaf! {
     u8 => Kind::Uint(u8::MAX.into()),
     u16 => Kind::Uint(u16::MAX.into()),
     u32 => Kind::Uint(u32::MAX.into()),
+    u64 => Kind::Uint(u64::MAX),
     std::net::Ipv4Addr => Kind::Ipv4,
     std::net::IpAddr => Kind::IpAddr,
     ipnet::IpNet => Kind::IpNet,

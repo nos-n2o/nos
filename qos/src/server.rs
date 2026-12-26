@@ -68,8 +68,10 @@ async fn handle_connection(stream: Stream, role: Role, shared: Shared, kernel: A
         }
         let QosRequest::GetStatus = request;
         let (att, k) = (shared.get(), kernel.clone());
-        let Ok(s) =
-            tokio::task::spawn_blocking(move || status::build(&att, |i| k.classes(i))).await
+        let Ok(s) = tokio::task::spawn_blocking(move || {
+            status::build(&att, |i| k.classes(i), |i| k.qdiscs(i))
+        })
+        .await
         else {
             break;
         };

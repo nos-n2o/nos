@@ -47,6 +47,18 @@ pub struct QosClassStatus {
     /// Bytes queued now.
     #[view(brief, unit = count)]
     pub backlog: u64,
+    /// `none` or `fq-codel`.
+    #[view(brief, text)]
+    pub aqm: String,
+    /// The `aqm-limit` in packets, if any.
+    #[view(unit = count)]
+    pub aqm_limit: Option<u32>,
+    /// Packets CoDel marked CE instead of dropping (`fq-codel`).
+    #[view(brief, unit = count)]
+    pub ecn_marked: u64,
+    /// Packets marked CE by `ecn-threshold`; can overlap `ecn_marked`.
+    #[view(brief, unit = count)]
+    pub ce_marked: u64,
 }
 
 /// One interface with a `QoS` profile.

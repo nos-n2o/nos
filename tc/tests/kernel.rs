@@ -839,7 +839,12 @@ fn ip_hdr_errors() -> u64 {
 }
 
 fn police(rate: u64, burst: u32, unit: RateUnit) -> Action {
-    Action::new(ActionKind::Police { rate, burst, unit })
+    Action::new(ActionKind::Police {
+        rate,
+        burst,
+        unit,
+        index: 0,
+    })
 }
 
 /// `act_police` in bytes: the kernel reads back the rate and burst it was

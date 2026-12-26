@@ -333,6 +333,7 @@ mod tests {
             cookie,
             packets: 3,
             bytes: 0,
+            index: 0,
         };
         let vip: std::net::Ipv6Addr = "2001:db8::1".parse().unwrap();
         let rows = vec![

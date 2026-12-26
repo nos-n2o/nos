@@ -8,7 +8,7 @@ use netlink_sys::{
     Socket, SocketAddr,
 };
 
-use crate::decode::{self, ClassStats, FilterStats};
+use crate::decode::{self, ClassStats, FilterStats, QdiscStats};
 use crate::encode::{self, Hook, Request};
 use crate::genl::{self, Psample, Sample};
 
@@ -60,6 +60,21 @@ pub fn dump_classes(ifindex: u32) -> io::Result<Vec<ClassStats>> {
         buf.clear();
         socket.recv(&mut buf, 0)?;
         if decode::class_part(&buf, &mut out)? {
+            return Ok(out);
+        }
+    }
+}
+
+/// Every qdisc of the device with the `fq_codel` marks (#2067).
+pub fn dump_qdiscs(ifindex: u32) -> io::Result<Vec<QdiscStats>> {
+    let socket = open()?;
+    socket.send(&encode::qdisc_dump_request(ifindex, 1), 0)?;
+    let mut out = Vec::new();
+    let mut buf = Vec::with_capacity(1 << 16);
+    loop {
+        buf.clear();
+        socket.recv(&mut buf, 0)?;
+        if decode::qdisc_part(&buf, &mut out)? {
             return Ok(out);
         }
     }

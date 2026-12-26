@@ -2,7 +2,7 @@
 
 use std::sync::Mutex;
 
-use nos_tc::{ClassStats, Request};
+use nos_tc::{ClassStats, QdiscStats, Request};
 
 const ENOENT: i32 = 2;
 const ENODEV: i32 = 19;
@@ -24,6 +24,8 @@ pub trait Kernel: Send + Sync + 'static {
     fn run(&self, reqs: &[Request]) -> Result<(), String>;
     /// The qdisc classes of a device with their counters.
     fn classes(&self, ifindex: u32) -> Vec<ClassStats>;
+    /// The qdiscs of a device, for the `fq_codel` marks (#2067).
+    fn qdiscs(&self, ifindex: u32) -> Vec<QdiscStats>;
 }
 
 /// Records what it was asked.
@@ -32,6 +34,7 @@ pub struct Noop {
     pub sent: Mutex<Vec<Request>>,
     pub fail: Mutex<bool>,
     pub stats: Mutex<Vec<ClassStats>>,
+    pub qdisc_stats: Mutex<Vec<QdiscStats>>,
 }
 
 impl Kernel for Noop {
@@ -45,6 +48,10 @@ impl Kernel for Noop {
 
     fn classes(&self, _ifindex: u32) -> Vec<ClassStats> {
         self.stats.lock().unwrap().clone()
+    }
+
+    fn qdiscs(&self, _ifindex: u32) -> Vec<QdiscStats> {
+        self.qdisc_stats.lock().unwrap().clone()
     }
 }
 

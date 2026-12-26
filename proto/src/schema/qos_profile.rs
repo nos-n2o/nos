@@ -34,6 +34,18 @@ pub enum QosTrust {
     Pcp,
 }
 
+/// Active queue management of a class (#2067).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+pub enum QosAqm {
+    /// The plain FIFO.
+    #[default]
+    None,
+    /// An `fq_codel` qdisc: marks ECT packets CE, drops the others.
+    FqCodel,
+}
+
 /// How a class is served on egress.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -98,6 +110,18 @@ pub struct QosClass {
     #[serde(default)]
     #[cli(topic = QosProfileClassShaperBurst, words = "shaper-burst")]
     pub shaper_burst: Option<u32>,
+    /// Queue management: `none` or `fq-codel` (#2067).
+    #[serde(default)]
+    #[cli(topic = QosProfileClassAqm, words = "aqm")]
+    pub aqm: QosAqm,
+    /// Queue bound in packets (`aqm fq-codel` only, mandatory with it).
+    #[serde(default)]
+    #[cli(topic = QosProfileClassAqmLimit, words = "aqm-limit")]
+    pub aqm_limit: Option<u32>,
+    /// Mark CE above this queue delay in microseconds (`aqm fq-codel` only).
+    #[serde(default)]
+    #[cli(topic = QosProfileClassEcnThreshold, words = "ecn-threshold")]
+    pub ecn_threshold: Option<u32>,
 }
 
 /// Packets of a class leave with this DSCP.
@@ -276,6 +300,24 @@ fn check_profile(p: &QosProfile, others: &[&QosProfile], ctx: &Config) -> Result
             _ => {}
         }
         pair(&format!("class {}", c.id), c.shaper_rate, c.shaper_burst)?;
+        match (c.aqm, c.aqm_limit, c.ecn_threshold) {
+            (QosAqm::FqCodel, None, _) => {
+                return Err(format!("class {}: aqm fq-codel needs aqm-limit", c.id));
+            }
+            (QosAqm::FqCodel, Some(0), _) => {
+                return Err(format!("class {}: aqm-limit is at least 1", c.id));
+            }
+            (QosAqm::FqCodel, _, Some(0 | 1_000_001..)) => {
+                return Err(format!("class {}: ecn-threshold is 1 to 1000000", c.id));
+            }
+            (QosAqm::None, l, t) if l.is_some() || t.is_some() => {
+                return Err(format!(
+                    "class {}: aqm-limit and ecn-threshold need aqm fq-codel",
+                    c.id
+                ));
+            }
+            _ => {}
+        }
     }
     // ets serves its strict bands first: the strict classes are the top ones, 7 down.
     let strict = u8::try_from(
@@ -480,5 +522,31 @@ mod tests {
         second.name = "r".into();
         let c = cfg(vec![base(), second]);
         assert!(c.validate_with(&c).is_err(), "an interface in two profiles");
+    }
+
+    /// #2067: `aqm fq-codel` needs `aqm-limit` (at least 1); `aqm-limit` and
+    /// `ecn-threshold` (1 to 1000000) need `aqm fq-codel`.
+    #[test]
+    fn aqm_needs_its_limit_and_its_knobs_need_aqm() {
+        let aqm = |limit, ecn, on: bool| {
+            let mut p = base();
+            p.classes = vec![QosClass {
+                aqm: if on { QosAqm::FqCodel } else { QosAqm::None },
+                aqm_limit: limit,
+                ecn_threshold: ecn,
+                ..class(3, QosScheduler::Dwrr)
+            }];
+            ok(p)
+        };
+        assert!(aqm(Some(100), Some(2000), true));
+        assert!(aqm(Some(1), None, true));
+        assert!(aqm(None, None, false));
+        assert!(!aqm(None, None, true), "no aqm-limit");
+        assert!(!aqm(Some(0), None, true));
+        assert!(!aqm(Some(10), Some(0), true));
+        assert!(!aqm(Some(10), Some(1_000_001), true));
+        assert!(aqm(Some(10), Some(1_000_000), true));
+        assert!(!aqm(Some(10), None, false), "limit without aqm");
+        assert!(!aqm(None, Some(10), false), "threshold without aqm");
     }
 }
