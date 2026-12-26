@@ -183,6 +183,7 @@ ci-scripts-test: ## Shell tests for tools/ci scripts (coverage-compare.sh, prune
 	tools/ci/e2e-alert-test.sh
 	tools/ci/check-md-links-test.sh
 	tools/ci/check-stale-phrases-test.sh
+	tools/ci/check-limit-issues-test.sh
 	tools/ci/changelog-check-test.sh
 	tools/ci/cc-link-test.sh
 	tools/ci/apt-install-test.sh

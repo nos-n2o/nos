@@ -13,11 +13,10 @@ This page lists what NOS does not do. It owns the limits of the whole platform a
 | Upgrade | No schema version and no migration of a saved config. A renamed field is not migrated. No rolling upgrade. See [Upgrading a router](upgrade.md#compatibility). | #1756 |
 | Interfaces | The link speed is shown by `show interface` and cannot be set. | by design |
 | Dataplane | Linux kernel dataplane. NOS sets no `tc` offload flag. Hardware offload on a NIC is untested. | by design |
-| Shell | No packet capture in the `nos` shell. | #1775 |
 | SSH | Password only (keyboard-interactive through PAM). No public keys, no `ssh host command`. See [SSH access](ssh-access.md). | by design |
 | Roles | Three fixed roles. `operator` and `read-only` differ only in that `read-only` may not use `ping`, `traceroute` or `mtr`. See [Users, roles and AAA](protocols/aaa.md#local-users-and-roles). | by design |
-| Management | Management is the shell, REST, RESTCONF and syslog. No SNMP, NETCONF, gNMI or metrics endpoint. BMP is a BGP feature only. See [RESTCONF](restconf.md). | by design |
-| Container | The router container is not a security boundary against its own root user. See the [security warning](protocols/system.md#security-warning). The compose file keeps `systempaths=unconfined`; `docker run` can be narrower. | #1872 |
+| Management | Management is the shell, REST, RESTCONF, gNMI and syslog. No SNMP, NETCONF or metrics endpoint. gNMI is [Get, Set and Subscribe](protocols/gnmi.md) only: no gNOI, no OpenConfig models, no dial-out. BMP is a BGP feature only. See [RESTCONF](restconf.md). | by design |
+| Container | The router container is not a security boundary against its own root user. See the [security warning](protocols/system.md#security-warning). The compose file keeps `systempaths=unconfined`; the e2e lab and `docker run` use the narrow form. | by design |
 
 ## Protocol pages
 

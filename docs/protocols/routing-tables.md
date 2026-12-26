@@ -331,7 +331,6 @@ lab-1(api)> set routing-table rt1 ssh-server address 10.50.0.2
 
 - The port defaults to 22; add `port <port>` to change it.
 - `delete routing-table rt1 ssh-server` unpins it.
-- This only records the setting: nothing listens until `nos-sshd` ships (#994, #995).
 
 ### Remove things
 
