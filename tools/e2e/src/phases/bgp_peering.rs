@@ -610,30 +610,60 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// #2071 (RFC 8277): router-a's `nos-bgpd` is killed and restarts. Its new
-/// process must not push an empty ILM set before it re-learned its routes:
-/// `nos-ribd` keeps the swap entry `label` (no removal event) through the
-/// restart, and it is there once GoBGP's route is back.
+/// #2071 (RFC 8277): router-a's `nos-bgpd` is killed and comes back to a
+/// GoBGP without graceful restart that has not sent its route yet: no
+/// selection deferral waits for such a peer (with graceful restart one does),
+/// so the new process must itself hold back an ILM set without `label`.
+/// `nos-ribd` keeps the entry: no removal event, also once the route is back.
 async fn lu_restart_keeps_ilm(w: &World, label: &str) -> anyhow::Result<()> {
     let a = w.a()?;
     let lbl: u32 = label.parse()?;
-    log("router-a's nos-bgpd restarts: its ILM swap entry stays in the kernel");
+    log("router-a's nos-bgpd restarts, GoBGP too (no graceful restart, no route yet)");
     let kill = a.events.cursor();
+    let kept = |when: &str| {
+        let removed = a.events.count_since(kill, |e| {
+            matches!(&e.kind, nos_proto::EventKind::IlmChanged { label, installed: false, .. } if *label == lbl)
+        });
+        anyhow::ensure!(
+            removed == 0,
+            "router-a removed its ILM entry {label} after the nos-bgpd restart ({when})"
+        );
+        Ok(())
+    };
+    // Frozen first: the old GoBGP must not hand its route to the new nos-bgpd.
+    w.dock.pause("router-g").await?;
     w.dock.kill_process("router-a", "nos-bgpd").await?;
-    a.wait_pat(kill, pat("bgp-session-established", &[]), 90)
+    crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
+    a.wait_pat(
+        kill,
+        pat("bgp-session-established", &[kv("peer", IP_G.s())]),
+        90,
+    )
+    .await?;
+    // Marker of the daemon that would remove the entry: its next pass.
+    let up = a.events.cursor();
+    a.wait_pat(up, pat("reconciling-kernel-routes", &[]), 30)
         .await?;
+    kept("no route from GoBGP yet")?;
+    crate::phases::bgp::gobgp(
+        w,
+        &["global", "rib", "-a", "ipv4-mpls", "add", LU_V4, "3001"],
+    )
+    .await?;
     a.wait_state("/v1/bgp/ipv4-labeled-unicast", 60, |v| {
         let t = v.to_string();
         t.contains(&format!("\"prefix\":\"{LU_V4}\"")) && t.contains("\"label\":3001")
     })
     .await?;
     netns_until(w, "router-a", &["ip", "-f", "mpls", "route", "show"], label).await?;
-    let removed = a.events.count_since(kill, |e| {
-        matches!(&e.kind, nos_proto::EventKind::IlmChanged { label, installed: false, .. } if *label == lbl)
-    });
+    kept("GoBGP's route is back")?;
+    // Before the kill, with graceful restart: not the 120 s timer.
     anyhow::ensure!(
-        removed == 0,
-        "router-a removed its ILM entry {label} during the nos-bgpd restart"
+        a.count_pat(
+            crate::events::Cursor::START,
+            pat("labeled-ilm-hold-ended", &[kv("reason", "end-of-rib")]),
+        ) == 1,
+        "router-a's first ilm push did not follow the End-of-RIB"
     );
     Ok(())
 }

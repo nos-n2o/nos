@@ -449,7 +449,7 @@ impl BgpRib {
             h.ready = true;
             let reason = if all_in { "end-of-rib" } else { "timer" };
             info!(
-                reason,
+                reason = %reason,
                 evt = "labeled-ilm-hold-ended",
                 "labeled unicast: ilm hold ended"
             );
