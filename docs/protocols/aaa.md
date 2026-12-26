@@ -161,7 +161,6 @@ Read the log with `show log nos-watchdogd` (the login broker logs there).
 - Per-command authorization is not built. By design.
 - `lockout-window-secs` applies to REST only.
 - 4 RADIUS or TACACS+ exchanges run at once. A fifth login waits 5 s, then fails with `login busy`.
-- Open conformance issues of the same area: #1860, #1826, #1825, #1828, #1829, #1842, #1849, #1852. The page [Known limitations](../limitations.md) links the list.
 
 ## Configuration reference
 
