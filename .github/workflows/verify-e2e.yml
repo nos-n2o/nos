@@ -112,7 +112,7 @@ jobs:
   build-image:
     needs: [plan]
     if: needs.plan.outputs.any == 'true'
-    uses: nos-n2o/nos-os/.github/workflows/images.yml@9861c27ac8d68a1ad0457b9e7f133c6070b8eb4d
+    uses: nos-n2o/nos-os/.github/workflows/images.yml@f8cb8b2ecedb3cfaa0c833c5cca15b0ec3bab567
     with:
       nos_os_ref: 9861c27ac8d68a1ad0457b9e7f133c6070b8eb4d
       nos_ref: ${{ needs.plan.outputs.sha }}
