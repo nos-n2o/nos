@@ -485,6 +485,16 @@ pub async fn pim_sm(w: &mut World) -> anyhow::Result<()> {
 
     // IPv6 ff0e::/16 through the RP.
     host(w, "router-a", &["mld2", "eth3", "fe80::3:2", "ff0e::1:1"]).await?;
+    // The (*,G) join must have reached the RP before the source starts, as
+    // for IPv4 above: MLD report, PIM join and the RP's entry take longer
+    // than the stream's 2 s head start on a loaded host (#2051).
+    c.wait_state("/v1/mroute", 20, |v| {
+        v.as_array().is_some_and(|x| {
+            x.iter()
+                .any(|e| e["group"] == "ff0e::1:1" && e["source"].is_null())
+        })
+    })
+    .await?;
     let (got6, _) = stream(
         w,
         ("router-b", "eth3"),
