@@ -105,6 +105,38 @@ fn setup() -> (BgpRib, Vec<mpsc::Receiver<OutboundUpdate>>) {
     (rib, rx)
 }
 
+/// #2071: `maximum-prefix` counts the held labeled routes per family.
+#[test]
+fn maximum_prefix_counts_the_labeled_families() {
+    let (mut rib, _rx) = setup();
+    let limit = Some(nos_proto::BgpPrefixLimit {
+        limit: 1,
+        warning_only: false,
+        restart_interval: 0,
+    });
+    rib.set_peer_max_prefix(
+        addr(SRC),
+        nos_proto::BgpMaximumPrefix {
+            ipv4_labeled: limit,
+            ..Default::default()
+        },
+    );
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    feed(&mut rib, SRC, &reach(SRC, 3002, "2001:db8::/32"));
+    assert_eq!(rib.check_max_prefix(addr(SRC)), None, "one ipv4 route");
+    feed(&mut rib, SRC, &reach(SRC, 3003, "203.0.113.0/24"));
+    let (family, _, count) = rib.check_max_prefix(addr(SRC)).expect("over");
+    assert_eq!((family, count), (AddressFamily::Ipv4LabeledUnicast, 2));
+    rib.set_peer_max_prefix(
+        addr(SRC),
+        nos_proto::BgpMaximumPrefix {
+            ipv6_labeled: limit,
+            ..Default::default()
+        },
+    );
+    assert_eq!(rib.check_max_prefix(addr(SRC)), None, "one ipv6 route");
+}
+
 #[test]
 fn a_received_route_is_pushed_with_its_label_and_withdrawn() {
     let (mut rib, _rx) = setup();
@@ -267,4 +299,58 @@ fn a_rejected_route_is_dropped_and_a_repeat_keeps_its_age() {
         rib.labeled_routes(AddressFamily::Ipv4LabeledUnicast).len(),
         0
     );
+}
+
+/// #2071 (owner Q7): after a restart the first ILM push waits for every
+/// configured labeled peer family's End-of-RIB, or `ILM_HOLD`; then it stays
+/// released. A first start waits for nothing.
+#[test]
+fn the_first_ilm_push_waits_for_the_labeled_end_of_rib_or_the_timer() {
+    let t0 = std::time::Instant::now();
+    let (mut rib, _rx) = setup();
+    assert!(rib.ilm_ready(t0), "a first start");
+    rib.begin_ilm_hold();
+    assert!(!rib.ilm_ready(t0), "no config pass yet");
+    rib.set_labeled_peers(HashSet::from([
+        (addr(SRC), AddressFamily::Ipv4LabeledUnicast),
+        (addr(SRC), AddressFamily::Ipv6LabeledUnicast),
+    ]));
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv4LabeledUnicast);
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv4Unicast);
+    assert!(!rib.ilm_ready(t0), "ipv6 still owed");
+    rib.end_of_rib(addr(SRC), AddressFamily::Ipv6LabeledUnicast);
+    assert!(rib.ilm_ready(t0));
+    rib.set_labeled_peers(HashSet::from([(
+        addr(OBS),
+        AddressFamily::Ipv4LabeledUnicast,
+    )]));
+    assert!(rib.ilm_ready(t0), "latched");
+
+    let (mut rib, _rx) = setup();
+    rib.begin_ilm_hold();
+    rib.set_labeled_peers(HashSet::from([(
+        addr(SRC),
+        AddressFamily::Ipv4LabeledUnicast,
+    )]));
+    assert!(!rib.ilm_ready(t0));
+    assert!(
+        rib.ilm_ready(t0 + crate::rib::labeled::ILM_HOLD),
+        "the timer"
+    );
+}
+
+/// #2071: a labeled family gets its End-of-RIB without graceful restart.
+#[test]
+fn a_labeled_session_gets_an_end_of_rib_without_graceful_restart() {
+    let (mut rib, _rx) = setup();
+    let mut rx = reg(&mut rib, "10.0.0.9", true);
+    let eor: Vec<AddressFamily> = recv_all(&mut rx)
+        .into_iter()
+        .filter_map(|u| match u {
+            OutboundUpdate::EndOfRib(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert!(eor.contains(&AddressFamily::Ipv4LabeledUnicast), "{eor:?}");
+    assert!(!eor.contains(&AddressFamily::Ipv4Unicast), "{eor:?}");
 }

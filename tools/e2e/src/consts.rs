@@ -351,6 +351,10 @@ pub const RTC_IMPORT_2: &str = "65000:2";
 /// `vpn-export`: each PE's VRF loopback, the connected route it exports.
 pub const VPN_EXPORT_A: &str = "192.0.2.10/32";
 pub const VPN_EXPORT_B: &str = "192.0.2.20/32";
+/// `reflector` (#2071): router-c's RD and VRF loopback, a third PE beside
+/// `VPN_RD_A`/`VPN_RD_B`.
+pub const VPN_RD_C: &str = "65000:300";
+pub const VPN_EXPORT_C: &str = "192.0.2.30/32";
 /// `vpn-export`: `VPN_TABLE` is the first VRF any scenario gives a `vpn`
 /// (`vpn-export-chunked` adds a second one after it), with no explicit label,
 /// so `nos-ribd`'s registry always hands it the first allocated label
@@ -575,6 +579,9 @@ pub const RLFA_DEVICE: &str = "rlfa100";
 /// log grep for it never matches `REDISTRIBUTE_PREFIX`'s /24 line and vice
 /// versa (the strings differ).
 pub const NHR_PREFIX: &str = "198.51.100.192/26";
+/// A host of `NHR_PREFIX` on router-b (dummy `NHR_PORT` in its VRF), to ping.
+pub const NHR_HOST: &str = "198.51.100.193";
+pub const NHR_PORT: &str = "nhr0";
 /// The connected subnet of `OSPF_BROADCAST_ADDRESS_A`, as nos-ribd lists it.
 pub const OSPF_BROADCAST_SUBNET: &str = "203.0.113.64/28";
 /// `abr`: a fresh prefix in a second area (reusing the same prefix would
@@ -1025,3 +1032,7 @@ pub const ALLOWAS_THRICE_PREFIX: &str = "203.0.141.0/24";
 pub const LU_V4: &str = "10.20.0.0/24";
 pub const LU_V6: &str = "2001:db8:20::/48";
 pub const LU_LOCAL: &str = "10.21.0.0/24";
+/// `bgp-lu` (#2071): GoBGP's labeled route over a next hop off the shared
+/// network, which router-a reaches by a static route via router-b.
+pub const LU_FAR: &str = "10.23.0.0/24";
+pub const LU_FAR_NEXT_HOP: &str = "10.22.0.9";

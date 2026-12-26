@@ -357,6 +357,8 @@ Per table, `distance` overrides these defaults (see "Administrative distance" be
 
 An IPv6 route whose next hop is IPv4 (a BGP route learned over an IPv4 session, RFC 4798) is held in the table and shown by `show route` with its IPv4 gateway, but `nos-ribd` does not install it: the kernel refuses `RTA_VIA` on an IPv6 route, and an IPv4-mapped `RTA_GATEWAY` (`::ffff:a.b.c.d`) is resolved with IPv6 neighbour discovery, which an Ethernet peer never answers (the e2e probe saw the unanswered neighbour solicitations and no TCP SYN left the router). `nos-ribd` logs `ipv6 route over an ipv4 next hop not installed` once per prefix. VPNv6 routes (MPLS-encapsulated) and EVPN routes are not affected.
 
+A BGP route whose next hop is not on a connected network (a loopback learned over OSPF or IS-IS, a static or a default route) is installed via the next hops of the route covering it; `show route` shows the BGP next hop. While no route covers the next hop, the BGP route stays in `show route` as not installed and is not programmed.
+
 Connected routes are listed in `show route` and used by BGP to check next hops, but NOS never installs them for forwarding: the operating system already routes the subnet of each address it holds.
 
 - A connected route wins over every other source, so NOS installs nothing for that prefix and leaves it to the operating system.

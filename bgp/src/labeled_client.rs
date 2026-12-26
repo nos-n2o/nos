@@ -48,8 +48,10 @@ async fn sync_once(
         return;
     };
     let wanted = sessions.take_label_requests().await;
+    // `None`: the first push is still held (#2071), `nos-ribd` keeps the
+    // previous process's set meanwhile.
     let ilm = sessions.labeled_ilm().await;
-    let ilm_due = pushed.as_ref() != Some(&(table.clone(), ilm));
+    let ilm_due = ilm.is_some_and(|i| pushed.as_ref() != Some(&(table.clone(), i)));
     if wanted.is_empty() && !ilm_due {
         return;
     }
@@ -70,12 +72,14 @@ async fn sync_once(
             sessions.request_labels(wanted).await;
         }
     }
-    let ilm = sessions.labeled_ilm().await;
+    let Some(ilm) = sessions.labeled_ilm().await else {
+        return;
+    };
     if pushed.as_ref() == Some(&(table.clone(), ilm.clone())) {
         return;
     }
     if rib_client::push_ilm(&socket, sessions.instance(), ilm.clone()).await {
-        info!(table = %table, entries = ilm.len(), "labeled unicast: ilm set pushed");
+        info!(table = %table, entries = ilm.len(), evt = "labeled-ilm-pushed", "labeled unicast: ilm set pushed");
         *pushed = Some((table, ilm));
     }
 }
@@ -111,6 +115,17 @@ mod tests {
             .await
             .set_routing_table(Some("rt1".into()));
         let mut pushed = None;
+        // #2071: a restarted instance pushes nothing before its labeled
+        // peers' End-of-RIB: `nos-ribd` keeps the previous set.
+        sessions.begin_ilm_hold().await;
+        sync_once(wd.path(), &sessions, &mut pushed).await;
+        assert_eq!(pushed, None, "no ILM push before the End-of-RIB");
+        assert_eq!(ribd.take_pushed().len(), 0);
+        sessions
+            .rib()
+            .lock()
+            .await
+            .set_labeled_peers(std::collections::HashSet::new());
         sync_once(wd.path(), &sessions, &mut pushed).await;
         assert_eq!(pushed, Some(("rt1".to_string(), vec![])));
         let mut seen = Vec::new();

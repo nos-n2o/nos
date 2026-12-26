@@ -95,7 +95,7 @@ fn ospf_broadcast(svi: &str) -> Vec<String> {
     ospf_broadcast_profile(svi, OSPF_PROFILE)
 }
 
-fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
+pub(super) fn ospf_broadcast_profile(svi: &str, profile: &str) -> Vec<String> {
     strings(&[
         "--routing-table",
         "rt1",
@@ -11516,7 +11516,7 @@ async fn ilm_survives_a_ribd_restart(w: &World) -> anyhow::Result<()> {
 }
 
 /// `ping_from_a` until it loses nothing (the labelled route needs a moment to settle).
-async fn ping_until_ok(w: &World, dst: &str) -> anyhow::Result<()> {
+pub(super) async fn ping_until_ok(w: &World, dst: &str) -> anyhow::Result<()> {
     crate::poll::until(
         crate::router::TICK_FLOOR_SECS,
         &format!("router-a: ping {dst} never came back clean"),
