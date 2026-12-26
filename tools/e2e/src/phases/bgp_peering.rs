@@ -660,6 +660,7 @@ async fn lu_restart_keeps_ilm(w: &World, label: &str) -> anyhow::Result<()> {
     // Before the kill, with graceful restart: not the 120 s timer.
     anyhow::ensure!(
         a.count_pat(
+            // start-ok: boot fact, the hold ends once per process.
             crate::events::Cursor::START,
             pat("labeled-ilm-hold-ended", &[kv("reason", "end-of-rib")]),
         ) == 1,
