@@ -62,19 +62,21 @@ pub(super) struct Labeled {
 /// startup hold.
 pub const ILM_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// #2071: the first ILM push of this process waits for the End-of-RIB of
-/// every configured labeled-unicast peer family, or `ILM_HOLD`: an earlier
-/// (partial) set would make `nos-ribd` remove the swap entries the previous
-/// process installed.
+/// #2071: after a restart (`nos-ribd` still holds state of the previous
+/// process, `reconcile::restart_check`) the first ILM push waits for the
+/// End-of-RIB of every configured labeled-unicast peer family, or `ILM_HOLD`:
+/// an earlier (partial) set would make `nos-ribd` remove the swap entries the
+/// previous process installed. A first start holds nothing.
 #[derive(Debug, Default)]
 pub(super) struct IlmHold {
+    /// The first push is held; ends once.
+    on: bool,
     /// When the first readiness check ran (the process start, in effect).
     started: Option<std::time::Instant>,
     /// The configured, non-shut peers and their labeled families; `None`
     /// before the first config pass.
     peers: Option<HashSet<(IpAddr, AddressFamily)>>,
     eor: HashSet<(IpAddr, AddressFamily)>,
-    ready: bool,
 }
 
 impl LabeledPath {
@@ -437,16 +439,21 @@ impl BgpRib {
         }
     }
 
-    /// Whether the ILM set may be pushed (`IlmHold`): latched once true.
+    /// `nos-ribd` kept a previous process's state: hold the first ILM push.
+    pub fn begin_ilm_hold(&mut self) {
+        self.labeled.hold.on = true;
+    }
+
+    /// Whether the ILM set may be pushed (`IlmHold`).
     pub fn ilm_ready(&mut self, now: std::time::Instant) -> bool {
         let h = &mut self.labeled.hold;
-        if h.ready {
+        if !h.on {
             return true;
         }
         let started = *h.started.get_or_insert(now);
         let all_in = h.peers.as_ref().is_some_and(|p| p.is_subset(&h.eor));
         if all_in || now.duration_since(started) >= ILM_HOLD {
-            h.ready = true;
+            h.on = false;
             let reason = if all_in { "end-of-rib" } else { "timer" };
             info!(
                 reason = %reason,
@@ -454,7 +461,7 @@ impl BgpRib {
                 "labeled unicast: ilm hold ended"
             );
         }
-        h.ready
+        !h.on
     }
 
     /// The ILM set: each label of ours whose prefix's best path is a

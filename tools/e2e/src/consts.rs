@@ -579,6 +579,9 @@ pub const RLFA_DEVICE: &str = "rlfa100";
 /// log grep for it never matches `REDISTRIBUTE_PREFIX`'s /24 line and vice
 /// versa (the strings differ).
 pub const NHR_PREFIX: &str = "198.51.100.192/26";
+/// A host of `NHR_PREFIX` on router-b (dummy `NHR_PORT` in its VRF), to ping.
+pub const NHR_HOST: &str = "198.51.100.193";
+pub const NHR_PORT: &str = "nhr0";
 /// The connected subnet of `OSPF_BROADCAST_ADDRESS_A`, as nos-ribd lists it.
 pub const OSPF_BROADCAST_SUBNET: &str = "203.0.113.64/28";
 /// `abr`: a fresh prefix in a second area (reusing the same prefix would

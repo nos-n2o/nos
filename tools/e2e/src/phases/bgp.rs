@@ -3078,6 +3078,15 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
     log("router-a's kernel installs the prefix via router-b's on-link addresses");
     a.wait_n_route(&kernel, k0, 60).await?;
     nhr_kernel(w, &[IP_B.s(), b_svi, "nhid"], &[next_hop]).await?;
+    // Traffic: a host of the prefix, behind a dummy in router-b's VRF.
+    for cmd in [
+        &["ip", "link", "add", NHR_PORT, "type", "dummy"][..],
+        &["ip", "link", "set", NHR_PORT, "master", RLFA_VRF, "up"],
+        &["ip", "addr", "add", NHR_HOST, "dev", NHR_PORT],
+    ] {
+        w.dock.in_netns(NETNS_HELPER_IMAGE, "router-b", cmd).await?;
+    }
+    super::ospf::ping_until_ok(w, NHR_HOST).await?;
 
     log("raising router-a's bd-ospf cost: one group replace moves the prefix to eth0.0");
     let per_prefix = crate::events::RouteQ::new(NHR_PREFIX, true).replaced(true);
@@ -3088,6 +3097,7 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
         .await?;
     a.wait_n_route(&replaced, moved0, 60).await?;
     nhr_kernel(w, &[IP_B.s(), "nhid"], &[b_svi]).await?;
+    super::ospf::ping_until_ok(w, NHR_HOST).await?;
     // An idle full reconcile (every 10 s) writes no group again.
     let (idle, settled) = (a.events.cursor(), a.count_route(&replaced));
     a.wait_pat(idle, pat("reconciling-kernel-routes", &[]), 30)
@@ -3110,6 +3120,13 @@ pub async fn next_hop_reachability(w: &mut World) -> anyhow::Result<()> {
     a.wait_n_route(&gone, gone0, 60).await?;
     a.wait_pat(ex1, &excluded, 60).await?;
     nhr_kernel(w, &[], &[IP_B.s(), b_svi]).await?;
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-b",
+            &["ip", "link", "del", NHR_PORT],
+        )
+        .await?;
 
     log("withdrawing the prefix");
     let withdrawn = crate::events::RouteQ::keys(
@@ -5882,12 +5899,7 @@ async fn start_gobgp_as(w: &World, afi_safis: &[&str], asn: u32) -> anyhow::Resu
 
 /// `start_gobgp_as`, with `gr`: RFC 4724 graceful restart (restart and helper
 /// roles) enabled for every family in `afi_safis`.
-pub(crate) async fn start_gobgp_gr(
-    w: &World,
-    afi_safis: &[&str],
-    asn: u32,
-    gr: bool,
-) -> anyhow::Result<()> {
+async fn start_gobgp_gr(w: &World, afi_safis: &[&str], asn: u32, gr: bool) -> anyhow::Result<()> {
     start_gobgp_full(w, afi_safis, asn, gr, &[]).await
 }
 

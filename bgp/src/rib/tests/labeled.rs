@@ -301,12 +301,15 @@ fn a_rejected_route_is_dropped_and_a_repeat_keeps_its_age() {
     );
 }
 
-/// #2071 (owner Q7): the first ILM push waits for every configured labeled
-/// peer family's End-of-RIB, or `ILM_HOLD`; then it stays released.
+/// #2071 (owner Q7): after a restart the first ILM push waits for every
+/// configured labeled peer family's End-of-RIB, or `ILM_HOLD`; then it stays
+/// released. A first start waits for nothing.
 #[test]
 fn the_first_ilm_push_waits_for_the_labeled_end_of_rib_or_the_timer() {
     let t0 = std::time::Instant::now();
     let (mut rib, _rx) = setup();
+    assert!(rib.ilm_ready(t0), "a first start");
+    rib.begin_ilm_hold();
     assert!(!rib.ilm_ready(t0), "no config pass yet");
     rib.set_labeled_peers(HashSet::from([
         (addr(SRC), AddressFamily::Ipv4LabeledUnicast),
@@ -324,6 +327,7 @@ fn the_first_ilm_push_waits_for_the_labeled_end_of_rib_or_the_timer() {
     assert!(rib.ilm_ready(t0), "latched");
 
     let (mut rib, _rx) = setup();
+    rib.begin_ilm_hold();
     rib.set_labeled_peers(HashSet::from([(
         addr(SRC),
         AddressFamily::Ipv4LabeledUnicast,

@@ -216,3 +216,52 @@ fn an_incremental_igp_change_decides_like_a_full_pass() {
         assert_eq!(view(&incremental), view(&full), "round {round}");
     }
 }
+
+/// 1,000,000 prefixes over 8 next hops: `set_igp` when the metric of one next
+/// hop changes, then when one next hop goes (the PR records the numbers).
+/// `cargo test -p nos-bgp --release -- --ignored one_million`.
+#[test]
+#[ignore = "timing, run by hand"]
+fn one_million_prefixes_one_metric_change() {
+    let mut rib = new_rib(65100);
+    register_peer(&mut rib, addr("10.0.0.3"), true, addr(OWN));
+    for h in 0..8u32 {
+        let nlri: Vec<String> = (0..125_000u32)
+            .map(|i| {
+                let a = (0x0b00_0000 + i * 8 + h).to_be_bytes();
+                format!("{}/32", IpAddr::from(a))
+            })
+            .collect();
+        for chunk in nlri.chunks(500) {
+            let u = ebgp_update(
+                chunk.iter().map(String::as_str).collect(),
+                vec![65003],
+                &format!("192.0.2.{}", 1 + h),
+            );
+            rib.handle_update(
+                addr("10.0.0.3"),
+                true,
+                v4("3.3.3.3"),
+                &u,
+                &accept_all_policy(),
+            );
+        }
+    }
+    let mut igp: HashMap<IpNet, u32> = (1..=8)
+        .map(|h| (prefix(&format!("192.0.2.{h}/32")), 10))
+        .collect();
+    let mut timed = |igp: &HashMap<IpNet, u32>| {
+        let t = std::time::Instant::now();
+        rib.set_igp(igp.clone());
+        (t.elapsed(), rib.loc_rib.len())
+    };
+    let (first, n) = timed(&igp);
+    assert_eq!(n, 1_000_000);
+    igp.insert(prefix("192.0.2.5/32"), 20);
+    let (metric, n) = timed(&igp);
+    assert_eq!(n, 1_000_000);
+    igp.remove(&prefix("192.0.2.5/32"));
+    let (lost, n) = timed(&igp);
+    assert_eq!(n, 875_000);
+    eprintln!("1M prefixes: first set_igp {first:?}, one metric change {metric:?}, one next hop lost {lost:?}");
+}

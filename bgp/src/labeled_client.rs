@@ -115,8 +115,9 @@ mod tests {
             .await
             .set_routing_table(Some("rt1".into()));
         let mut pushed = None;
-        // #2071: a (re)started instance pushes nothing before its labeled
+        // #2071: a restarted instance pushes nothing before its labeled
         // peers' End-of-RIB: `nos-ribd` keeps the previous set.
+        sessions.begin_ilm_hold().await;
         sync_once(wd.path(), &sessions, &mut pushed).await;
         assert_eq!(pushed, None, "no ILM push before the End-of-RIB");
         assert_eq!(ribd.take_pushed().len(), 0);

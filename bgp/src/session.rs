@@ -984,6 +984,11 @@ impl SessionManager {
         rib.gr_tick();
     }
 
+    /// See `BgpRib::begin_ilm_hold`.
+    pub async fn begin_ilm_hold(&self) {
+        self.bgp_rib.lock().await.begin_ilm_hold();
+    }
+
     /// RFC 4724 §4.1: `nos-ribd` kept `routes` BGP routes across this
     /// process's restart — see `BgpRib::begin_deferral`.
     pub async fn begin_deferral(

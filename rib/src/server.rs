@@ -601,7 +601,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         }
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
         RibRequest::BgpRouteCount => Some(RibEvent::BgpRouteCount(
-            ctx.rib.read().await.count_source(RouteSource::Bgp),
+            ctx.rib.read().await.bgp_state_count(),
         )),
         RibRequest::PushEvpnRoutes(update) => {
             apply_evpn_route_update(

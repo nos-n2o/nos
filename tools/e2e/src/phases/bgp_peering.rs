@@ -478,15 +478,9 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     b_flags.push("--labeled-unicast".into());
     w.start_many(vec![(A, Some(a_flags), &[]), (B, Some(b_flags), &[])])
         .await?;
-    // Graceful restart on: GoBGP then sends the End-of-RIB that router-a's
-    // first ILM push waits for (#2071; without one it waits 120 s).
-    crate::phases::bgp::start_gobgp_gr(
-        w,
-        &["ipv4-labelled-unicast", "ipv6-labelled-unicast"],
-        ASN_G,
-        true,
-    )
-    .await?;
+    // No graceful restart: this GoBGP sends no End-of-RIB, so the ILM checks
+    // below also prove that a first start does not wait for one (#2071).
+    crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
     crate::phases::bgp::mpls_ready(w, &["router-a", "router-b"]).await?;
     let (a, b) = (w.a()?, w.b()?);
     log("router-a also peers router-b with both labeled families");
@@ -657,15 +651,6 @@ async fn lu_restart_keeps_ilm(w: &World, label: &str) -> anyhow::Result<()> {
     .await?;
     netns_until(w, "router-a", &["ip", "-f", "mpls", "route", "show"], label).await?;
     kept("GoBGP's route is back")?;
-    // Before the kill, with graceful restart: not the 120 s timer.
-    anyhow::ensure!(
-        a.count_pat(
-            // start-ok: boot fact, the hold ends once per process.
-            crate::events::Cursor::START,
-            pat("labeled-ilm-hold-ended", &[kv("reason", "end-of-rib")]),
-        ) == 1,
-        "router-a's first ilm push did not follow the End-of-RIB"
-    );
     Ok(())
 }
 

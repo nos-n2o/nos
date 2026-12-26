@@ -870,8 +870,22 @@ impl Rib {
         deltas
     }
 
-    /// How many `source`-sourced candidates the table holds
-    /// (`RibRequest::BgpRouteCount`).
+    /// What a previous `nos-bgpd` left here (`RibRequest::BgpRouteCount`):
+    /// its routes and its MPLS swap entries (#2071). The entries can outlive
+    /// the routes: without graceful restart a restarted `nos-bgpd` replaces
+    /// the routes at once and holds its first ILM push.
+    pub fn bgp_state_count(&self) -> u32 {
+        let ilm: usize = self
+            .ilm
+            .iter()
+            .filter(|(o, _)| o.family == IgpFamily::Bgp)
+            .map(|(_, r)| r.len())
+            .sum();
+        self.count_source(RouteSource::Bgp)
+            .saturating_add(u32::try_from(ilm).unwrap_or(u32::MAX))
+    }
+
+    /// How many `source`-sourced candidates the table holds.
     pub fn count_source(&self, source: RouteSource) -> u32 {
         let n = self
             .entries
@@ -2258,6 +2272,23 @@ mod tests {
             hop("10.0.0.8", Some(4), RouteSourceKind::Static)
         );
         assert_eq!(r("203.0.113.1"), None);
+    }
+
+    /// #2071: swap entries alone are state of a previous `nos-bgpd` too; an
+    /// IGP's are not.
+    #[test]
+    fn bgp_state_counts_routes_and_bgp_owned_ilm_entries() {
+        let ilm = |label| nos_proto::IlmRoute {
+            label,
+            hops: vec![],
+        };
+        let mut rib = Rib::new();
+        rib.set_ilm(IgpOwner::new(false, "o1"), vec![ilm(16001)]);
+        assert_eq!(rib.bgp_state_count(), 0);
+        rib.set_ilm(IgpOwner::bgp("r1"), vec![ilm(100_000), ilm(100_001)]);
+        assert_eq!(rib.bgp_state_count(), 2);
+        rib.insert(entry("10.0.0.0/24", "10.0.0.1", RouteSource::Bgp));
+        assert_eq!(rib.bgp_state_count(), 3);
     }
 
     #[test]
