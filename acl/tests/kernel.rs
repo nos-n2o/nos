@@ -426,3 +426,129 @@ fn flower_never_parses_l4_of_a_first_fragment() {
     assert_eq!(probe(&[], "0"), 1);
     assert_eq!(probe(&["ip_flags", "nofrag"], "0"), 1);
 }
+
+/// #2064: every filter of a rate-limited rule binds the one police action
+/// (same kernel index: `ref`/`bind` count the filters), on ingress and egress;
+/// the other chain gets another index; the counters dump has one police row
+/// per shared action.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn a_rate_limited_rule_shares_one_police_across_its_filters() {
+    run(&["ip", "link", "add", "rl0", "type", "dummy"]);
+    run(&["ip", "link", "set", "rl0", "up"]);
+    let i = idx("rl0");
+    let limited = AclRule {
+        name: "rl".into(),
+        action: AclAction::Permit,
+        protocol: Some(AclProtocol::Tcp),
+        established: true,
+        rate_limit: Some(800_000),
+        rate_limit_burst: Some(20_000),
+        ..Default::default()
+    };
+    let c = compile(&acl(vec![limited])).unwrap();
+    // ACK and RST filters, per family and with the fragment twin: 4 filters
+    // here (permit has no twin) holding one action.
+    let mut d = LinuxDriver;
+    for (dir, hook) in [(Direction::In, "ingress"), (Direction::Out, "egress")] {
+        d.install(i, dir, ACL_CHAIN_A, &c).unwrap();
+        let shown = show("rl0", hook, ACL_CHAIN_A);
+        let indexes: Vec<&str> = shown
+            .lines()
+            .filter(|l| l.contains("police 0x"))
+            .map(|l| l.split_whitespace().nth(4).unwrap())
+            .collect();
+        assert!(indexes.len() >= 2, "{shown}");
+        assert!(indexes.iter().all(|x| *x == indexes[0]), "{shown}");
+        assert!(shown.contains("rate 800Kbit burst 20000b"), "{shown}");
+        d.install(i, dir, ACL_CHAIN_B, &c).unwrap();
+        let other = show("rl0", hook, ACL_CHAIN_B);
+        let first = other.lines().find(|l| l.contains("police 0x")).unwrap();
+        assert_ne!(first.split_whitespace().nth(4), Some(indexes[0]), "{other}");
+        let counters = d.counters(i, dir, ACL_CHAIN_A).unwrap();
+        assert_eq!(
+            counters.iter().filter(|k| k.police).count(),
+            1,
+            "{counters:?}"
+        );
+    }
+}
+
+/// #2064: on a device whose ifindex does not fit the packed police index
+/// (above 8191) the ACL is still installed and enforced: the rated rule's
+/// filters have one auto-indexed police each, and the excess is dropped.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn a_rate_limit_on_a_high_ifindex_is_enforced_with_a_bucket_per_filter() {
+    run(&[
+        "ip",
+        "link",
+        "add",
+        "ha",
+        "index",
+        "9001",
+        "address",
+        "02:00:00:00:0a:01",
+        "type",
+        "veth",
+        "peer",
+        "name",
+        "hb",
+        "index",
+        "9000",
+        "address",
+        "02:00:00:00:0a:02",
+    ]);
+    for d in ["ha", "hb"] {
+        run(&["ip", "link", "set", d, "up"]);
+    }
+    run(&["ip", "addr", "add", "198.51.10.1/24", "dev", "ha"]);
+    run(&[
+        "ip",
+        "neigh",
+        "add",
+        "198.51.10.9",
+        "lladdr",
+        "02:00:00:00:0a:02",
+        "dev",
+        "ha",
+        "nud",
+        "permanent",
+    ]);
+    let i = idx("hb");
+    assert_eq!(i, 9000);
+    let limited = AclRule {
+        name: "rl".into(),
+        action: AclAction::Permit,
+        protocol: Some(AclProtocol::Udp),
+        rate_limit: Some(80_000),
+        rate_limit_burst: Some(2_000),
+        ..Default::default()
+    };
+    let c = compile(&acl(vec![limited])).unwrap();
+    assert_eq!(nos_acl::driver::unshared_limits(i, &c).len(), 1);
+    let mut d = LinuxDriver;
+    d.install(i, Direction::In, ACL_CHAIN_A, &c).unwrap();
+    d.switch(i, Direction::In, ACL_CHAIN_A, None).unwrap();
+    let shown = show("hb", "ingress", ACL_CHAIN_A);
+    assert!(
+        !shown.contains("police 0x8"),
+        "auto index expected: {shown}"
+    );
+    run(&[
+        "python3",
+        "-I",
+        "-c",
+        "import socket\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n\
+         for i in range(100): s.sendto(b'x'*1000,('198.51.10.9',9))",
+    ]);
+    let k = d.counters(i, Direction::In, ACL_CHAIN_A).unwrap();
+    let sum = |police| {
+        k.iter()
+            .filter(|c| c.cookie == 0 && c.police == police)
+            .map(|c| c.packets)
+            .sum::<u64>()
+    };
+    assert_eq!(sum(true), 100, "{k:?}");
+    assert!((1..100).contains(&sum(false)), "conforming {k:?}");
+}

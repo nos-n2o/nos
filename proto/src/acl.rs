@@ -61,6 +61,12 @@ pub struct AclRuleStatus {
     /// Bytes matched.
     #[view(brief, unit = bytes)]
     pub bytes: u64,
+    /// Packets the rule's `rate-limit` dropped; `None` without a limit.
+    #[view(brief, unit = count, header = "Limited")]
+    pub rate_dropped_packets: Option<u64>,
+    /// Bytes the rate limit dropped; `None` without a limit.
+    #[view(brief, unit = bytes, header = "Limited-Bytes")]
+    pub rate_dropped_bytes: Option<u64>,
 }
 
 /// One ACL: its compile shape, attachments and counters.

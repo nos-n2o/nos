@@ -873,6 +873,16 @@ InterfaceL3Urpf,
     QosProfileInterface,
     /// `AclRule.set_class`
     AclRuleSetClass,
+    /// `AclRule.rate_limit`
+    AclRuleRateLimit,
+    /// `AclRule.rate_limit_burst`
+    AclRuleRateLimitBurst,
+    /// `QosClass.aqm`
+    QosProfileClassAqm,
+    /// `QosClass.aqm_limit`
+    QosProfileClassAqmLimit,
+    /// `QosClass.ecn_threshold`
+    QosProfileClassEcnThreshold,
     /// `Config.macsec_profiles`
     MacsecProfile,
     /// `MacsecProfile.cak_ref`

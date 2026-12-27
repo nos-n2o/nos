@@ -444,7 +444,8 @@ fn actions_in_order_with_the_verdict_from_the_t_bit() {
             ActionKind::Police {
                 rate: 1001,
                 burst: 16_384,
-                unit: RateUnit::Bytes
+                unit: RateUnit::Bytes,
+                index: 0,
             },
             ActionKind::Gact(Verdict::Unspec),
         ]
@@ -455,7 +456,8 @@ fn actions_in_order_with_the_verdict_from_the_t_bit() {
             ActionKind::Police {
                 rate: 100,
                 burst: 100,
-                unit: RateUnit::Packets
+                unit: RateUnit::Packets,
+                index: 0,
             },
             ActionKind::Gact(Verdict::GotoChain(EXIT_CHAIN)),
         ]

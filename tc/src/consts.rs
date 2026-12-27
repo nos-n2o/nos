@@ -4,6 +4,7 @@
 // include/uapi/linux/rtnetlink.h
 pub const RTM_NEWQDISC: u16 = 36;
 pub const RTM_DELQDISC: u16 = 37;
+pub const RTM_GETQDISC: u16 = 38;
 pub const RTM_NEWTCLASS: u16 = 40;
 pub const RTM_GETTCLASS: u16 = 42;
 pub const RTM_NEWTFILTER: u16 = 44;
@@ -177,6 +178,13 @@ pub const PSAMPLE_ATTR_USER_COOKIE: u16 = 15;
 pub const TCA_STATS_BASIC: u16 = 1;
 pub const TCA_STATS_QUEUE: u16 = 3;
 pub const TCA_STATS_PKT64: u16 = 8;
+pub const TCA_STATS_APP: u16 = 4;
+
+// include/uapi/linux/pkt_sched.h: `fq_codel`
+pub const TCA_FQ_CODEL_LIMIT: u16 = 2;
+pub const TCA_FQ_CODEL_ECN: u16 = 4;
+pub const TCA_FQ_CODEL_CE_THRESHOLD: u16 = 7;
+pub const TCA_FQ_CODEL_XSTATS_QDISC: u32 = 0;
 
 // include/uapi/linux/in.h
 pub const IPPROTO_TCP: u8 = 6;

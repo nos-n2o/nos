@@ -382,6 +382,8 @@ fn rule() -> impl Strategy<Value = AclRule> {
                     fragments: frag && sp.is_none() && dp.is_none() && !est && icmp_type.is_none(),
                     dscp: dscp.map(|i| DSCPS[i]),
                     ttl: ttl.map(|i| TTLS[i]),
+                    // #2064: a permit may carry a rate limit; it never changes what matches.
+                    rate_limit: (!deny && dscp.is_some()).then_some(800_000),
                     source_mac,
                     destination_mac,
                     // 0 / 1 ask for ipv4 / ipv6, kept when the family agrees.

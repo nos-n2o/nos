@@ -69,6 +69,7 @@ fn row(prio: u16, action: &str, cookie: &[u8], packets: u64) -> FilterStats {
         cookie: cookie.to_vec(),
         packets,
         bytes: packets * 64,
+        index: 0,
     }
 }
 

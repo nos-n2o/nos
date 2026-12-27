@@ -602,6 +602,7 @@ fn police_bytes_carry_rate_burst_ticks_and_a_pipe_result() {
             rate: 125_000,
             burst: 10_000,
             unit: RateUnit::Bytes,
+            index: 0,
         },
     );
     let act = action_attrs(&m, 0);
@@ -629,6 +630,7 @@ fn police_above_32_bits_sends_rate64_and_all_ones() {
             rate: 10_000_000_000,
             burst: 1000,
             unit: RateUnit::Bytes,
+            index: 0,
         },
     );
     let opts = nested_attrs(&action_attrs(&m, 0)[1].1);
@@ -646,6 +648,7 @@ fn police_packets_send_pps_and_the_burst_in_the_tbf_and_pktburst() {
             rate: 100,
             burst: 5,
             unit: RateUnit::Packets,
+            index: 0,
         },
     );
     let opts = nested_attrs(&action_attrs(&m, 0)[1].1);
@@ -805,6 +808,7 @@ fn police_pedit_and_tos_refusals() {
         rate,
         burst,
         unit: RateUnit::Bytes,
+        index: 0,
     };
     let dscp = |value| {
         ActionKind::Pedit(Pedit::Dscp {
@@ -1191,4 +1195,55 @@ fn classify_sets_priority_and_mark_and_vlan_prio_needs_a_tag() {
     assert!(keys(&m).contains(&(TCA_FLOWER_KEY_VLAN_PRIO, vec![5])));
     assert!(prio(Protocol::Dot1Q, 8).is_err());
     assert!(prio(Protocol::Ip, 1).is_err());
+}
+
+#[test]
+fn fq_codel_encodes_limit_ecn_and_the_optional_threshold() {
+    let enc = |ce_threshold_us, limit| {
+        encode(
+            &Request::AddQdisc(qdisc(QdiscKind::FqCodel {
+                limit,
+                ecn: true,
+                ce_threshold_us,
+            })),
+            1,
+        )
+    };
+    let m = enc(Some(2000), 100).unwrap();
+    let top = attrs(&m[36..]);
+    assert_eq!(top[0], (TCA_KIND, &b"fq_codel\0"[..]));
+    let o = attrs(top[1].1);
+    let kinds: Vec<_> = o.iter().map(|a| a.0).collect();
+    assert_eq!(
+        kinds,
+        [
+            TCA_FQ_CODEL_LIMIT,
+            TCA_FQ_CODEL_ECN,
+            TCA_FQ_CODEL_CE_THRESHOLD
+        ]
+    );
+    assert_eq!(u32_at(o[0].1, 0), 100);
+    assert_eq!(u32_at(o[1].1, 0), 1);
+    assert_eq!(u32_at(o[2].1, 0), 2000);
+    assert_eq!(attrs(attrs(&enc(None, 5).unwrap()[36..])[1].1).len(), 2);
+    assert!(enc(None, 0).is_err(), "limit 0");
+}
+
+#[test]
+fn a_police_index_is_the_first_word_of_tc_police_and_a_qdisc_dump_asks_for_all() {
+    let m = one(
+        Protocol::Ip,
+        FlowerKeys::default(),
+        ActionKind::Police {
+            rate: 125_000,
+            burst: 10_000,
+            unit: RateUnit::Bytes,
+            index: 0x2a,
+        },
+    );
+    let opts = nested_attrs(&action_attrs(&m, 0)[1].1);
+    assert_eq!(u32_at(&opts[0].1, 0), 0x2a);
+    let d = qdisc_dump_request(7, 3);
+    assert_eq!(u16_at(&d, 4), RTM_GETQDISC);
+    assert_eq!(u32_at(&d, 20), 7);
 }

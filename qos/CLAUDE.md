@@ -13,6 +13,7 @@ One fixed process (like `nos-sflowd`), `cap_net_admin` only, uid 10025. `Config.
 
 - `ip_forward` overwrites `skb->priority` from the TOS after the ingress hook, so the ingress filters only write the mark; the egress hook (before the qdisc) turns the mark back into the priority. An ACL `set-class` therefore works on `acl in` only.
 - The classifier marks byte 3 (`QOS_MARK_MASK`, value `class + 1`; 0 means unclassified); PBR owns byte 2 (#1790). Both ingress filters end in `Gact(Unspec)` so the ACL at prio 100 still runs; an ACL `set-class` runs later and wins.
+- `aqm fq-codel` (#2067): `fq_codel` leaf (`leaf_handle`); `aqm-limit` is the only queue bound; a shaped class without `aqm` deletes the `tbf` child before the `tbf` replace. Details: [QoS](../docs/protocols/qos.md).
 - Re-apply clears ingress prio 9 and egress prios 20..23 then adds: classification gaps for a moment. Qdiscs are replaced in place.
 - A DSCP maps to `dscp / 8` unless listed; class 0 gets a filter only when it is remarked.
 - The `ets` quantum is `weight * 1500` bytes; `tbf` limit is burst plus 50 ms of the rate. Rates are kbit/s in the schema.

@@ -19,8 +19,14 @@ const IMPLICIT_ND_NAME: &str = "implicit nd permit";
 /// ignored.
 pub fn status(name: &str, c: &Compiled, attached: &[(AclAttachment, Vec<Counter>)]) -> AclStatus {
     let mut sums: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
+    // Matched by a rated rule's police (every packet, conforming or not).
+    let mut matched: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
     for k in attached.iter().flat_map(|(_, k)| k) {
-        let s = sums.entry(k.cookie).or_default();
+        let s = if k.police {
+            matched.entry(k.cookie).or_default()
+        } else {
+            sums.entry(k.cookie).or_default()
+        };
         s.0 = s.0.saturating_add(k.packets);
         s.1 = s.1.saturating_add(k.bytes);
     }
@@ -44,7 +50,13 @@ pub fn status(name: &str, c: &Compiled, attached: &[(AclAttachment, Vec<Counter>
             } else {
                 None
             };
+            // police counts what matched, gact what conformed: the rest was
+            // dropped by the rate limit.
+            let limited = c.rule_limits.contains_key(&cookie);
+            let (mp, mb) = matched.get(&cookie).copied().unwrap_or_default();
             AclRuleStatus {
+                rate_dropped_packets: limited.then(|| mp.saturating_sub(packets)),
+                rate_dropped_bytes: limited.then(|| mb.saturating_sub(bytes)),
                 name: rule.clone(),
                 action: *action,
                 dropped: dropped.map(Into::into),
@@ -63,6 +75,8 @@ pub fn status(name: &str, c: &Compiled, attached: &[(AclAttachment, Vec<Counter>
             level: level_of(IMPLICIT_ND_COOKIE as usize),
             packets,
             bytes,
+            rate_dropped_packets: None,
+            rate_dropped_bytes: None,
         });
     }
     let (default_packets, default_bytes) = sums.get(&DEFAULT_COOKIE).copied().unwrap_or_default();
@@ -109,6 +123,14 @@ mod tests {
             cookie,
             packets,
             bytes: packets * 100,
+            police: false,
+        }
+    }
+
+    fn kp(cookie: u32, packets: u64) -> Counter {
+        Counter {
+            police: true,
+            ..k(cookie, packets)
         }
     }
 
@@ -211,5 +233,64 @@ mod tests {
         assert_eq!(s.attached.len(), 0);
         assert_eq!((s.default_packets, s.rules[0].packets), (0, 0));
         assert_eq!(s.rules.len(), 4);
+    }
+
+    #[test]
+    fn several_polices_of_one_rule_sum_into_the_dropped_count() {
+        let mut limited = rule("l", AclAction::Permit, Some(AclProtocol::Icmp));
+        limited.rate_limit = Some(800_000);
+        let c = compile(&Acl {
+            name: "E".into(),
+            default_action: AclAction::Deny,
+            rules: vec![limited],
+        })
+        .unwrap();
+        // One rule, two buckets (beyond the index packing): matched 16,
+        // conforming 9, dropped 7.
+        let s = status(
+            "E",
+            &c,
+            &[(
+                at("eth0", AclDirection::In),
+                vec![kp(0, 10), kp(0, 6), k(0, 4), k(0, 5)],
+            )],
+        );
+        let r = &s.rules[0];
+        assert_eq!((r.packets, r.rate_dropped_packets), (9, Some(7)));
+    }
+
+    #[test]
+    fn a_rate_limit_reports_police_minus_conforming_as_dropped() {
+        let mut limited = rule("l", AclAction::Permit, Some(AclProtocol::Icmp));
+        limited.rate_limit = Some(800_000);
+        let c = compile(&Acl {
+            name: "E".into(),
+            default_action: AclAction::Deny,
+            rules: vec![
+                limited,
+                rule("u", AclAction::Permit, Some(AclProtocol::Tcp)),
+            ],
+        })
+        .unwrap();
+        let s = status(
+            "E",
+            &c,
+            &[
+                (
+                    at("eth0", AclDirection::In),
+                    vec![kp(0, 10), k(0, 6), k(1, 2)],
+                ),
+                (at("eth1", AclDirection::In), vec![kp(0, 5), k(0, 5)]),
+            ],
+        );
+        let r = &s.rules[0];
+        // 15 matched, 11 conformed: 4 dropped (and 400 bytes).
+        assert_eq!((r.packets, r.bytes), (11, 1100));
+        assert_eq!(
+            (r.rate_dropped_packets, r.rate_dropped_bytes),
+            (Some(4), Some(400))
+        );
+        let u = &s.rules[1];
+        assert_eq!((u.rate_dropped_packets, u.rate_dropped_bytes), (None, None));
     }
 }

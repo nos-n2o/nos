@@ -374,6 +374,7 @@ fn counts(e: &mut Engine<NoopDriver>, ifindex: u32, dir: Direction, c: &[(u32, u
             cookie,
             packets,
             bytes: packets * 10,
+            police: false,
         })
         .collect();
     e.driver_mut().counts.insert((ifindex, dir), v);

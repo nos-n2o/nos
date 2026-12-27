@@ -72,6 +72,7 @@ pub(super) fn pack(acl: &Acl) -> Packed {
             || r.log
             || r.mirror.is_some()
             || r.set_class.is_some()
+            || r.rate_limit.is_some()
             || r.is_pbr()
             || non_ip_deny
             || (deny && overlaps(&all[last], &nd))
@@ -267,6 +268,20 @@ mod tests {
             vec![
                 r("deny", Deny, dst("10.1.0.0/24")),
                 r("copy", Permit, |r| r.mirror = Some("s1".into())),
+            ],
+        );
+        let p = pack(&a);
+        assert_eq!(p.trailing.len(), 0);
+        assert_eq!(rules_at(&p), [vec![0], vec![1]]);
+    }
+
+    #[test]
+    fn a_rate_limited_rule_is_never_trailing() {
+        let a = acl(
+            Permit,
+            vec![
+                r("deny", Deny, dst("10.1.0.0/24")),
+                r("limited", Permit, |r| r.rate_limit = Some(8000)),
             ],
         );
         let p = pack(&a);

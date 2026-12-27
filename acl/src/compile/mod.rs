@@ -69,6 +69,9 @@ pub struct Compiled {
     /// Rule index -> its `QoS` class (`set-class`, #1804): `skbedit priority`
     /// and the class mark before the verdict.
     pub rule_classes: std::collections::BTreeMap<u32, u8>,
+    /// Rule index -> `(rate-limit bit/s, burst bytes)` (#2064): one policer
+    /// per rule shared by every filter it compiled to.
+    pub rule_limits: std::collections::BTreeMap<u32, (u64, Option<u32>)>,
 }
 
 impl Compiled {
@@ -133,6 +136,14 @@ pub fn compile_within(acl: &Acl, max_levels: usize) -> Result<Compiled, String> 
             .iter()
             .enumerate()
             .filter_map(|(i, r)| Some((u32::try_from(i).ok()?, r.set_class?)))
+            .collect(),
+        rule_limits: acl
+            .rules
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                Some((u32::try_from(i).ok()?, (r.rate_limit?, r.rate_limit_burst)))
+            })
             .collect(),
     })
 }

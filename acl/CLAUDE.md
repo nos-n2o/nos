@@ -28,6 +28,7 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 - Flowspec redirect (#1984): `pbr::flow_redirects` -> `Plan.redirects`, `flowspec::lower` marks; slots 192..=255 (ACLs 1..=191): `docs/protocols/acl.md`.
 - PBR (#1790): `pbr.rs` (slots, `desired`, the 5 s task), `PbrKernel` in `driver/linux.rs`; marks are `Compiled.rule_marks`, never trailing.
 - QoS (#1804): `set-class` is `Compiled.rule_classes`: a `Classify` before the verdict.
+- Rate limit (#2064): `Compiled.rule_limits`; one shared `Police` per rule (`driver::police_index`; beyond its packing one bucket per filter, logged), before mark/class/verdict; `status`: police minus `gact` = `rate_dropped_*`.
 - sFlow (#1800): `Plan.sflow`: prio 8, ingress, `Sample` then `Gact(Unspec)`.
 - Mirror and storm control (#1777, #1778): `l2.rs` (pure, chain-0 prios 4 to 8), `engine_l2.rs`, `err_disable.rs`; ACL `mirror` is `Compiled.mirror_dests`. Details: [l2-protect](../docs/internals/l2-protect.md).
 
@@ -37,9 +38,9 @@ A single fixed process (like `nos-stpd`): every `acl in`/`acl out` on an `Interf
 - An attach point whose device is absent logs `acl pending interface= direction= acl= reason="absent"` once and applies when the link shows up. A device that disappears is dropped without driver calls (its qdisc went with it).
 - Switching-profile trunk (#1596): attach point = its kernel device; STP traps run first.
 - The untagged (tag 0) subinterface is its parent's device: the commit refuses both setting one direction (`schema::acl::one_per_device`).
-- `log`: `sample` (group `ACL_PSAMPLE_GROUP`, one packet in `SAMPLE_RATE` = 100, `LOG_TRUNC`) then `gact`, one cookie (#699: the verdict counters stay exact, log lines are statistical). Flowspec S uses the same `sample_kind` and keeps its cookie on the action after the sample. `LinuxDriver::install` refuses a `log` ACL when psample cannot pass the cookie (`check_log`, owner decision L2); egress samples carry `out` = device, ingress `in` = device and `out` = 0.
+- `log`: `sample` (group `ACL_PSAMPLE_GROUP`, 1 in `SAMPLE_RATE` = 100, `LOG_TRUNC`) then `gact`, one cookie (#699: verdict counters exact, log lines statistical). Flowspec S shares `sample_kind`. `LinuxDriver::install` refuses a `log` ACL when psample cannot pass the cookie (`check_log`); egress samples carry `out` = device, ingress `in` = device.
 - Under a `deny` default `compile` adds four implicit IPv6 ND permit filters (ICMPv6 133-136, cookie `IMPLICIT_ND_COOKIE` = `u32::MAX-1`, `Compiled.implicit`) as a synthetic last rule: user rules covering one shadow it, and a trailing user `deny` that overlaps them is not popped as the default's twin (#1530). `show acl` has an `implicit nd permit` row.
-- L4 keys never match any fragment (flower never parses L4 of a first fragment either, measured in `tests/kernel.rs`, Linux 7.2), so `rule::filters` gives every `deny` with an L4 key an any-fragment twin per family (same cookie: `show acl` counts it on the rule; `docs/architecture/linux-drivers.md`); permits need none; `dscp`/`ttl` (#1540) are exact `ip_tos`/`ip_ttl` keys (twin too); `fragments` (#1539) adds `LATER_FRAGMENT` flags and the validator refuses it with L4 keys.
+- L4 keys never match any fragment (measured, `tests/kernel.rs`): `rule::filters` gives every `deny` with an L4 key an any-fragment twin per family, same cookie ([drivers](../docs/architecture/linux-drivers.md)); `dscp`/`ttl` are exact `ip_tos`/`ip_ttl` keys; `fragments` (#1539) adds `LATER_FRAGMENT` flags and the validator refuses it with L4 keys.
 
 - MAC ACLs (#1595): defaults are IP-only, so non-IP frames pass unless a rule names them; a deny `All` rule is never popped as the default's twin; a rule with no L2/L3 key stays `[Ip, Ipv6]`.
 

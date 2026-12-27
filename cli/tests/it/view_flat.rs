@@ -50,6 +50,8 @@ fn acl(name: &str, attached: bool) -> AclStatus {
                 level: Some(0),
                 packets: 12,
                 bytes: 3400,
+                rate_dropped_packets: Some(5),
+                rate_dropped_bytes: Some(500),
             },
             AclRuleStatus {
                 name: "r20".into(),
@@ -58,6 +60,8 @@ fn acl(name: &str, attached: bool) -> AclStatus {
                 level: None,
                 packets: 0,
                 bytes: 0,
+                rate_dropped_packets: None,
+                rate_dropped_bytes: None,
             },
         ],
     }

@@ -867,6 +867,162 @@ async fn trunk(w: &World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Step 5g (#2064), `EDGE10`: default permit. `p-udp-rl` permits UDP from
+/// router-b at 800000 bit/s (100 kB/s), burst 20000; `p-est-rl` does the same
+/// for TCP `established` to port 5001 (two kernel filters, one police). Both
+/// IPv4, disjoint: 1 level, 3 filters + 2 defaults = 5.
+fn compiled_10() -> Pat {
+    pat(
+        "compiled-acl",
+        &[kv("acl", "EDGE10"), kv("rules", "2"), kv("filters", "5")],
+    )
+}
+
+/// Router-b's `n` UDP datagrams of `payload` bytes to router-a, back to back
+/// (one perl process, bound to the VRF like step 5d).
+async fn udp_flood(w: &World, n: u32, payload: u32, gap: &str) -> anyhow::Result<()> {
+    let script = format!(
+        "use Socket; socket(my $s, AF_INET, SOCK_DGRAM, 0); \
+         setsockopt($s, SOL_SOCKET, 25, \"{RLFA_VRF}\") or die \"bind: $!\"; \
+         my $d = sockaddr_in(9, inet_aton(\"{IP_A}\")); \
+         for (1..{n}) {{ send($s, \"x\" x {payload}, 0, $d) or die \"send: $!\"; {gap} }}"
+    );
+    w.dock
+        .in_netns(NETNS_HELPER_IMAGE, "router-b", &["perl", "-e", &script])
+        .await
+        .context("router-b UDP flood failed")
+        .map(drop)
+}
+
+/// `(conforming packets, conforming bytes, dropped packets)` of `rule` in `GET /v1/acl/EDGE10`.
+fn limited(acl: &serde_json::Value, rule: &str) -> Option<(u64, u64, u64)> {
+    let r = rule_of(acl, rule)?;
+    Some((
+        r["packets"].as_u64()?,
+        r["bytes"].as_u64()?,
+        r["rate_dropped_packets"].as_u64()?,
+    ))
+}
+
+async fn rate_limit(w: &World) -> anyhow::Result<()> {
+    log("step 5g (#2064): EDGE10, rate-limit on a UDP rule: conforming and dropped counters");
+    let a = w.a()?;
+    let (compiled, attached, ended) = (a.events.cursor(), a.events.cursor(), a.events.cursor());
+    a.provision(&["--acl-default", "EDGE10=permit", "--acl-in", "eth0=EDGE10"])
+        .await?;
+    let tx = format!("/v1/transactions/{REST_TX}");
+    let _ = a.rest(Method::DELETE, &tx, None).await;
+    a.rest_expect(Method::POST, &format!("{tx}?base=current"), None, 201)
+        .await?;
+    for (name, extra) in [
+        ("p-udp-rl", r#""protocol":"udp""#),
+        (
+            "p-est-rl",
+            r#""protocol":"tcp","established":true,"destination_port":"5001""#,
+        ),
+    ] {
+        let rule = format!(
+            r#"{{"name":"{name}","action":"Permit",{extra},"source":"{IP_B}/32","rate_limit":800000,"rate_limit_burst":20000}}"#
+        );
+        a.rest_expect(
+            Method::PUT,
+            &format!("{tx}/acl/EDGE10/rule/{name}"),
+            Some(&rule),
+            200,
+        )
+        .await?;
+    }
+    a.rest_expect(Method::POST, &format!("{tx}/commit"), None, 200)
+        .await?;
+    a.wait_pat(compiled, compiled_10(), 30).await?;
+    a.wait_pat(
+        attached,
+        pat(
+            "acl-attached",
+            &[
+                kv("interface", "eth0"),
+                kv("direction", "in"),
+                kv("acl", "EDGE10"),
+            ],
+        ),
+        30,
+    )
+    .await?;
+
+    // One police per rule: the TCP rule's two filters bind one action, so
+    // three filters hold two distinct police indices.
+    let shown = w
+        .dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            "router-a",
+            &[
+                "sh",
+                "-c",
+                "for c in 1000 1001; do tc filter show dev eth0 ingress chain $c 2>/dev/null; done; true",
+            ],
+        )
+        .await?;
+    let idx: Vec<&str> = shown
+        .lines()
+        .filter(|l| l.contains("police 0x"))
+        .filter_map(|l| l.split_whitespace().nth(4))
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = idx.iter().collect();
+    anyhow::ensure!(
+        idx.len() == 3 && distinct.len() == 2,
+        "police indices {idx:?} in {shown}"
+    );
+
+    log("step 5g: below the rate every packet conforms and none is dropped");
+    udp_flood(w, 5, 100, "select(undef,undef,undef,0.2);").await?; // pace: stimulus spacing
+    let acl = a
+        .wait_state("/v1/acl/EDGE10", 30, |acl| {
+            limited(acl, "p-udp-rl").is_some_and(|l| l.0 >= 5)
+        })
+        .await?;
+    anyhow::ensure!(
+        limited(&acl, "p-udp-rl") == Some((5, 640, 0)),
+        "below the rate: {acl}"
+    );
+
+    log("step 5g: a flood far above the rate drops the excess, conforming + dropped = sent");
+    let start = Instant::now();
+    udp_flood(w, 500, 1000, "").await?;
+    let acl = a
+        .wait_state("/v1/acl/EDGE10", 30, |acl| {
+            limited(acl, "p-udp-rl").is_some_and(|l| l.0 + l.2 >= 505)
+        })
+        .await?;
+    let elapsed = start.elapsed().as_secs();
+    let (ok, bytes, dropped) = limited(&acl, "p-udp-rl").context("no p-udp-rl")?;
+    anyhow::ensure!(ok + dropped == 505 && dropped > 0, "flood: {acl}");
+    // The bucket holds the burst and refills at 100 kB/s: generous bound.
+    let bound = 640 + 20_000 + 100_000 * (elapsed + 2) + 1028;
+    anyhow::ensure!(bytes <= bound, "conforming {bytes} B over {bound} B: {acl}");
+    let r = rule_of(&acl, "p-udp-rl").context("no p-udp-rl")?;
+    anyhow::ensure!(
+        r["rate_dropped_bytes"].as_u64() == Some(dropped * 1028),
+        "dropped bytes: {r}"
+    );
+    anyhow::ensure!(
+        limited(&acl, "p-est-rl") == Some((0, 0, 0)),
+        "the TCP rule saw nothing: {acl}"
+    );
+
+    log("step 5g: clear acl counters resets both counters");
+    a.rest_expect(Method::POST, "/v1/acl/EDGE10/counters/clear", None, 200)
+        .await?;
+    a.wait_state("/v1/acl/EDGE10", 30, |acl| {
+        limited(acl, "p-udp-rl").is_some_and(|l| l.0 < ok)
+    })
+    .await?;
+    a.assert_bgp_held(ended).await?;
+    let detached = a.events.cursor();
+    a.provision(&["--acl-in", "eth0="]).await?;
+    a.wait_pat(detached, acl_detached(), 30).await
+}
+
 pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     let a = w.a()?;
     // A hold-time change restarts the session (`diff_peers`).
@@ -1000,6 +1156,8 @@ pub async fn acl(w: &mut World) -> anyhow::Result<()> {
     trunk(w).await?;
 
     nd_permit(w).await?;
+
+    rate_limit(w).await?;
 
     log("step 6: flowspec (#561): a drop rule ends the session, show counts it");
     // No cleanup: the runner resets the lab before the next unit (#1763).

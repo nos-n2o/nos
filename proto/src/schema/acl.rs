@@ -433,6 +433,18 @@ pub struct AclRule {
 
     #[serde(default)]
     #[garde(skip)]
+    #[cli(topic = AclRuleRateLimit, words = "rate-limit")]
+    /// Police what a `permit` rule matches to this rate in bits per second (#2064), per interface and direction; the excess is dropped.
+    pub rate_limit: Option<u64>,
+
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = AclRuleRateLimitBurst, words = "burst")]
+    /// Burst of `rate-limit` in bytes; unset is one second of rate, at least 16 KiB.
+    pub rate_limit_burst: Option<u32>,
+
+    #[serde(default)]
+    #[garde(skip)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[cli(topic = AclRuleNextHop, words = "next-hop")]
     /// Policy-based routing (#1790): a permitted packet is forwarded to this
@@ -606,6 +618,20 @@ fn valid_rule(r: &AclRule) -> Result<(), &'static str> {
             None | Some(AclEthertype::Ipv4 | AclEthertype::Ipv6)
         ) {
             return Err("next-hop and routing-table route IP packets only");
+        }
+    }
+    if r.rate_limit_burst.is_some() && r.rate_limit.is_none() {
+        return Err("burst needs rate-limit");
+    }
+    if let Some(rate) = r.rate_limit {
+        if r.action != AclAction::Permit {
+            return Err("rate-limit needs action permit");
+        }
+        if rate < 8 {
+            return Err("rate-limit is at least 8 bit/s");
+        }
+        if r.rate_limit_burst == Some(0) {
+            return Err("burst is at least 1 byte");
         }
     }
     Ok(())
@@ -981,6 +1007,38 @@ mod tests {
         }));
         assert!(ok(|r| r.protocol = Some(AclProtocol::Number(89))));
         assert!(ok(|_| {}));
+    }
+
+    /// #2064: `rate-limit` is a permit of at least 8 bit/s; `burst` needs it.
+    #[test]
+    fn rate_limit_rules() {
+        let permit = |r: &mut AclRule| r.action = AclAction::Permit;
+        assert!(ok(|r| {
+            permit(r);
+            r.rate_limit = Some(8);
+        }));
+        assert!(ok(|r| {
+            permit(r);
+            r.rate_limit = Some(800_000);
+            r.rate_limit_burst = Some(20_000);
+        }));
+        assert!(!ok(|r| r.rate_limit = Some(800_000)), "deny");
+        assert!(!ok(|r| {
+            permit(r);
+            r.rate_limit = Some(7);
+        }));
+        assert!(
+            !ok(|r| {
+                permit(r);
+                r.rate_limit_burst = Some(1000);
+            }),
+            "burst without a rate"
+        );
+        assert!(!ok(|r| {
+            permit(r);
+            r.rate_limit = Some(80);
+            r.rate_limit_burst = Some(0);
+        }));
     }
 
     /// #1790: a PBR rule is a permit, its next hop in the rule's family and
