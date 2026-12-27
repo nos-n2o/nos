@@ -94,13 +94,35 @@ pub(super) fn evpn_rejected(
 
 /// Registers a Type-2 route's `(VNI, MAC)` as a mobility candidate (nothing
 /// for other route types).
-pub(super) fn register_mobility(mac_mobility: &mut MacMobility, route: &EvpnRoute) {
+///
+/// One PE's route reaches a client from every reflector, and a late older
+/// copy must not set the PE's sequence back (#2057): the sequence registered
+/// is the highest among the copies of `from`'s other keys and peers with the
+/// same VTEP, and this one. A copy that replaces its own earlier one
+/// (`from`, same key) is not counted: a PE that restarted may start lower.
+pub(super) fn register_mobility(
+    mac_mobility: &mut MacMobility,
+    table: &super::evpn_in::EvpnIn,
+    from: IpAddr,
+    route: &EvpnRoute,
+) {
     if let Some((vni, tag, mac, esi)) = mobility_key(&route.nlri, &route.extended_communities) {
-        let (seq, sticky) = route
-            .extended_communities
-            .iter()
-            .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
-            .unwrap_or((0, false));
+        let seq_of = |ecs: &[u64]| {
+            ecs.iter()
+                .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
+                .unwrap_or((0, false))
+        };
+        let (mut seq, sticky) = seq_of(&route.extended_communities);
+        let key = route.nlri.route_key();
+        for (peer, other) in table.members(&super::EvpnGroup::Mac { tag, mac }) {
+            if (peer, other.nlri.route_key()) != (from, key.clone())
+                && other.vtep() == route.vtep()
+                && mobility_key(&other.nlri, &other.extended_communities)
+                    .is_some_and(|(v, ..)| v == vni)
+            {
+                seq = seq.max(seq_of(&other.extended_communities).0);
+            }
+        }
         mac_mobility.candidate(
             vni,
             tag,
@@ -193,7 +215,7 @@ pub(super) fn learn_evpn(
         if let Some(reason) = nlri.ext_malformed(&route.extended_communities) {
             warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt = "evpn-route-not-imported", "evpn route kept but not imported (RFC 9251 §9.5)");
         }
-        register_mobility(mac_mobility, &route);
+        register_mobility(mac_mobility, table, from, &route);
         if table.insert(from, nlri.route_key(), route.clone()) != Some(route.clone()) {
             if let Some(h) = bmp {
                 h.evpn_post(from, nlri, Some(&route));

@@ -594,7 +594,7 @@ impl BgpRib {
             warn!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-rejected-by-import-policy", "evpn route rejected by import policy");
         } else {
             self.retained.take_evpn(peer, k);
-            register_mobility(&mut self.mac_mobility, &route);
+            register_mobility(&mut self.mac_mobility, &self.evpn_adj_rib_in, peer, &route);
             macs.extend(evpn_mac_key(nlri).map(|(vni, tag, mac, _)| (vni, tag, mac)));
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, Some(&route));

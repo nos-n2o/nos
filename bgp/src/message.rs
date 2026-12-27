@@ -5639,6 +5639,21 @@ mod tests {
         assert!(is_valid_bgp_identifier(Ipv4Addr::new(10, 0, 0, 1)));
     }
 
+    /// #2057: the attribute survives as received (flags octet, any tunnel
+    /// type) for a reflector, next to its decoded ingress-replication form.
+    #[test]
+    fn pmsi_tunnel_is_kept_raw_for_reflection() {
+        let mut update = as_path_update(vec![65001]);
+        let raw = Bytes::from_static(&[1, 2, 0, 0, 0, 9, 9, 9, 9]);
+        update.attributes.as_mut().unwrap().pmsi_raw = Some(raw.clone());
+        let BgpMessage::Update(got) = roundtrip(BgpMessage::Update(update)) else {
+            panic!("not an UPDATE")
+        };
+        let a = got.attributes.unwrap();
+        // Tunnel type 2 does not decode, but its bytes survive.
+        assert_eq!((a.pmsi, a.pmsi_raw), (None, Some(raw)));
+    }
+
     #[test]
     fn pmsi_tunnel_round_trips_and_other_tunnel_types_are_ignored() {
         let p = Pmsi {

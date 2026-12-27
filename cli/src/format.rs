@@ -2107,8 +2107,8 @@ fn render_bgp_evpn_lines_raw(routes: &[EvpnRouteSummary]) -> String {
                 .tunnel_endpoint
                 .map_or_else(String::new, |t| format!(" tunnel {t}"));
             let mut line = format!(
-                " {} from {} next-hop {}{tunnel} {} [{}] local-pref {} communities [{}]",
-                if r.best { ">" } else { " " },
+                "{}from {} next-hop {}{tunnel} {} [{}] local-pref {} communities [{}]",
+                if r.best { "> " } else { "  " },
                 r.peer,
                 r.next_hop,
                 r.route,
@@ -3912,7 +3912,7 @@ mod tests {
             ..route
         };
         let out = render_bgp_evpn_lines(&[reflected]);
-        assert!(out.starts_with(" > from 10.0.0.2"), "{out}");
+        assert!(out.starts_with("> from 10.0.0.2"), "{out}");
         assert!(
             out.ends_with(" as-path [65001] originator-id 1.1.1.1 cluster-list [2.2.2.2]"),
             "{out}"

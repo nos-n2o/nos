@@ -595,6 +595,35 @@ fn evpn_local_routes_follow_membership_but_type_4_is_never_filtered() {
     );
 }
 
+/// #2057: a reflected EVPN route follows the receiver's RT membership too;
+/// a Type 4 is never held back.
+#[test]
+fn a_reflected_evpn_route_follows_membership() {
+    let mut rib = new_rib_with_identity(65000, v4("1.1.1.1"), v4("9.9.9.9"));
+    let mut src = reg(&mut rib, "10.0.0.9", true, true, rtc_afs());
+    let _ = recv_all(&mut src);
+    let mut obs = reg(&mut rib, EBGP, true, true, rtc_afs());
+    let _ = recv_all(&mut obs);
+    let rd = [0, 0, 0xfd, 0xe8, 0, 0, 0, 1];
+    let imet = EvpnNlri::InclusiveMulticast {
+        rd,
+        tag: 0,
+        origin: addr("192.0.2.9"),
+    };
+    let mut u = evpn_reach(vec![imet], vec![]);
+    u.attributes.as_mut().unwrap().extended_communities = vec![RT];
+    rib.handle_update(addr("10.0.0.9"), true, v4("10.0.0.9"), &u, &nos_rpl::ACCEPT_ALL);
+    let evpns = |rx: &mut mpsc::Receiver<OutboundUpdate>| {
+        recv_all(rx)
+            .iter()
+            .filter(|u| matches!(u, OutboundUpdate::AnnounceEvpn(_)))
+            .count()
+    };
+    assert_eq!(evpns(&mut obs), 0, "no membership, nothing");
+    feed_rtc(&mut rib, vec![exact(RT)]);
+    assert_eq!(evpns(&mut obs), 1);
+}
+
 #[test]
 fn the_max_prefix_count_includes_membership() {
     let (mut rib, _rx) = setup();
