@@ -325,13 +325,13 @@ impl BgpRib {
     /// the policy now refuses is withdrawn and a newly accepted one
     /// announced; an identical one sends nothing. (`resend_all` re-announces
     /// only and never withdraws.) While deferring only the policies are
-    /// swapped: the end-of-deferral initial update covers the rest. EVPN has
-    /// no export policy.
+    /// swapped: the end-of-deferral initial update covers the rest.
     pub fn reexport_peer(
         &mut self,
         peer: IpAddr,
         unicast: Arc<CompiledPolicy>,
         flowspec: Option<Arc<CompiledPolicy>>,
+        evpn: Option<Arc<CompiledPolicy>>,
     ) {
         if !self.peer_outboxes.contains_key(&peer) {
             return;
@@ -381,6 +381,7 @@ impl BgpRib {
             Some(p) => self.flowspec_export.insert(peer, p),
             None => self.flowspec_export.remove(&peer),
         };
+        self.set_peer_evpn_export_policy(peer, evpn);
         if deferring {
             return;
         }
@@ -436,6 +437,7 @@ impl BgpRib {
         for k in vpn {
             self.sync_vpn_to(peer, &k, false);
         }
+        self.reexport_evpn(peer);
         let mut vpn_flow = self.vpn_flow_keys_where(|_| true);
         vpn_flow.extend(
             self.vpn_flow_adj_rib_out
@@ -543,7 +545,7 @@ impl BgpRib {
                 }
             }
         }
-        self.settle_mobility();
+        self.settle_evpn();
         count
     }
 
@@ -867,7 +869,7 @@ impl BgpRib {
                 self.evpn_adj_rib_in.insert(peer, key, route);
             }
         }
-        self.settle_mobility();
+        self.settle_evpn();
     }
 
     /// The VPN part of `llgr_mark`.
@@ -986,7 +988,7 @@ impl BgpRib {
             for EvpnRoute { nlri, .. } in routes.values() {
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
-            self.settle_mobility();
+            self.settle_evpn();
         }
         let (keep, drop): (Vec<_>, Vec<_>) = self
             .flowspec_adj_rib_in

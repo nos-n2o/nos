@@ -567,6 +567,10 @@ pub struct PathAttributes {
     /// RFC 6514 §5 PMSI Tunnel — carried on EVPN Type-3 routes (RFC 8365
     /// §8.2.1), which is where the VNI of an inclusive multicast route lives.
     pub pmsi: Option<Pmsi>,
+    /// The PMSI Tunnel attribute exactly as received (flags octet, any
+    /// tunnel type): a reflector re-sends it verbatim (#2057). `pmsi` is its
+    /// decoded ingress-replication form.
+    pub pmsi_raw: Option<Bytes>,
     /// RFC 4271 §5.1.6 `ATOMIC_AGGREGATE` — only ever preserved in transit.
     pub atomic_aggregate: bool,
     /// RFC 4271 §5.1.7 `AGGREGATOR` (`AS4_AGGREGATOR` merged in, RFC 6793).
@@ -1745,6 +1749,7 @@ struct ParsedAttributes {
     large_communities: Vec<(u32, u32, u32)>,
     ipv6_extended_communities: Vec<[u8; 20]>,
     pmsi: Option<Pmsi>,
+    pmsi_raw: Option<Bytes>,
     atomic_aggregate: bool,
     aggregator: Option<Aggregator>,
     otc: Option<u32>,
@@ -1956,7 +1961,10 @@ fn parse_one_attribute(
             };
             acc.out.otc = Some(u32::from_be_bytes(v));
         }
-        ATTR_PMSI_TUNNEL => acc.out.pmsi = decode_pmsi(value),
+        ATTR_PMSI_TUNNEL => {
+            acc.out.pmsi = decode_pmsi(value);
+            acc.out.pmsi_raw = Some(Bytes::copy_from_slice(value));
+        }
         ATTR_MP_REACH_NLRI => acc
             .out
             .mp_reach
@@ -2751,6 +2759,7 @@ fn parse_update(
                     large_communities: parsed.large_communities,
                     ipv6_extended_communities: parsed.ipv6_extended_communities,
                     pmsi: parsed.pmsi,
+                    pmsi_raw: parsed.pmsi_raw,
                     atomic_aggregate: parsed.atomic_aggregate,
                     aggregator: parsed.aggregator,
                     otc: parsed.otc,
@@ -3064,12 +3073,18 @@ fn encode_attributes(update: &UpdateMessage, two_octet_as: bool) -> Vec<u8> {
     if let Some(attrs) = &update.attributes {
         encode_path_attrs(&mut out, attrs, !update.nlri.is_empty(), two_octet_as);
     }
-    if let Some(pmsi) = update.attributes.as_ref().and_then(|a| a.pmsi.as_ref()) {
+    if let Some(a) = update.attributes.as_ref()
+        && let Some(value) = a
+            .pmsi_raw
+            .as_deref()
+            .map(<[u8]>::to_vec)
+            .or_else(|| a.pmsi.as_ref().map(encode_pmsi))
+    {
         encode_attribute(
             &mut out,
             ATTR_FLAG_OPTIONAL_TRANSITIVE,
             ATTR_PMSI_TUNNEL,
-            &encode_pmsi(pmsi),
+            &value,
         );
     }
     out
@@ -3233,6 +3248,7 @@ mod tests {
                 large_communities: vec![],
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
             }),
             mp_reach: vec![],
             mp_unreach: vec![],
@@ -4083,6 +4099,7 @@ mod tests {
             large_communities: vec![],
             ipv6_extended_communities: Vec::new(),
             pmsi: None,
+            pmsi_raw: None,
         }
     }
 
@@ -4125,6 +4142,7 @@ mod tests {
                 large_communities: vec![(65000, 1, 1)],
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
                 ..attrs(vec![65001], Some(200))
             }),
             ..empty_update()
@@ -5297,6 +5315,7 @@ mod tests {
                 large_communities: vec![],
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
             })
         );
     }
@@ -6137,6 +6156,7 @@ mod shutdown_message_tests {
             large_communities: vec![],
             ipv6_extended_communities: vec![],
             pmsi: None,
+            pmsi_raw: None,
             atomic_aggregate: false,
             aggregator: None,
             otc: None,

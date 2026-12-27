@@ -196,9 +196,10 @@ pub struct PeerSlot {
     counters: crate::counters::PeerCounters,
 }
 
-/// A peer's (unicast/VPN, Flowspec) export policies.
+/// A peer's (unicast/VPN, Flowspec, EVPN) export policies.
 pub type ExportPolicies = (
     Arc<nos_rpl::CompiledPolicy>,
+    Option<Arc<nos_rpl::CompiledPolicy>>,
     Option<Arc<nos_rpl::CompiledPolicy>>,
 );
 
@@ -238,6 +239,7 @@ impl PeerSlot {
             export: std::sync::Mutex::new((
                 peer.export_policy.clone(),
                 peer.flowspec_export_policy.clone(),
+                peer.evpn_export_policy.clone(),
             )),
             soft_reconfig: std::sync::atomic::AtomicBool::new(peer.soft_reconfiguration_inbound),
             refresh_caps: std::sync::atomic::AtomicU8::new(0),
@@ -804,6 +806,7 @@ mod tests {
             evpn_import_policy: None,
             flowspec_import_policy: None,
             flowspec_export_policy: None,
+            evpn_export_policy: None,
             enforce_first_as: true,
             flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
             shutdown: None,

@@ -547,6 +547,22 @@ pub enum BgpPeerGroupOp {
         /// Name of the BGP peer group this op targets.
         name: String,
     },
+    /// Sets the EVPN export policy of the BGP peer group to `evpn_export_policy`.
+    SetEvpnExportPolicy {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// Name of the policy applied to EVPN routes sent to the peer.
+        evpn_export_policy: String,
+    },
+    /// Clears the EVPN export policy of the BGP peer group.
+    ClearEvpnExportPolicy {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+    },
     /// Sets the first-AS check of the BGP peer group (see `BgpPeerGroup::enforce_first_as`).
     SetEnforceFirstAs {
         /// Name of the BGP instance owning the target.
@@ -666,6 +682,8 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::ClearExportPolicy { .. }
             | BgpPeerGroupOp::SetEvpnImportPolicy { .. }
             | BgpPeerGroupOp::ClearEvpnImportPolicy { .. }
+            | BgpPeerGroupOp::SetEvpnExportPolicy { .. }
+            | BgpPeerGroupOp::ClearEvpnExportPolicy { .. }
             | BgpPeerGroupOp::SetEnforceFirstAs { .. }
             | BgpPeerGroupOp::ClearEnforceFirstAs { .. } => self.apply_part3(config),
             BgpPeerGroupOp::SetFlowspecPolicy {
@@ -714,6 +732,7 @@ impl BgpPeerGroupOp {
                         import_policy: None,
                         export_policy: None,
                         evpn_import_policy: None,
+                        evpn_export_policy: None,
                         enforce_first_as: None,
                         flowspec_validation: crate::schema::BgpFlowspecValidation::default(),
                         flowspec_import_policy: None,
@@ -1185,6 +1204,19 @@ impl BgpPeerGroupOp {
                 find_group_mut(config, instance, name)?.evpn_import_policy = None;
                 Ok(())
             }
+            BgpPeerGroupOp::SetEvpnExportPolicy {
+                instance,
+                name,
+                evpn_export_policy,
+            } => {
+                find_group_mut(config, instance, name)?.evpn_export_policy =
+                    Some(evpn_export_policy.clone());
+                Ok(())
+            }
+            BgpPeerGroupOp::ClearEvpnExportPolicy { instance, name } => {
+                find_group_mut(config, instance, name)?.evpn_export_policy = None;
+                Ok(())
+            }
             _ => unreachable!("routed by `apply`"),
         }
     }
@@ -1291,6 +1323,7 @@ mod tests {
             import_policy: None,
             export_policy: None,
             evpn_import_policy: None,
+            evpn_export_policy: None,
             enforce_first_as: None,
             flowspec_validation: crate::schema::BgpFlowspecValidation::default(),
             flowspec_import_policy: None,
@@ -1617,6 +1650,31 @@ mod tests {
         assert_eq!(g.flowspec_import_policy, None);
         assert_eq!(g.flowspec_export_policy.as_deref(), Some("out"));
         assert!(op(true, None).apply(&mut config_with(vec![])).is_err());
+    }
+
+    #[test]
+    fn set_and_clear_evpn_export_policy() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        BgpPeerGroupOp::SetEvpnExportPolicy {
+            instance: "r1".to_string(),
+            name: "pg1".to_string(),
+            evpn_export_policy: "rt-only".to_string(),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        assert_eq!(
+            cfg.bgp_instances[0].peer_groups[0]
+                .evpn_export_policy
+                .as_deref(),
+            Some("rt-only")
+        );
+        BgpPeerGroupOp::ClearEvpnExportPolicy {
+            instance: "r1".to_string(),
+            name: "pg1".to_string(),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.bgp_instances[0].peer_groups[0].evpn_export_policy, None);
     }
 
     #[test]

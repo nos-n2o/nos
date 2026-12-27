@@ -821,6 +821,10 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Filter the EVPN routes this peer-group's peers send us through a routing policy.",
             "Names a policy-definition applied to every EVPN route (types 1, 2, 3 and 5) received from this peer-group's peers; a rejected route is dropped as if withdrawn. Match on route targets with `this.bgp.extended_communities.contains(...)`. Only accept/reject counts: attribute rewrites are ignored. Ethernet-segment routes (type 4) are never filtered. Unlike import-policy, unset accepts every EVPN route.",
         ),
+        Topic::BgpPeerGroupEvpnExportPolicy => (
+            "Filter the EVPN routes we send this peer-group's peers through a routing policy.",
+            "Names a policy-definition applied to every EVPN route (local or received) sent to this peer-group's peers; a rejected route is withdrawn from them. Unset, local routes and iBGP-reflected routes go out unfiltered, and a received route is neither passed to nor from an eBGP peer. Set, a received route also crosses an eBGP session (the next hop stays the VTEP). Only accept/reject and standard and large communities count: other rewrites are ignored. Ethernet-segment (type 4) and multicast sync (type 7 and 8) routes bypass it. Changing it takes effect without a session reset.",
+        ),
         Topic::BgpPeerGroupEnforceFirstAs => (
             "Require the first AS of a received AS_PATH to be the peer's AS.",
             "On by default for eBGP (RFC 4271 section 6.3): an UPDATE whose AS_PATH does not start with the peer's AS is treated as a withdraw and logged. Set to false to accept such paths. A route-server-client peer-group is always exempt. iBGP and confederation peers are never checked.",

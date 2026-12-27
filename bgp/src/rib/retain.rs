@@ -505,7 +505,7 @@ impl BgpRib {
         for (vni, tag, mac) in macs {
             self.mac_mobility_recheck(vni, tag, mac);
         }
-        self.settle_mobility();
+        self.settle_evpn();
         if end >= pass.keys.len() {
             ChunkOutcome::Done
         } else {
@@ -599,7 +599,7 @@ impl BgpRib {
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, Some(&route));
             }
-            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
+            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.vtep(), local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
             self.evpn_adj_rib_in.insert(peer, k.clone(), route);
         }
     }

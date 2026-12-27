@@ -3356,6 +3356,10 @@ async fn bgp_evpn_and_flowspec_are_paged_per_instance_with_an_opaque_cursor() {
                 local_pref: 0,
                 communities: vec![0xFFFF_0000],
                 tunnel_endpoint: None,
+                best: false,
+                as_path: String::new(),
+                originator_id: None,
+                cluster_list: Vec::new(),
             }],
             next: after.is_none().then(|| EvpnRouteCursor {
                 peer,

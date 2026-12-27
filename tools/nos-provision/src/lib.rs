@@ -1056,6 +1056,10 @@ pub struct Args {
     /// (define it with `--policy-name`); unset leaves it as is (accept all).
     #[arg(long)]
     pub evpn_import_policy: Option<String>,
+    /// If set, points `--peer-group`'s EVPN export policy at this policy
+    /// (#2057); unset leaves it as is (local and iBGP-reflected routes only).
+    #[arg(long)]
+    pub evpn_export_policy: Option<String>,
     /// If set, points `--peer-group`'s Flowspec import policy at this policy;
     /// unset leaves it as is (accept all).
     #[arg(long)]
@@ -4170,6 +4174,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 instance: args.bgp_instance.clone(),
                 name: args.peer_group.clone(),
                 evpn_import_policy: policy.clone(),
+            },
+        ));
+    }
+    if let Some(policy) = &args.evpn_export_policy {
+        ops.push(ConfigOp::BgpPeerGroup(
+            BgpPeerGroupOp::SetEvpnExportPolicy {
+                instance: args.bgp_instance.clone(),
+                name: args.peer_group.clone(),
+                evpn_export_policy: policy.clone(),
             },
         ));
     }
@@ -7389,6 +7402,16 @@ mod tests {
                 }),
             );
         }
+    }
+
+    #[test]
+    fn evpn_export_policy_flag_sets_the_peer_group_policy() {
+        let ops = ops(&["--evpn-export-policy", "rt-only"]).unwrap();
+        assert!(ops.iter().any(|o| matches!(
+            o,
+            ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetEvpnExportPolicy { evpn_export_policy, .. })
+                if evpn_export_policy == "rt-only"
+        )));
     }
 
     #[test]

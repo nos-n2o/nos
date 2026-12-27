@@ -89,10 +89,10 @@ impl Backlog {
                 }
             }
             OutboundUpdate::AnnounceEvpn(adv) => {
-                self.evpns.insert(adv.nlri);
+                self.evpns.insert(adv.nlri.route_key());
             }
             OutboundUpdate::WithdrawEvpn(nlri) => {
-                self.evpns.insert(nlri);
+                self.evpns.insert(nlri.route_key());
             }
             OutboundUpdate::AnnounceFlowspec(adv) => {
                 self.flows.insert((adv.family, adv.nlri));

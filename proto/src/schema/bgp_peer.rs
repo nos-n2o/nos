@@ -129,6 +129,7 @@ mod tests {
             import_policy: None,
             export_policy: None,
             evpn_import_policy: None,
+            evpn_export_policy: None,
             enforce_first_as: None,
             flowspec_validation: crate::schema::BgpFlowspecValidation::default(),
             flowspec_import_policy: None,

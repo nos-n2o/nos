@@ -133,6 +133,8 @@ topics! {
     BgpPeerGroupExportPolicy,
     /// `BgpPeerGroup.evpn_import_policy`
     BgpPeerGroupEvpnImportPolicy,
+    /// `BgpPeerGroup.evpn_export_policy`
+    BgpPeerGroupEvpnExportPolicy,
     /// `BgpPeerGroup.enforce_first_as`
     BgpPeerGroupEnforceFirstAs,
     /// `BgpPeerGroup.flowspec_validation`

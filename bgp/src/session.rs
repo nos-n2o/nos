@@ -138,6 +138,9 @@ pub struct ResolvedPeer {
     /// every rule (`BgpRib::set_peer_flowspec_policies`).
     pub flowspec_import_policy: Option<Arc<nos_rpl::CompiledPolicy>>,
     pub flowspec_export_policy: Option<Arc<nos_rpl::CompiledPolicy>>,
+    /// The peer-group's EVPN export policy (#2057); `None`: local and
+    /// iBGP-reflected routes only (`BgpRib::set_peer_evpn_export_policy`).
+    pub evpn_export_policy: Option<Arc<nos_rpl::CompiledPolicy>>,
     /// Effective administrative shutdown (the peer's own, else its
     /// peer-group's): no session is opened or accepted while set.
     pub shutdown: Option<BgpShutdown>,
@@ -1284,7 +1287,7 @@ impl SessionManager {
                     peer,
                     route_type: route.nlri.route_type(),
                     route: route.nlri.to_string(),
-                    next_hop: route.next_hop,
+                    next_hop: route.vtep(),
                     extended_communities: route
                         .extended_communities
                         .iter()
@@ -1293,6 +1296,10 @@ impl SessionManager {
                     local_pref: route.local_pref,
                     communities: route.communities.clone(),
                     tunnel_endpoint: route.pmsi.map(|p| p.tunnel_ip),
+                    best: rib.evpn_is_best(peer, &route.nlri.route_key()),
+                    as_path: route.route.as_path.to_string(),
+                    originator_id: route.route.originator_id,
+                    cluster_list: route.route.cluster_list.to_vec(),
                 })
             },
             nos_proto::page::wire_len,
@@ -2025,10 +2032,12 @@ impl SessionManager {
             let export_changed = current.get(&addr).is_some_and(|c| {
                 c.export_policy != peer.export_policy
                     || c.flowspec_export_policy != peer.flowspec_export_policy
+                    || c.evpn_export_policy != peer.evpn_export_policy
             });
             slot.set_export_policies((
                 peer.export_policy.clone(),
                 peer.flowspec_export_policy.clone(),
+                peer.evpn_export_policy.clone(),
             ));
             if let Some(task) = tasks.get_mut(&addr) {
                 task.peer = peer;
@@ -2037,9 +2046,9 @@ impl SessionManager {
                 continue; // the next session retains from its first UPDATE
             }
             if export_changed {
-                let (unicast, flowspec) = slot.export_policies();
+                let (unicast, flowspec, evpn) = slot.export_policies();
                 let mut rib = self.bgp_rib.lock().await;
-                rib.reexport_peer(addr, unicast, flowspec);
+                rib.reexport_peer(addr, unicast, flowspec, evpn);
                 info!(peer = %addr, kind = "export", evt = "policy-changed-in-place", "policy changed in place");
             }
             match kind {
@@ -2597,6 +2606,8 @@ fn reapply_kind(running: &ResolvedPeer, wanted: &ResolvedPeer) -> Option<Reapply
     same.export_policy.clone_from(&wanted.export_policy);
     same.flowspec_export_policy
         .clone_from(&wanted.flowspec_export_policy);
+    same.evpn_export_policy
+        .clone_from(&wanted.evpn_export_policy);
     if same != *wanted {
         return None;
     }
@@ -2784,6 +2795,7 @@ mod tests {
             large_communities: vec![],
             ipv6_extended_communities: vec![],
             pmsi: None,
+            pmsi_raw: None,
         };
         let update = crate::message::UpdateMessage {
             withdrawn_routes: vec![],
@@ -2940,6 +2952,7 @@ mod tests {
                 large_communities: vec![],
                 ipv6_extended_communities: vec![],
                 pmsi: None,
+                pmsi_raw: None,
             }),
             mp_reach: vec![mp],
             mp_unreach: vec![],
@@ -3066,6 +3079,7 @@ mod tests {
             evpn_import_policy: None,
             flowspec_import_policy: None,
             flowspec_export_policy: None,
+            evpn_export_policy: None,
             enforce_first_as: true,
             flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
             shutdown: None,
@@ -3736,8 +3750,11 @@ mod tests {
         flow.flowspec_import_policy = Some(deny.clone());
         assert_eq!(reapply(&a, &flow), (false, Some(Reapply::Policy)));
         let mut export = a.clone();
-        export.flowspec_export_policy = Some(deny);
+        export.flowspec_export_policy = Some(deny.clone());
         assert_eq!(reapply(&a, &export), (false, Some(Reapply::Export)));
+        let mut evpn_export = a.clone();
+        evpn_export.evpn_export_policy = Some(deny);
+        assert_eq!(reapply(&a, &evpn_export), (false, Some(Reapply::Export)));
         // Without the flag an import change is a route refresh.
         let mut off = flagged(false, false);
         let mut off_evpn = off.clone();

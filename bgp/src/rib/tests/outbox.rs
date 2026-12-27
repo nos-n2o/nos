@@ -171,10 +171,10 @@ fn apply_evpn(rx: &mut mpsc::Receiver<OutboundUpdate>, model: &mut EvpnModel, ca
     for u in got {
         match u {
             OutboundUpdate::AnnounceEvpn(a) => {
-                model.insert(a.nlri.clone(), a);
+                model.insert(a.nlri.route_key(), a);
             }
             OutboundUpdate::WithdrawEvpn(n) => {
-                model.remove(&n);
+                model.remove(&n.route_key());
             }
             _ => {}
         }

@@ -172,18 +172,14 @@ fn type2_carries_its_esi_and_moving_onto_a_segment_withdraws_the_old_nlri() {
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(mac_route(1)));
     let _ = recv_all(&mut rx);
 
-    // Same key, now on a segment: the old (ESI 0) NLRI goes, the new one comes.
+    // Same key, now on a segment: one implicit replace, no withdrawal (#2057).
     let mut on_es = mac_route(1);
     on_es.esi = esi;
     rib.apply_evpn_local("bd1", nos_proto::EvpnUpdate::Add(on_es));
     let updates = recv_all(&mut rx);
-    assert_eq!(updates.len(), 2, "{updates:?}");
+    assert_eq!(updates.len(), 1, "{updates:?}");
     assert!(matches!(
         &updates[0],
-        OutboundUpdate::WithdrawEvpn(EvpnNlri::MacIp { esi, .. }) if *esi == [0; 10]
-    ));
-    assert!(matches!(
-        &updates[1],
         OutboundUpdate::AnnounceEvpn(a) if matches!(a.nlri, EvpnNlri::MacIp { esi: e, .. } if e == esi)
     ));
 }
@@ -553,7 +549,7 @@ fn evpn_routes_are_stored_per_peer_withdrawn_and_cleared_on_disconnect() {
     let routes = rib.evpn_routes();
     assert_eq!(routes.len(), 2);
     assert_eq!(routes[0].0, peer);
-    assert_eq!(routes[0].2.next_hop, addr("192.0.2.1"));
+    assert_eq!(routes[0].2.vtep(), addr("192.0.2.1"));
     assert_eq!(
         routes[0].2.extended_communities,
         vec![0x0002_fde8_0000_2710]
@@ -916,14 +912,7 @@ fn evpn_mcast_routes_are_held_pushed_and_malformed_ones_withdraw() {
 /// ES-Import RT) while it does drop a Type 6.
 #[test]
 fn evpn_import_policy_bypasses_types_7_and_8() {
-    let route = |nlri| EvpnRoute {
-        nlri,
-        next_hop: addr("192.0.2.1"),
-        pmsi: None,
-        extended_communities: vec![],
-        communities: vec![],
-        local_pref: 100,
-    };
+    let route = |nlri| EvpnRoute::test(nlri, addr("192.0.2.1"));
     let from = addr("10.0.0.1");
     let p = &nos_rpl::DENY_ALL;
     assert!(!adj_in::evpn_rejected(

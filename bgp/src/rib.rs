@@ -108,6 +108,7 @@ mod changes;
 mod decision;
 mod default_originate;
 mod evpn_in;
+mod evpn_loc;
 mod evpn_out;
 mod flowspec_out;
 mod flowspec_validate;
@@ -126,7 +127,7 @@ mod vpn_in;
 mod vpn_out;
 pub use changes::{Changes, Drained};
 pub use evpn_in::EvpnGroup;
-pub use evpn_out::{feeds as evpn_feeds, AdvertisedEvpn, EvpnDrained, EvpnSource};
+pub use evpn_out::{feeds as evpn_feeds, AdvertisedEvpn, EvpnAttrs, EvpnDrained, EvpnSource};
 pub use flowspec_out::{AdvertisedFlowspec, FlowDrain, FlowMark};
 #[cfg(test)]
 pub use outbox::test_channel;
@@ -479,24 +480,64 @@ pub(crate) type VpnFlowCopy = (VpnFlowKey, u32);
 /// What one peer was sent of one SAFI 134 rule, by source copy (peer, path id).
 type SentVpnFlows = HashMap<(IpAddr, u32), AdvertisedFlowspec>;
 
-/// One received EVPN route's attributes — `Adj-RIB-In` content, nothing derived.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One EVPN route's attributes (#2057): a received copy of `Adj-RIB-In`, or a
+/// local one in `evpn_local_idx`. Derefs to its [`RibRoute`], the candidate of
+/// `evpn_loc`'s selection: `local_pref` is the received iBGP value (0 when
+/// RFC 8326 demoted it), `next_hop` the VTEP, `extended_communities` the raw
+/// received list.
+#[derive(Debug, Clone, PartialEq)]
 pub struct EvpnRoute {
     /// The NLRI as last received; the table key is its `route_key`, so the
     /// labels and ESI live here.
     pub nlri: EvpnNlri,
-    pub next_hop: IpAddr,
+    pub route: RibRoute,
     /// A Type-3 route's ingress-replication PMSI Tunnel attribute (VNI and
     /// tunnel endpoint), when it had one; other tunnel types decode to `None`.
     pub pmsi: Option<crate::message::Pmsi>,
-    /// Raw 8-byte extended communities (Route Targets, Encapsulation, MAC
-    /// Mobility, ...), exactly as received.
-    pub extended_communities: Vec<u64>,
-    /// Standard communities, after RFC 8326 tagging.
-    pub communities: Vec<u32>,
-    /// `DEFAULT_LOCAL_PREF`, or 0 when RFC 8326 demoted it; ranks copies at
-    /// push time (`evpn_push_snapshot`).
-    pub local_pref: u32,
+    /// The PMSI Tunnel attribute as received, flags and tunnel type kept.
+    pub pmsi_raw: Option<bytes::Bytes>,
+    /// RFC 5701 communities, passed on as received.
+    pub ipv6_extended_communities: Vec<[u8; 20]>,
+}
+
+impl std::ops::Deref for EvpnRoute {
+    type Target = RibRoute;
+    fn deref(&self) -> &RibRoute {
+        &self.route
+    }
+}
+
+impl std::ops::DerefMut for EvpnRoute {
+    fn deref_mut(&mut self) -> &mut RibRoute {
+        &mut self.route
+    }
+}
+
+#[cfg(test)]
+impl EvpnRoute {
+    /// A route as `learn_evpn` stores it, for tests.
+    pub(crate) fn test(nlri: EvpnNlri, next_hop: IpAddr) -> Self {
+        Self {
+            nlri,
+            route: RibRoute {
+                next_hop: Some(next_hop),
+                ..decision::redistributed_route()
+            },
+            pmsi: None,
+            pmsi_raw: None,
+            ipv6_extended_communities: Vec::new(),
+        }
+    }
+}
+
+impl EvpnRoute {
+    /// The VTEP: the route's BGP next hop.
+    #[must_use]
+    pub fn vtep(&self) -> IpAddr {
+        self.route
+            .next_hop
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+    }
 }
 
 /// One received VPN-IPv4/IPv6 path (RFC 4364) — `Adj-RIB-In` content, after
@@ -1059,7 +1100,19 @@ pub struct BgpRib {
     /// EVPN routes originated by each `nos-fdbd` (keyed by broadcast domain),
     /// and what was last announced to each peer — see `evpn_out`.
     evpn_local: HashMap<evpn_out::EvpnSource, HashMap<nos_proto::EvpnKey, nos_proto::EvpnRoute>>,
+    /// What each peer was last sent, by `EvpnNlri::route_key`.
     evpn_adj_rib_out: HashMap<IpAddr, HashMap<EvpnNlri, AdvertisedEvpn>>,
+    /// The EVPN Loc-RIB (#2057): per route key, which copy won. It holds no
+    /// route: the winner is read back from `evpn_adj_rib_in` or
+    /// `evpn_local_idx`. The feeds to `nos-fdbd`/`nos-ribd` do not read it.
+    evpn_loc: HashMap<EvpnNlri, RouteOrigin>,
+    /// The local routes that hold their MAC (not frozen), by route key.
+    evpn_local_idx: HashMap<EvpnNlri, EvpnRoute>,
+    /// Keys selected so far: the cost assertion of the tests (one route
+    /// change selects one key).
+    evpn_selects: u64,
+    /// Peers with an EVPN export policy (`set_peer_evpn_export_policy`).
+    evpn_export: HashMap<IpAddr, Arc<CompiledPolicy>>,
     /// Broadcast domains whose `redistribute from mac to bgp` names this
     /// instance — the ones `fdb_push_client` feeds received EVPN routes to.
     fdb_domains: Vec<String>,
@@ -1219,6 +1272,10 @@ impl BgpRib {
             redistribute_held: Vec::new(),
             evpn_local: HashMap::new(),
             evpn_adj_rib_out: HashMap::new(),
+            evpn_loc: HashMap::new(),
+            evpn_local_idx: HashMap::new(),
+            evpn_selects: 0,
+            evpn_export: HashMap::new(),
             fdb_domains: Vec::new(),
             evpn_tables: Vec::new(),
             redistribute_raw: HashMap::new(),
@@ -1524,7 +1581,7 @@ impl BgpRib {
             }
             !rejected
         });
-        self.settle_mobility();
+        self.settle_evpn();
         self.evpn_import.insert(peer, policy);
     }
 
@@ -2190,7 +2247,7 @@ impl BgpRib {
     pub fn mac_mobility_tick(&mut self) {
         // A forgotten (VNI, MAC) is held by nobody: its copies leave the
         // feeds (#1892).
-        self.settle_mobility();
+        self.settle_evpn();
         let (adj, local) = (&self.evpn_adj_rib_in, &self.evpn_local);
         let live = |&(vni, tag, mac): &(u32, u32, [u8; 6])| {
             let has = |nlri: &EvpnNlri| {
@@ -2308,7 +2365,7 @@ impl BgpRib {
                 info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-withdrawn", "evpn route withdrawn");
             }
         }
-        self.settle_mobility();
+        self.settle_evpn();
         let removed = self.adj_rib_in.remove(&peer);
         if let Some(routes) = removed {
             for prefix in routes.into_keys() {

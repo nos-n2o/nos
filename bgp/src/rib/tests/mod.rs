@@ -225,6 +225,7 @@ fn ebgp_update(nlri: Vec<&str>, as_path: Vec<u32>, next_hop: &str) -> UpdateMess
             large_communities: Vec::new(),
             ipv6_extended_communities: Vec::new(),
             pmsi: None,
+            pmsi_raw: None,
         }),
         mp_reach: vec![],
         mp_unreach: vec![],
@@ -316,6 +317,7 @@ fn update_with(
             large_communities: Vec::new(),
             ipv6_extended_communities: Vec::new(),
             pmsi: None,
+            pmsi_raw: None,
         }),
         ..empty_update()
     }

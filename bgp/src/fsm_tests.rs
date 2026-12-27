@@ -56,6 +56,7 @@ fn rpeer() -> ResolvedPeer {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -146,6 +147,7 @@ fn path_attrs(asn: u32) -> PathAttributes {
         large_communities: vec![],
         ipv6_extended_communities: Vec::new(),
         pmsi: None,
+        pmsi_raw: None,
     }
 }
 
@@ -705,6 +707,7 @@ fn markers_and_evpn_encode_per_family() {
             communities: Vec::new(),
             extended_communities: vec![1],
             pmsi: None,
+            extra: Default::default(),
         },
     )));
     let mp = &u.mp_reach[0];

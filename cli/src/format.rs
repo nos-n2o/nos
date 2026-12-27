@@ -2106,15 +2106,27 @@ fn render_bgp_evpn_lines_raw(routes: &[EvpnRouteSummary]) -> String {
             let tunnel = r
                 .tunnel_endpoint
                 .map_or_else(String::new, |t| format!(" tunnel {t}"));
-            format!(
-                "  from {} next-hop {}{tunnel} {} [{}] local-pref {} communities [{}]",
+            let mut line = format!(
+                " {} from {} next-hop {}{tunnel} {} [{}] local-pref {} communities [{}]",
+                if r.best { ">" } else { " " },
                 r.peer,
                 r.next_hop,
                 r.route,
                 r.extended_communities.join(" "),
                 r.local_pref,
                 nos_proto::bgp::fmt_communities(&r.communities)
-            )
+            );
+            if !r.as_path.is_empty() {
+                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" as-path [{}]", r.as_path));
+            }
+            if let Some(o) = r.originator_id {
+                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" originator-id {o}"));
+            }
+            if !r.cluster_list.is_empty() {
+                let l: Vec<String> = r.cluster_list.iter().map(ToString::to_string).collect();
+                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" cluster-list [{}]", l.join(" ")));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -3883,10 +3895,27 @@ mod tests {
             local_pref: 0,
             communities: vec![0xFFFF_0000, 0xFDE9_0064],
             tunnel_endpoint: Some("192.0.2.9".parse().unwrap()),
+            best: false,
+            as_path: String::new(),
+            originator_id: None,
+            cluster_list: Vec::new(),
         };
         assert_eq!(
-            render_bgp_evpn("r1", &[route]),
+            render_bgp_evpn("r1", std::slice::from_ref(&route)),
             "bgp instance r1:\n  from 10.0.0.2 next-hop 192.0.2.1 tunnel 192.0.2.9 [3]:[65000:1]:[0]:[192.0.2.1] [RT:65000:10000 encap:8] local-pref 0 communities [graceful-shutdown 65001:100]"
+        );
+        let reflected = EvpnRouteSummary {
+            best: true,
+            as_path: "65001".to_string(),
+            originator_id: Some("1.1.1.1".parse().unwrap()),
+            cluster_list: vec!["2.2.2.2".parse().unwrap()],
+            ..route
+        };
+        let out = render_bgp_evpn_lines(&[reflected]);
+        assert!(out.starts_with(" > from 10.0.0.2"), "{out}");
+        assert!(
+            out.ends_with(" as-path [65001] originator-id 1.1.1.1 cluster-list [2.2.2.2]"),
+            "{out}"
         );
     }
 
