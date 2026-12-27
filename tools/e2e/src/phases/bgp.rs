@@ -7048,7 +7048,7 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
         anyhow::ensure!(body.contains(want), "show bgp evpn lacks {want}: {body}");
     }
 
-    log("malformed routes are treated as withdrawn, the session stays up");
+    log("a Type 6 with bad flags is treated as withdrawn; a Type 7/8 without its EVI-RT is held, shown and not imported (RFC 9251 section 9.5 binds an importing PE, #2057); the session stays up");
     let malformed = |t: u8, grp: &str| {
         crate::events::RouteQ::keys(
             "evpn-route-malformed-treated-as-withdrawn",
@@ -7058,13 +7058,23 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
             ],
         )
     };
-    a.wait_n_route(&malformed(7, "232.2.2.2"), 0, 60).await?;
-    a.wait_n_route(&malformed(8, "232.3.3.3"), 0, 60).await?;
+    let unimported = |t: u8, grp: &str| {
+        crate::events::RouteQ::keys(
+            "evpn-route-not-imported",
+            [
+                format!("peer={IP_G} route_type={t} route=[{t}]"),
+                grp.to_string(),
+            ],
+        )
+    };
+    a.wait_n_route(&unimported(7, "232.2.2.2"), 0, 60).await?;
+    a.wait_n_route(&unimported(8, "232.3.3.3"), 0, 60).await?;
     a.wait_n_route(&malformed(6, "ff0e::9"), 0, 60).await?;
     let body = show().await?;
-    for gone in ["232.2.2.2", "232.3.3.3", "ff0e::9"] {
-        anyhow::ensure!(!body.contains(gone), "malformed {gone} is shown: {body}");
+    for held in ["232.2.2.2", "232.3.3.3"] {
+        anyhow::ensure!(body.contains(held), "{held} is not held: {body}");
     }
+    anyhow::ensure!(!body.contains("ff0e::9"), "malformed ff0e::9 is shown: {body}");
 
     log("an MP_UNREACH carrying other flags withdraws the held Type 6");
     a.wait_n_route(

@@ -204,6 +204,9 @@ pub(super) fn learn_evpn(
         if let Some(r) = retain.as_deref_mut() {
             r.remove(&nlri.route_key());
         }
+        if !super::evpn_loc::reflectable(nlri) {
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-type-not-reflected", "evpn route of an unknown type is held and shown but not reflected (RFC 7606 section 5.4)");
+        }
         // An unchanged re-announcement keeps its age (decision step 8).
         if let Some(old) = table.get(&from).and_then(|t| t.get(&nlri.route_key())) {
             let mut same = route.clone();

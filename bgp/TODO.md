@@ -16,7 +16,7 @@ Done features: `docs/protocols/bgp.md`. This list holds only what has no impleme
 - Multiple Labels capability (RFC 8277, code 8): `bgp/src/vpn/nlri.rs` sends `labels[0]` only.
 - Labeled unicast (#2063): graceful restart and route-refresh stale marking for SAFI 4; IPv6 labeled routes over an IPv4 next hop are not installed.
 - Dynamic peers: BFD and RFC 8326 graceful-shutdown knobs (`session.rs`, `reconcile::gs_knobs`).
-- EVPN: a Loc-RIB with best-path selection, and reflection of received EVPN routes (`docs/internals/bgp.md`, "EVPN").
+- EVPN: ADD-PATH (two PEs sharing an RD hide each other), reflection of unknown route types other than 9 and 11, an eBGP spine without `evpn-export-policy`.
 
 ## BMP
 

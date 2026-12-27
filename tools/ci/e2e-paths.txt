@@ -55,6 +55,7 @@ tools/e2e/src/phases/vrrp.rs vrrp
 tools/e2e/src/phases/srv6.rs multi-vpn
 tools/e2e/src/phases/evpn_srl.rs multi-evpn
 tools/e2e/src/phases/evpn_oism.rs multi-evpn
+tools/e2e/src/phases/evpn_reflector.rs multi-evpn
 tools/e2e/src/phases/l2_interop.rs interop
 tools/e2e/src/phases/l2_protect.rs drivers
 tools/e2e/src/phases/mirror.rs drivers

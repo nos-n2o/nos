@@ -87,7 +87,7 @@ fn domain(name: &str, vni: u32, rd: &str, addrs: &[&str], sbd: bool) -> Broadcas
 }
 
 /// `link` an untagged port of `dom` (its own switching profile).
-fn port(c: &mut Config, link: &str, dom: &str) {
+pub(super) fn port(c: &mut Config, link: &str, dom: &str) {
     let sp = format!("sp-{dom}");
     c.switching_profiles.retain(|p| p.name != sp);
     c.switching_profiles.push(SwitchingProfile {

@@ -40,7 +40,7 @@ fn exempt(nlri: &EvpnNlri) -> bool {
 /// Route types this speaker may pass on: the ones it knows, and 9 and 11
 /// (RFC 9572), whose whole body is the key. Any other unknown type is shown
 /// and logged only (RFC 7606 section 5.4).
-fn reflectable(nlri: &EvpnNlri) -> bool {
+pub(super) fn reflectable(nlri: &EvpnNlri) -> bool {
     !matches!(nlri, EvpnNlri::Unknown { route_type, .. } if !matches!(route_type, 9 | 11))
 }
 
