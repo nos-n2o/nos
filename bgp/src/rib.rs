@@ -1363,9 +1363,11 @@ impl BgpRib {
     /// cluster-id (already resolved from `BgpInstance.cluster_id.unwrap_or(
     /// router_id)` by the caller — see `session::LocalIdentity`).
     pub fn set_local_identity(&mut self, asn: u32, router_id: Ipv4Addr, cluster_id: Ipv4Addr) {
+        let old = self.rtc_origin_as();
         self.local_asn = asn;
         self.local_router_id = router_id;
         self.cluster_id = cluster_id;
+        self.reoriginate_rtc(old);
     }
 
     /// Applies `BgpInstance.mac_mobility` (#1835 item 2).
@@ -1412,7 +1414,9 @@ impl BgpRib {
 
     /// Sets the RFC 5065 confederation identifier (`None`: not confederated).
     pub fn set_confederation(&mut self, confed_id: Option<u32>) {
+        let old = self.rtc_origin_as();
         self.confed_id = confed_id;
+        self.reoriginate_rtc(old);
     }
 
     /// Records whether `peer` is in another member AS of our confederation.

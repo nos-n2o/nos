@@ -139,7 +139,7 @@ pub fn membership(cfg: &Config, instance: &str) -> BTreeSet<u64> {
 
 impl BgpRib {
     /// The AS our membership routes are originated from.
-    fn rtc_origin_as(&self) -> u32 {
+    pub(super) fn rtc_origin_as(&self) -> u32 {
         self.confed_id.unwrap_or(self.local_asn)
     }
 
@@ -158,6 +158,27 @@ impl BgpRib {
                 rt,
                 bits: 96,
             });
+        }
+    }
+
+    /// Our ASN or confederation identifier changed (both are applied live):
+    /// the membership keys carry it as their origin AS, so the old keys are
+    /// withdrawn and the same Route Targets are originated under the new
+    /// one (#2057). Left stale, two PEs that changed AS would both still
+    /// originate `{old AS, RT}`: one key, two originators.
+    pub(super) fn reoriginate_rtc(&mut self, old_origin_as: u32) {
+        let new = self.rtc_origin_as();
+        if new == old_origin_as {
+            return;
+        }
+        for rt in self.rtc_local.clone() {
+            for origin_as in [old_origin_as, new] {
+                self.select_rtc(&RtcNlri {
+                    origin_as,
+                    rt,
+                    bits: 96,
+                });
+            }
         }
     }
 

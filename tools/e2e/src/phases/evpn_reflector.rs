@@ -14,7 +14,7 @@
 #![allow(clippy::many_single_char_names, reason = "routers a, b, c and g")]
 
 use anyhow::{bail, Context};
-use nos_proto::{AddressFamily, BroadcastDomain, SourceAddress};
+use nos_proto::{BroadcastDomain, SourceAddress};
 use reqwest::Method;
 use serde_json::Value;
 
@@ -414,11 +414,6 @@ async fn ebgp_spine(w: &World, b: &Router, c: &Router) -> anyhow::Result<()> {
                 g.route_reflector_client = false;
                 // The policy of the export-policy step goes: none, then set below.
                 g.evpn_export_policy = None;
-                // RT-Constraint off: a spine with no VRF has no membership of
-                // its own and (RFC 4684 section 3.2 reflects only over iBGP)
-                // would be sent nothing.
-                g.address_families
-                    .retain(|f| *f != AddressFamily::RtConstraint);
             }
         }
         Ok(())
@@ -428,10 +423,6 @@ async fn ebgp_spine(w: &World, b: &Router, c: &Router) -> anyhow::Result<()> {
         r.edit(|cfg| {
             let inst = cfg.bgp_instances.first_mut().context("no bgp instance")?;
             inst.asn = asn;
-            for g in &mut inst.peer_groups {
-                g.address_families
-                    .retain(|f| *f != AddressFamily::RtConstraint);
-            }
             Ok(())
         })
         .await?;

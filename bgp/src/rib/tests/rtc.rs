@@ -933,3 +933,40 @@ fn rtc_gates_each_add_path_copy_on_its_own_rts() {
         .collect();
     assert_eq!(got, [Some(1)]);
 }
+
+/// #2057: the origin AS of the membership we originate follows a live change
+/// of ASN (or confederation id): the old key is withdrawn, the new one sent.
+/// Left stale, two PEs that took new AS numbers kept originating the same
+/// `{old AS, RT}` key and the spine could not tell them apart.
+#[test]
+fn an_asn_change_reoriginates_the_membership_under_the_new_origin_as() {
+    let (mut rib, mut rx) = setup();
+    rib.set_rtc_membership(std::collections::BTreeSet::from([RT]));
+    let sent = |rx: &mut mpsc::Receiver<OutboundUpdate>| -> Vec<(bool, u32)> {
+        rtcs(rx)
+            .into_iter()
+            .map(|u| match u {
+                OutboundUpdate::AnnounceRtc(a) => (true, a.key.origin_as),
+                OutboundUpdate::WithdrawRtc(k) => (false, k.origin_as),
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    assert_eq!(sent(&mut rx[1]), vec![(true, 65000)]);
+    rib.set_local_identity(65010, v4("1.1.1.1"), v4("1.1.1.1"));
+    let got = sent(&mut rx[1]);
+    assert!(
+        got.contains(&(false, 65000)) && got.contains(&(true, 65010)),
+        "{got:?}"
+    );
+    // The same identity again changes nothing.
+    rib.set_local_identity(65010, v4("1.1.1.1"), v4("1.1.1.1"));
+    assert_eq!(sent(&mut rx[1]), vec![]);
+    // A confederation identifier is the origin AS too.
+    rib.set_confederation(Some(65099));
+    let got = sent(&mut rx[1]);
+    assert!(
+        got.contains(&(false, 65010)) && got.contains(&(true, 65099)),
+        "{got:?}"
+    );
+}

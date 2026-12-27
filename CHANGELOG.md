@@ -35,13 +35,14 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
 - **OSPF and OSPFv3 Loading**: a neighbor in Loading whose last requested LSA arrived by flooding from another neighbor now reaches Full; before, it stayed in Loading until the adjacency restarted.
 
+- **BGP RT-Constraint**: the membership a router originates follows a live change of its AS number or confederation identifier (the old `{AS, RT}` keys are withdrawn); before, two routers that took new AS numbers kept originating the same stale key and the spine could not tell them apart.
 - **EVPN Type 7 and 8 without their EVI-RT** are now held, shown and reflected, and withheld from `nos-fdbd` only (RFC 9251 section 9.5 binds an importing PE); before they were dropped on receipt. The log line is `evpn route kept but not imported`. A received iBGP `LOCAL_PREF` now ranks EVPN Type 5 copies (it was read as 100).
 
 ### Upgrade notes
 
-- **EVPN reflection starts on upgrade**: a router that already has `route-reflector-client` and `l2vpn-evpn` on the same peer-group now reflects EVPN routes between its iBGP peers (RFC 4456); before, it kept them to itself. Check that every client really is one, and that an EVPN route through your reflector is wanted, before upgrading.
-
 - **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
+
+- **EVPN reflection starts on upgrade**: a router that already has `route-reflector-client` and `l2vpn-evpn` on the same peer-group now reflects EVPN routes between its iBGP peers (RFC 4456); before, it kept them to itself. Check that every client really is one, and that an EVPN route through your reflector is wanted, before upgrading.
 
 ## 0.1.0 - 2026-12-16
 
