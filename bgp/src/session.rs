@@ -177,7 +177,8 @@ pub struct ResolvedPeer {
     /// restarts the session like every field (`diff_peers`). ponytail: re-run
     /// the fan-out for the peer instead, if anyone tunes it on a live router.
     pub add_path_send_count: Option<usize>,
-    /// RFC 9234 role announced in the OPEN, and strict mode (a peer with no
+    /// RFC 9234 role announced in the OPEN: OUR role, the counterpart of the
+    /// group's configured `role` (the peers' role, #2070). Strict mode (a peer with no
     /// Role is refused). In the OPEN, so a change restarts the session.
     pub role: Option<nos_proto::BgpRole>,
     pub strict_mode: bool,
@@ -2469,6 +2470,12 @@ fn to_peer_summary(
         last_reset_reason: c.last_reset,
         flap_count: c.flaps,
         refresh_tokens: Some(c.refresh_tokens),
+        local_role: slot.peer.role,
+        remote_role: slot
+            .peer
+            .role
+            .filter(|_| rib.peer_role_negotiated(slot.peer.remote_address))
+            .map(nos_proto::BgpRole::counterpart),
         received_prefixes: established
             .then(|| rib.received_prefixes(slot.peer.remote_address))
             .flatten()

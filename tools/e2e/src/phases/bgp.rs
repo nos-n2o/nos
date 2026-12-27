@@ -15676,8 +15676,8 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
 
     log("provider / customer: a legal pair negotiates");
     let (na, nb) = (a.events.cursor(), b.events.cursor());
-    a.provision(&["--role", "provider"]).await?;
-    b.provision(&["--role", "customer"]).await?;
+    a.provision(&["--role", "customer"]).await?;
+    b.provision(&["--role", "provider"]).await?;
     a.wait_pat(na, &negotiated("provider", "customer"), 60)
         .await?;
     b.wait_pat(nb, &negotiated("customer", "provider"), 60)
@@ -15687,7 +15687,7 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     // Each side rejects the other's OPEN on its own, so both send one.
     let (mm_a, mm_b) = (a.events.cursor(), b.events.cursor());
     let eb = b.count_established();
-    b.provision(&["--role", "provider"]).await?;
+    b.provision(&["--role", "customer"]).await?;
     a.wait_pat(mm_a, sent(), 60).await?;
     b.wait_pat(mm_b, sent(), 60).await?;
     a.quiet_over_dials(mm_a, 3, 60).await?;
@@ -15702,7 +15702,7 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
     // #2002: a goes strict first (b is still provider, a mismatch), then b
     // loses its role: the pair is never legal. A baseline taken after both
     // edits cannot be met by a stale notification.
-    a.provision(&["--role", "provider", "--strict-mode"])
+    a.provision(&["--role", "customer", "--strict-mode"])
         .await?;
     b.edit(set_role(None, false)).await?;
     let sa = a.events.cursor();
@@ -15721,11 +15721,152 @@ pub async fn bgp_role(w: &mut World) -> anyhow::Result<()> {
 
     log("a non-strict vs b with no role: established, no role negotiated");
     let (ea, ns) = (a.count_established(), a.events.cursor());
-    a.edit(set_role(Some(nos_proto::BgpRole::Provider), false))
+    a.edit(set_role(Some(nos_proto::BgpRole::Customer), false))
         .await?;
     a.wait_established_after(ea, 60).await?;
     a.assert_no_pat(ns, pat("bgp-role-negotiated", &[]))?;
-    otc(w).await
+    otc(w).await?;
+    frr_role(w).await
+}
+
+/// #2070 against a third party: the peer-group `role` is the PEERS' role.
+/// FRR (`router-f`) announces `local-role customer`, so router-a is configured
+/// `role customer` and announces provider. Without a Role from FRR: warned,
+/// not negotiated. With the right value: negotiated, both ends and REST agree.
+/// With the wrong value (`provider`): Role Mismatch, no session.
+async fn frr_role(w: &mut World) -> anyhow::Result<()> {
+    let group = |role: &str| {
+        strings(&[
+            "--address",
+            &format!("{IP_A}/24"),
+            "--asn",
+            &ASN_A.to_string(),
+            "--router-id",
+            RID_A,
+            "--peer-group",
+            "pg-f",
+            "--remote-as",
+            &ASN_G.to_string(),
+            "--peer",
+            IP_G.s(),
+            "--role",
+            role,
+        ])
+    };
+    log("frr: a peer with no Role capability is warned about, not negotiated");
+    w.a()?.provision_flags(&group("customer")).await?;
+    let conf = format!(
+        "frr defaults traditional\nhostname router-f\n!\n\
+         router bgp {ASN_G}\n bgp router-id {RID_G}\n no bgp ebgp-requires-policy\n \
+         neighbor {IP_A} remote-as {ASN_A}\n\
+         address-family ipv4 unicast\n  network {FRR_BGP_PREFIX}\n exit-address-family\nexit\n"
+    );
+    let a = w.a()?;
+    let not_negotiated = a.events.cursor();
+    super::frr::frr_start(w, "router-f", NET, IP_G.s(), &["bgpd"], "", &conf).await?;
+    let a = w.a()?;
+    a.wait_pat(
+        not_negotiated,
+        &pat(
+            "bgp-role-not-negotiated",
+            &[
+                kv("peer", IP_G.s()),
+                kv("local", "\"provider\""),
+                kv("remote", "\"customer\""),
+            ],
+        ),
+        90,
+    )
+    .await?;
+    wait_peer(
+        a,
+        IP_G.s(),
+        "local_role Provider, no remote_role",
+        60,
+        |p| p["local_role"] == "Provider" && p["remote_role"].is_null(),
+    )
+    .await?;
+
+    log("frr: local-role customer on both ends negotiates provider / customer");
+    let cur = a.events.cursor();
+    vtysh_config(
+        w,
+        &[
+            &format!("router bgp {ASN_G}"),
+            &format!("neighbor {IP_A} local-role customer"),
+        ],
+    )
+    .await?;
+    // FRR applies a role at the next session: reset it.
+    let (code, out) = w
+        .dock
+        .exec("router-f", &["vtysh", "-c", &format!("clear bgp {IP_A}")])
+        .await?;
+    anyhow::ensure!(code == 0, "FRR clear failed: {out}");
+    let a = w.a()?;
+    a.wait_pat(
+        cur,
+        &pat(
+            "bgp-role-negotiated",
+            &[
+                kv("peer", IP_G.s()),
+                kv("local", "\"provider\""),
+                kv("remote", "\"customer\""),
+            ],
+        ),
+        90,
+    )
+    .await?;
+    wait_peer(a, IP_G.s(), "local Provider, remote Customer", 60, |p| {
+        p["local_role"] == "Provider" && p["remote_role"] == "Customer"
+    })
+    .await?;
+    super::frr::frr_until(w, &format!("show bgp neighbors {IP_A} json"), 60, |out| {
+        out.contains("\"bgpState\":\"Established\"")
+    })
+    .await?;
+    super::frr::frr_until(w, &format!("show bgp neighbors {IP_A} json"), 60, |out| {
+        out.contains("\"localRole\":\"customer\"") && out.contains("\"remoteRole\":\"provider\"")
+    })
+    .await?;
+
+    log("frr: the swapped value (provider) is a Role Mismatch");
+    let mm = w.a()?.events.cursor();
+    let est = w.a()?.count_established();
+    w.a()?.provision_flags(&group("provider")).await?;
+    w.a()?
+        .wait_pat(
+            mm,
+            &pat(
+                "bgp-role-mismatch",
+                &[
+                    kv("peer", IP_G.s()),
+                    kv("local", "\"customer\""),
+                    kv("remote_expected", "\"provider\""),
+                    kv("received", "\"customer\""),
+                ],
+            ),
+            90,
+        )
+        .await?;
+    w.a()?.quiet_over_dials(mm, 3, 60).await?;
+    anyhow::ensure!(
+        w.a()?.count_established() == est,
+        "a session established with the swapped role"
+    );
+    w.dock.container_remove("router-f").await;
+    Ok(())
+}
+
+/// One `vtysh` configuration block on router-f.
+async fn vtysh_config(w: &World, lines: &[&str]) -> anyhow::Result<()> {
+    let mut argv = vec!["vtysh", "-c", "configure terminal"];
+    for l in lines {
+        argv.extend(["-c", l]);
+    }
+    let (code, out) = w.dock.exec("router-f", &argv).await?;
+    anyhow::ensure!(code == 0, "FRR config failed: {out}");
+    Ok(())
 }
 
 /// RFC 9234 §5 Only-to-Customer (#221), router-b in the middle: a and c are
@@ -15781,13 +15922,13 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
 
     log("otc: a and c are both providers of b; a's route is not passed from one to the other");
     let mut flags = redistribute();
-    flags.extend(["--role", "provider"]);
+    flags.extend(["--role", "customer"]);
     w.a()?.provision(&flags).await?;
-    w.b()?.provision(&["--role", "customer"]).await?;
+    w.b()?.provision(&["--role", "provider"]).await?;
     w.b()?
-        .provision_flags(&b_group("pg-c", ASN_C, IP_C.s(), "customer"))
+        .provision_flags(&b_group("pg-c", ASN_C, IP_C.s(), "provider"))
         .await?;
-    w.start(C, Some(c_flags("provider")), &[]).await?;
+    w.start(C, Some(c_flags("customer")), &[]).await?;
     let (b, c) = (w.b()?, w.c()?);
     // start-ok: `w.start(C, ..)` just made router-c: one session, one such event.
     c.wait_pat(crate::events::Cursor::START, &est, 60).await?;
@@ -15809,8 +15950,8 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
 
     log("otc: c becomes b's customer; it now receives a's route carrying OTC = a's asn");
     let c_cur = c.events.cursor();
-    c.provision_flags(&c_flags("customer")).await?;
-    b.provision_flags(&b_group("pg-c", ASN_C, IP_C.s(), "provider"))
+    c.provision_flags(&c_flags("provider")).await?;
+    b.provision_flags(&b_group("pg-c", ASN_C, IP_C.s(), "customer"))
         .await?;
     c.wait_pat(c_cur, &est, 60).await?;
     c.wait_n_route(&otc_learned(REDISTRIBUTE_PREFIX), 0, 60)
@@ -15826,7 +15967,7 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         let file = policy_file(name, src)?;
         Ok(strings(&[
             "--role",
-            "customer",
+            "provider",
             "--policy-name",
             name,
             "--policy-source-file",
@@ -15875,7 +16016,7 @@ async fn otc(w: &mut World) -> anyhow::Result<()> {
         "otc-unset-role",
         "if this.bgp.remote_role != role.provider and this.bgp.remote_role != role.customer and this.bgp.local_role == role.provider:\n    accept\nelse:\n    reject\n",
     )?;
-    let mut g_flags = b_group("pg-g", ASN_G, IP_G.s(), "provider");
+    let mut g_flags = b_group("pg-g", ASN_G, IP_G.s(), "customer");
     g_flags.extend(strings(&[
         "--policy-name",
         "otc-unset-role",

@@ -503,6 +503,10 @@ enum Event {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
     SendKeepalive,
+    /// Log a Role Mismatch with the peer: the OPEN's role (or `none`).
+    RoleMismatch {
+        received: String,
+    },
     SendNotification(u8, u8),
     /// A NOTIFICATION with a data field (RFC 4271 §6: the erroneous length /
     /// type octet, RFC 7313: the whole message).
@@ -732,7 +736,16 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
     let negotiated_rtc = negotiate_rtc(open, ctx);
     let add_path = negotiate_add_path(open, ctx);
     let Ok(role) = negotiate_role(open, ctx) else {
-        return reject(OpenMessageSubcode::RoleMismatch);
+        let received = message::peer_role(open).map_or("none".to_string(), |v| {
+            match nos_proto::BgpRole::from_wire(v) {
+                Some(r) => r.as_str().to_string(),
+                None => format!("unassigned({v})"),
+            }
+        });
+        // `step` is pure: the caller logs it with the peer (#2070).
+        let (state, mut actions) = reject(OpenMessageSubcode::RoleMismatch);
+        actions.insert(0, Action::RoleMismatch { received });
+        return (state, actions);
     };
     let remote = RemoteInfo {
         role,
@@ -1780,6 +1793,12 @@ async fn report_established(
             remote = ours.counterpart().as_str(),
             evt = "bgp-role-negotiated", "bgp role negotiated"
         );
+    } else if let Some(ours) = slot.peer.role {
+        warn!(peer = %peer.remote_address, local = ours.as_str(),
+            remote = ours.counterpart().as_str(),
+            evt = "bgp-role-not-negotiated",
+            "bgp role not negotiated: peer sent no Role capability; the configured role is applied without confirmation"
+        );
     }
     // Must be set before any further UPDATE is
     // decoded/encoded on this connection — done here,
@@ -1929,6 +1948,18 @@ async fn run_actions(
         match action {
             Action::SendKeepalive => {
                 let _ = send_counted(cx.slot.counters(), writer, BgpMessage::Keepalive).await;
+            }
+            Action::RoleMismatch { received } => {
+                // The operator's `role` is the PEER's role (#2070): name both
+                // ends so a swapped value is found at once.
+                let ours = cx.slot.peer.role;
+                warn!(peer = %cx.peer.remote_address,
+                    local = ours.map_or("none", nos_proto::BgpRole::as_str),
+                    remote_expected = ours.map_or("none", |r| r.counterpart().as_str()),
+                    received = received.as_str(),
+                    evt = "bgp-role-mismatch",
+                    "bgp role mismatch: the peer-group role is the peers' role; check it is not swapped"
+                );
             }
             Action::SendNotification(..) | Action::SendNotificationData(..) => {
                 let (code, subcode, data) = match action {
@@ -3805,6 +3836,12 @@ mod tests {
                     assert!(state.is_none(), "{ours:?}/{theirs:?}");
                     assert_eq!(
                         actions[0],
+                        Action::RoleMismatch {
+                            received: theirs.as_str().to_string()
+                        }
+                    );
+                    assert_eq!(
+                        actions[1],
                         Action::SendNotification(2, OpenMessageSubcode::RoleMismatch as u8)
                     );
                 }

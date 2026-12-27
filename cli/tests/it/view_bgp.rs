@@ -19,6 +19,8 @@ fn base(addr: &str) -> PeerSummary {
         remove_private_as: None,
         default_originate: None,
         refresh_tokens: None,
+        local_role: None,
+        remote_role: None,
         remote_address: addr.parse().unwrap(),
         peer_group: "pg1".into(),
         shutdown: false,

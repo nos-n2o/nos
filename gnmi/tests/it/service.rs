@@ -121,6 +121,8 @@ fn peer(up: bool) -> PeerSummary {
         remove_private_as: None,
         default_originate: None,
         refresh_tokens: None,
+        local_role: None,
+        remote_role: None,
         ao_current_key: None,
         ao_rnext_key: None,
         ao_packets_good: None,

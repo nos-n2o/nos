@@ -833,10 +833,10 @@ pub(crate) fn valid_route_reflection_and_server(instances: &[BgpInstance]) -> ga
 }
 
 /// RFC 9234 roles are an eBGP concept (not iBGP, not a confederation
-/// member); `strict-mode` needs a role; a route-server-client group's peers
-/// can only be route-server(-client)s.
+/// member); `strict-mode` needs a role; the role is the PEERS' role (#2070),
+/// so a route-server-client group's peers are route-server-clients.
 fn valid_role(instance: &BgpInstance, group: &crate::schema::BgpPeerGroup) -> garde::Result {
-    use crate::schema::BgpRole::{RouteServer, RouteServerClient};
+    use crate::schema::BgpRole::RouteServerClient;
     let Some(role) = group.role else {
         return if group.strict_mode {
             Err(garde::Error::new("strict-mode requires a role"))
@@ -849,10 +849,13 @@ fn valid_role(instance: &BgpInstance, group: &crate::schema::BgpPeerGroup) -> ga
             "role requires an eBGP peer-group outside the confederation",
         ));
     }
-    if group.route_server_client && !matches!(role, RouteServer | RouteServerClient) {
-        return Err(garde::Error::new(
-            "a route-server-client peer-group's role can only be route-server or route-server-client",
-        ));
+    if group.route_server_client && role != RouteServerClient {
+        return Err(garde::Error::new(format!(
+            "bgp-instance '{}' peer-group '{}': role {} is refused on a route-server-client peer-group; the role is the peers' role, use route-server-client",
+            instance.name,
+            group.name,
+            role.as_str(),
+        )));
     }
     Ok(())
 }
@@ -1623,7 +1626,7 @@ mod tests {
 
     #[test]
     fn role_is_checked() {
-        use crate::schema::BgpRole::{Customer, Provider, RouteServer};
+        use crate::schema::BgpRole::{Customer, Provider, RouteServer, RouteServerClient};
         let check = |remote_as: u32,
                      role: Option<crate::schema::BgpRole>,
                      strict: bool,
@@ -1654,10 +1657,11 @@ mod tests {
             !check(65002, Some(Provider), false, false, true),
             "confed member"
         );
-        assert!(check(65001, Some(RouteServer), false, true, false));
+        assert!(check(65001, Some(RouteServerClient), false, true, false));
         assert!(
-            !check(65001, Some(Customer), false, true, false),
-            "rs-client group"
+            !check(65001, Some(RouteServer), false, true, false),
+            "rs-client group: the peers are clients"
         );
+        assert!(!check(65001, Some(Customer), false, true, false));
     }
 }

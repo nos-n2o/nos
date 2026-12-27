@@ -1138,3 +1138,31 @@ fn interface_peers_appear_once_their_neighbour_is_known() {
     assert_eq!(p.source_address, None);
     assert_eq!(p.remote_as_kind, Some(nos_proto::RemoteAsKind::External));
 }
+
+/// #2070: the group's `role` is the peers' role; the session's is the counterpart.
+#[test]
+fn group_role_is_the_peers_role() {
+    use nos_proto::BgpRole::{Customer, Peer, Provider, RouteServer, RouteServerClient};
+    for (configured, ours) in [
+        (Provider, Customer),
+        (Customer, Provider),
+        (RouteServer, RouteServerClient),
+        (RouteServerClient, RouteServer),
+        (Peer, Peer),
+    ] {
+        let cfg = config(instance(json!({
+            "peer_groups": [group("g", json!({"role": configured}))],
+        })));
+        let o = own(&cfg);
+        let p = super::resolve_one(
+            o,
+            &o.peer_groups[0],
+            ip("127.0.0.2"),
+            None,
+            &std::collections::HashMap::new(),
+            &mut PolicyCache::default(),
+            &cfg,
+        );
+        assert_eq!(p.role, Some(ours), "configured {configured:?}");
+    }
+}

@@ -278,6 +278,8 @@ mod tests {
             remove_private_as: None,
             default_originate: None,
             refresh_tokens: None,
+            local_role: None,
+            remote_role: None,
             ao_current_key: Some(1),
             ao_rnext_key: Some(2),
             ao_packets_good: Some(3),
