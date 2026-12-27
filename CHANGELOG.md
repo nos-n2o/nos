@@ -34,6 +34,10 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
 - **OSPF and OSPFv3 Loading**: a neighbor in Loading whose last requested LSA arrived by flooding from another neighbor now reaches Full; before, it stayed in Loading until the adjacency restarted.
 
+### Upgrade notes
+
+- **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
+
 ## 0.1.0 - 2026-12-16
 
 First release: a router for Linux, one process per component, shipped as a container image and a disk image. What it does not do: [Known limitations](docs/limitations.md).
@@ -128,7 +132,6 @@ First release: a router for Linux, one process per component, shipped as a conta
 
 ### Upgrade notes
 
-- **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
 - First release: there is nothing to upgrade from. Do not mix it with routers built from `master` before 0.1.0.
 - The saved configuration has no schema version and no migration yet. See [`docs/upgrade.md`](docs/upgrade.md).
 - A syslog collector without TLS 1.3 and `X25519MLKEM768` needs `allow-tls12`: see [System](docs/protocols/system.md#sending-logs-to-a-syslog-collector).

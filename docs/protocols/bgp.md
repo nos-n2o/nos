@@ -1085,8 +1085,8 @@ A role says what the peer-group's peers are to this router, so a misconfigured p
 - A peer that sends no role is accepted, with no role negotiated, unless `strict-mode` is set: then it is refused with the same NOTIFICATION. `strict-mode` needs a `role`.
 - This router announces the counterpart of the configured value: `role provider` (the peers sell you transit) sends `Customer`. In the logs and in `show bgp neighbor`, `local` is this router's role and `remote` the neighbour's.
 - `bgp role negotiated peer=<ip> local=<role> remote=<role>` is logged when a pair is accepted.
-- `bgp role not negotiated peer=<ip> local=<role> remote=<role>` (warning, `evt=bgp-role-not-negotiated`) is logged when the neighbour sent no Role: the OTC rules still treat it as `remote`. A swapped `role` shows here.
-- A refused pair logs `bgp role mismatch` (`evt=bgp-role-mismatch`) with `local`, `remote_expected` and `received`.
+- `bgp role not negotiated` with `peer=<ip> local=<role> remote=<role>` (warning, `evt=bgp-role-not-negotiated`) is logged when the neighbour sent no Role: the OTC rules still treat it as `remote`. A swapped `role` shows here.
+- A refused pair logs `bgp role mismatch` (`evt=bgp-role-mismatch`) with `peer`, `local`, `remote_expected` and `received`.
 - `show bgp neighbor` and REST (`/v1/bgp/.../neighbors`) show `local_role` (configured) and `remote_role` (only when negotiated).
 - Changing `role` or `strict-mode` resets the peer-group's sessions.
 - The commit refuses `role` on an iBGP or confederation peer-group, and on a `route-server-client` group any role but `route-server-client` (the peers are clients of your route server). A saved `route-server` there is refused at boot too: see [upgrade](../upgrade.md).

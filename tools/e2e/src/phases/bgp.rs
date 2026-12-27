@@ -15840,6 +15840,7 @@ async fn frr_role(w: &mut World) -> anyhow::Result<()> {
             &pat(
                 "bgp-role-mismatch",
                 &[
+                    kv("peer", IP_G.s()),
                     kv("local", "\"customer\""),
                     kv("remote_expected", "\"provider\""),
                     kv("received", "\"customer\""),
