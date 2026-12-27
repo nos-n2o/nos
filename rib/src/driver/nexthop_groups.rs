@@ -222,6 +222,14 @@ impl NexthopTable {
         out
     }
 
+    /// Group `gid` is gone from the kernel: its id is free and its key is
+    /// unknown again. Its hops stay (the next collection takes the unused).
+    pub fn forget_group(&mut self, gid: u32) {
+        self.groups.retain(|_, id| *id != gid);
+        self.members.remove(&gid);
+        self.release_id(gid);
+    }
+
     /// Undoes `ensure`'s reservations (the kernel refused the creation).
     pub fn forget(&mut self, plan: &Plan) {
         for (id, hop) in &plan.new_hops {
@@ -229,9 +237,7 @@ impl NexthopTable {
             self.release_id(*id);
         }
         if plan.new_group {
-            self.groups.retain(|_, id| *id != plan.group);
-            self.members.remove(&plan.group);
-            self.release_id(plan.group);
+            self.forget_group(plan.group);
         }
     }
 
@@ -703,6 +709,36 @@ mod tests {
         t.reset_slots(HashMap::from([(s1, g1.group), (s2, g2.group)]), []);
         let want = HashMap::from([(s1, Some(k1)), (s2, Some(k2))]);
         assert_eq!(t.plan_repoints(&want), vec![]);
+    }
+
+    /// #2071 (`ospfv3-spf-ecmp`): one batch removes the last route of a group
+    /// and adds another over the same hops. The deleted id is dead: the new
+    /// route gets a group to create, over the hop objects that still exist.
+    #[test]
+    fn a_deleted_group_is_not_handed_out_again_in_the_same_batch() {
+        let mut t = table();
+        let ab = key(&[hop("10.0.0.1", 2), hop("10.0.0.2", 3)]);
+        let ac = key(&[hop("10.0.0.1", 2), hop("10.0.0.3", 4)]);
+        let (old, other) = (t.ensure(&ab).unwrap(), t.ensure(&ac).unwrap());
+        let (s1, s2) = (slot("10.1.0.0/16"), slot("10.2.0.0/16"));
+        t.reset_slots(HashMap::from([(s1, old.group), (s2, other.group)]), []);
+        // A move onto the doomed group's hops is no repoint: that key is live.
+        let want = HashMap::from([(s1, None), (s2, Some(ab.clone()))]);
+        assert_eq!(t.plan_repoints(&want), vec![]);
+        assert_eq!(t.plan_deletes(&[s1]), vec![old.group]);
+        t.forget_group(old.group);
+        t.set_slot(s1, None);
+
+        let new = t.ensure(&ab).unwrap();
+        assert!(new.new_group, "the kernel no longer has {}", old.group);
+        assert_eq!((new.members, new.new_hops), (old.members, vec![]));
+        // Both routes use it; only the emptied group and its hop are garbage.
+        t.set_slot(slot("10.3.0.0/16"), Some(new.group));
+        t.set_slot(s2, Some(new.group));
+        assert_eq!(
+            t.take_unreferenced(),
+            (vec![other.group], vec![other.members[1]])
+        );
     }
 
     /// #2071: a group whose every route goes is deleted in one request; one

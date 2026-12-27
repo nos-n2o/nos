@@ -1407,10 +1407,14 @@ impl LinuxRibDriver {
                     info!(
                         id = gid,
                         table_id,
-                        evt_key = "*",
-                        evt = "removed-nexthop-group-with-its-routes",
+                        evt = "removed-nexthop-group",
                         "removed nexthop group with its routes"
                     );
+                    // At once: another route of this batch over the same hops
+                    // must get a new group, not the dead id.
+                    if let Some(t) = self.nexthops.lock().unwrap().get_mut(&table_id) {
+                        t.forget_group(gid);
+                    }
                     done.push(gid);
                 }
                 Err(e) => {
