@@ -9090,8 +9090,27 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
     // #1587: link-local hops, each with its own oif, as one nexthop group.
     a.wait_ev(a0, &added.clone().grouped(true), 60).await?;
 
-    let removed = RoutePat {
+    // #2071: one push takes the group's last route away and brings another
+    // over the same hops. That one is in a group too, never inline.
+    let moved = OSPFV3_ECMP_LOOPBACK_ADDRESS_2;
+    let m0 = a.events.cursor();
+    b.provision(&[
+        "--loopback-remove-address",
         prefix,
+        "--ospfv3-loopback-address",
+        moved,
+        "--ospfv3-loopback-profile",
+        OSPFV3_PROFILE,
+    ])
+    .await?;
+    let moved_in = crate::events::RouteQ::new(moved, true)
+        .next_hops(2)
+        .source("Ospf")
+        .grouped(true);
+    a.wait_ev(m0, &moved_in, 60).await?;
+
+    let removed = RoutePat {
+        prefix: moved,
         installed: false,
         source: None,
         next_hops: None,
@@ -9101,7 +9120,7 @@ pub async fn ospfv3_spf_ecmp(w: &mut World) -> anyhow::Result<()> {
     let r0 = a.events.cursor();
     b.provision(&[
         "--loopback-remove-address",
-        prefix,
+        moved,
         "--clear-ospfv3-loopback-profile",
         OSPFV3_PROFILE,
     ])
