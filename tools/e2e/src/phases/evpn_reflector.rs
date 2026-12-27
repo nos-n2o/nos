@@ -20,7 +20,6 @@ use crate::consts::{
     ASN_A, EXABGP_VERSION, HOST_IMAGE, IP_A, IP_B, IP_C, IP_G, L3_RD_B, L3_RT, L3_TABLE, L3_VNI,
     NET, NETNS_HELPER_IMAGE, PY_SPEAKER_IMAGE, RID_A, RID_B, RID_C, RID_G,
 };
-use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B, C};
 use crate::world::World;
 
@@ -120,13 +119,21 @@ fn domain(rd: &str) -> BroadcastDomain {
     }
 }
 
+/// Every item of `GET /v1/bgp/evpn` (one reply per instance).
+fn all(v: &Value) -> Vec<&Value> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|i| i["result"]["items"].as_array().into_iter().flatten())
+        .collect()
+}
+
 /// The `/v1/bgp/evpn` items of `v` of route type `t` whose next hop is `nh`.
 fn items<'a>(v: &'a Value, t: u64, nh: &str) -> Vec<&'a Value> {
-    v["items"].as_array().map_or_else(Vec::new, |a| {
-        a.iter()
-            .filter(|i| i["route_type"] == t && i["next_hop"] == nh)
-            .collect()
-    })
+    all(v)
+        .into_iter()
+        .filter(|i| i["route_type"] == t && i["next_hop"] == nh)
+        .collect()
 }
 
 /// Whether `v` holds a Type-`t` route of VTEP `nh` carrying the reflection
@@ -246,10 +253,7 @@ pub async fn evpn_reflector(w: &mut World) -> anyhow::Result<()> {
                 && items(v, 2, IP_C.s()).iter().any(|i| i["best"] == true)
         })
         .await?;
-    log(format!(
-        "router-a holds {} routes",
-        held["items"].as_array().map_or(0, Vec::len)
-    ));
+    log(format!("router-a holds {} routes", all(&held).len()));
 
     export_policy(w, b, c).await?;
     scripted_speaker(w, b, c).await
@@ -320,7 +324,6 @@ async fn scripted_speaker(w: &World, b: &Router, c: &Router) -> anyhow::Result<(
         "--evpn",
     ]);
     g.extend(strings(&["--cluster-id", RID_A]));
-    let cur = a.events.cursor();
     a.provision_flags(&g).await?;
     w.dock
         .ensure_image(
@@ -358,9 +361,12 @@ async fn scripted_speaker(w: &World, b: &Router, c: &Router) -> anyhow::Result<(
         .await?;
     }
     log("router-a keeps the route of unknown type 12, logs that it is not reflected, and sends it nowhere");
-    a.wait_pat(
-        cur,
-        pat("evpn-route-type-not-reflected", &[kv("route_type", "12")]),
+    a.wait_n_route(
+        &crate::events::RouteQ::keys(
+            "evpn-route-type-not-reflected",
+            [format!("peer={IP_G} route_type=12")],
+        ),
+        0,
         60,
     )
     .await?;

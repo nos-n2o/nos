@@ -205,7 +205,7 @@ pub(super) fn learn_evpn(
             r.remove(&nlri.route_key());
         }
         if !super::evpn_loc::reflectable(nlri) {
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-type-not-reflected", "evpn route of an unknown type is held and shown but not reflected (RFC 7606 section 5.4)");
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-type-not-reflected", "evpn route of an unknown type is held and shown but not reflected (RFC 7606 section 5.4)");
         }
         // An unchanged re-announcement keeps its age (decision step 8).
         if let Some(old) = table.get(&from).and_then(|t| t.get(&nlri.route_key())) {
@@ -216,7 +216,7 @@ pub(super) fn learn_evpn(
             }
         }
         if let Some(reason) = nlri.ext_malformed(&route.extended_communities) {
-            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt = "evpn-route-not-imported", "evpn route kept but not imported (RFC 9251 §9.5)");
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt_key = "*", evt = "evpn-route-not-imported", "evpn route kept but not imported (RFC 9251 §9.5)");
         }
         register_mobility(mac_mobility, table, from, &route);
         if table.insert(from, nlri.route_key(), route.clone()) != Some(route.clone()) {
