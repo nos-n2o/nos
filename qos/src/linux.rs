@@ -20,6 +20,9 @@ impl Kernel for Linux {
     }
 
     fn qdiscs(&self, ifindex: u32) -> Vec<QdiscStats> {
-        nos_tc::dump_qdiscs(ifindex).unwrap_or_default()
+        nos_tc::dump_qdiscs(ifindex).unwrap_or_else(|e| {
+            tracing::warn!(ifindex, error = %e, "could not read the qdiscs, marks show 0");
+            Vec::new()
+        })
     }
 }

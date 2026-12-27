@@ -375,7 +375,8 @@ async fn aqm(w: &World) -> anyhow::Result<()> {
     )
     .await?
     .map_err(|s| anyhow::anyhow!("capture refused: {s}"))?;
-    // 60 packets of 1 kB: 60 kB through a 125 kB/s shaper with a 5 kB burst.
+    // 60 packets of 1 kB: 60 kB through a 125 kB/s shaper with a 5 kB burst,
+    // so the queue stands for about 0.5 s (above the 2 ms threshold).
     tos_burst(w, TOS_ECT, 60, 1000).await?;
     let (_, pkts) = parse_pcapng(&resp.bytes().await?)?;
     ensure!(pkts.len() == 20, "{} packets, want 20", pkts.len());
@@ -388,11 +389,18 @@ async fn aqm(w: &World) -> anyhow::Result<()> {
         "no CE on the wire: {:x?}",
         pkts.iter().map(|p| p.data[15]).collect::<Vec<_>>()
     );
+    // The qdisc counts its marks while it dequeues, and `nos-qosd` reads them
+    // per request: wait for the counter (bounded), never a single read.
+    let moved = crate::poll::until(30, "ce_marked moves", || async {
+        Ok((class_field(a, 3, "ce_marked").await? > marked0).then_some(()))
+    })
+    .await;
+    if let Err(e) = moved {
+        let q = tc(w, &["-s", "qdisc", "show", "dev", "eth2"]).await?;
+        let (_, body) = a.rest(Method::GET, "/v1/qos", None).await?;
+        anyhow::bail!("{e}: from {marked0}; {q} {body}");
+    }
     drained(a).await?;
-    ensure!(
-        class_field(a, 3, "ce_marked").await? > marked0,
-        "ce_marked did not move"
-    );
     ensure!(
         class_field(a, 3, "drops").await? == drops0,
         "an ECT burst below aqm-limit was dropped"
