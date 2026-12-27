@@ -313,11 +313,9 @@ pub(crate) fn qdisc_part(buf: &[u8], ifindex: u32, out: &mut Vec<QdiscStats>) ->
                     return Err(io::Error::from_raw_os_error(-errno));
                 }
             }
-            // A short message is `qdisc`'s error; any other device is skipped.
-            RTM_NEWQDISC => {
-                if msg.len() < 24 || u32_at(msg, 20) == ifindex {
-                    out.push(qdisc(msg)?);
-                }
+            // A short message is `qdisc`'s error; another device is skipped.
+            RTM_NEWQDISC if msg.len() < 24 || u32_at(msg, 20) == ifindex => {
+                out.push(qdisc(msg)?);
             }
             _ => {}
         }
