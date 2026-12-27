@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use nos_proto::{DiffScope, Event, ServiceRef, SourceAddress, LOOPBACK_PREFIX};
+use nos_proto::{AddressFamily, DiffScope, Event, ServiceRef, SourceAddress, LOOPBACK_PREFIX};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
@@ -594,11 +594,12 @@ fn bfd_target(
     bfd_client::Target { table, peers }
 }
 
-/// RFC 4724 §4.1, once per process before any session starts: if graceful
-/// restart is on and the owning `nos-ribd` still holds BGP routes (a
-/// restarted `nos-bgpd`, `nos-ribd` kept running), our forwarding state was
-/// preserved — start selection deferral. `false` (retry next pass) while the
-/// VRF or the count isn't answerable yet.
+/// Once per process before any session starts: does the owning `nos-ribd`
+/// still hold BGP routes or MPLS entries (a restarted `nos-bgpd`, `nos-ribd`
+/// kept running)? Then our forwarding state was preserved: with graceful
+/// restart, start selection deferral (RFC 4724 §4.1); with a labeled-unicast
+/// peer-group, hold the first ILM push (#2071), graceful restart or not.
+/// `false` (retry next pass) while the VRF or the count isn't answerable yet.
 async fn restart_check(
     watchdog_socket: &Path,
     own: &nos_proto::BgpInstance,
@@ -606,9 +607,18 @@ async fn restart_check(
     peers: &[ResolvedPeer],
     sessions: &SessionManager,
 ) -> bool {
-    let Some(restart_time) = own.graceful_restart.enabled_restart_time() else {
+    let restart_time = own.graceful_restart.enabled_restart_time();
+    let labeled = own.peer_groups.iter().any(|g| {
+        g.address_families.iter().any(|f| {
+            matches!(
+                f,
+                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+            )
+        })
+    });
+    if restart_time.is_none() && !labeled {
         return true;
-    };
+    }
     let (VrfRequirement::Resolved(_), Some(table)) = (vrf, &own.routing_table) else {
         return matches!(vrf, VrfRequirement::Invalid);
     };
@@ -621,7 +631,10 @@ async fn restart_check(
         debug!(table = %table, "bgp route count not answerable yet");
         return false;
     };
-    if routes > 0 {
+    if routes > 0 && labeled {
+        sessions.begin_ilm_hold().await;
+    }
+    if let (Some(restart_time), 1..) = (restart_time, routes) {
         let peers = peers
             .iter()
             .filter(|p| p.shutdown.is_none())

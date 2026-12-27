@@ -2,7 +2,7 @@
 
 BGP-4 implementation for NOS (binary `nos-bgpd`, one process per `BgpInstance`, dynamically spawned by `nos-watchdog` — see `docs/architecture/supervision.md`).
 
-Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; build notes (log lines, `ponytail:` ceilings) in `docs/internals/bgp.md`; e2e in `docs/e2e-phases.md`. Editing rules only.
+Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; notes and ceilings: `docs/internals/bgp.md`; e2e: `docs/e2e-phases.md`. Editing rules only.
 
 ## Scope
 
@@ -17,7 +17,7 @@ Resolves peers and VRF from `nos-configd`, runs the FSM over VRF-scoped TCP, exc
 
 ## Raw TCP session model
 
-- Per peer, an active retry loop plus one shared passive listener (`0.0.0.0:179` + `[::]:179`), both scoped into the VRF by `SO_BINDTODEVICE` (`tcp.rs`).
+- Per peer an active retry loop plus one shared passive listener (`0.0.0.0:179`, `[::]:179`), VRF-scoped by `SO_BINDTODEVICE` (`tcp.rs`).
 - No dialing while `PeerSlot::is_established` (either role).
 - Retry sleep: `[0.75, 1] x connect_retry_time` (`session::jittered`, #158).
 - Shutdown/removal: `PeerSlot::stop`, abort listeners, then Cease (#444).
@@ -121,6 +121,7 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 ## L3VPN (#573), RT-Constraint (#875)
 
 - RT-Constraint interest is the per-peer `rtc_adj_rib_in` (stale entries included), cached as `PeerOutbox.rtc_interest`; `None` = family not negotiated = no filtering. Type-4 is never filtered.
+- RTC reflection: RFC 4684 §3.2 in `advertise_rtc` (#2071).
 - A reflector holds every VPN path whatever its RTs (no VRF needed) and keeps label, RD and next hop; a VRF export is next-hop-self.
 - Imported routes are never re-exported; a route with a VRF's own Site of Origin is not imported into it.
 - The label is owned and persisted by `nos-ribd`, never `nos-bgpd`.
@@ -128,11 +129,11 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 
 ## Backup path, multipath (#70)
 
-`backups`/`multipaths` are updated before the `unchanged` early return so a sibling reaches `nos-ribd` without touching Loc-RIB or advertisements; only `best` is advertised. Multipath = ties on steps 1-7 plus the same neighbouring AS; a backup must not share an installed next hop.
+`backups`/`multipaths` are updated before the `unchanged` return, so a sibling reaches `nos-ribd` without touching Loc-RIB; only `best` is advertised. Multipath = ties on steps 1-7 plus the same neighbouring AS; a backup must not share an installed next hop.
 
 ## IGP cost, next-hop feasibility
 
-`igp_client.rs` polls `nos-ribd` every 2s. Infeasible candidates (`next_hop_feasible`) leave the decision, except before the first `set_igp` and for route-server clients; `set_igp` re-decides every prefix (internals page).
+`igp_client.rs` polls `nos-ribd` every 2s. Infeasible candidates (`next_hop_feasible`) leave the decision, except before the first `set_igp` and for route-server clients; `set_igp` re-decides only prefixes whose next hop moved (#2071).
 
 ## BFD (#286)
 

@@ -478,6 +478,8 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     b_flags.push("--labeled-unicast".into());
     w.start_many(vec![(A, Some(a_flags), &[]), (B, Some(b_flags), &[])])
         .await?;
+    // No graceful restart: this GoBGP sends no End-of-RIB, so the ILM checks
+    // below also prove that a first start does not wait for one (#2071).
     crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
     crate::phases::bgp::mpls_ready(w, &["router-a", "router-b"]).await?;
     let (a, b) = (w.a()?, w.b()?);
@@ -565,6 +567,14 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
 
+    // Independent checks: both run, both errors are reported.
+    let far = lu_far_next_hop(w).await;
+    let restart = lu_restart_keeps_ilm(w, &label).await;
+    match (far, restart) {
+        (Err(e1), Err(e2)) => bail!("{e1:#}; and: {e2:#}"),
+        (r1, r2) => r1.and(r2)?,
+    }
+
     log("GoBGP withdraws: gone from REST and the kernel");
     crate::phases::bgp::gobgp(
         w,
@@ -589,6 +599,124 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
                 .await?;
             Ok(r.trim().is_empty().then_some(()))
         },
+    )
+    .await?;
+    Ok(())
+}
+
+/// #2071 (RFC 8277): router-a's `nos-bgpd` is killed and comes back to a
+/// GoBGP without graceful restart that has not sent its route yet: no
+/// selection deferral waits for such a peer (with graceful restart one does),
+/// so the new process must itself hold back an ILM set without `label`.
+/// `nos-ribd` keeps the entry: no removal event, also once the route is back.
+async fn lu_restart_keeps_ilm(w: &World, label: &str) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let lbl: u32 = label.parse()?;
+    log("router-a's nos-bgpd restarts, GoBGP too (no graceful restart, no route yet)");
+    let kill = a.events.cursor();
+    let kept = |when: &str| {
+        let removed = a.events.count_since(kill, |e| {
+            matches!(&e.kind, nos_proto::EventKind::IlmChanged { label, installed: false, .. } if *label == lbl)
+        });
+        anyhow::ensure!(
+            removed == 0,
+            "router-a removed its ILM entry {label} after the nos-bgpd restart ({when})"
+        );
+        Ok(())
+    };
+    // Frozen first: the old GoBGP must not hand its route to the new nos-bgpd.
+    w.dock.pause("router-g").await?;
+    w.dock.kill_process("router-a", "nos-bgpd").await?;
+    crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
+    a.wait_pat(
+        kill,
+        pat("bgp-session-established", &[kv("peer", IP_G.s())]),
+        90,
+    )
+    .await?;
+    // Marker of the daemon that would remove the entry: its next pass.
+    let up = a.events.cursor();
+    a.wait_pat(up, pat("reconciling-kernel-routes", &[]), 30)
+        .await?;
+    kept("no route from GoBGP yet")?;
+    crate::phases::bgp::gobgp(
+        w,
+        &["global", "rib", "-a", "ipv4-mpls", "add", LU_V4, "3001"],
+    )
+    .await?;
+    a.wait_state("/v1/bgp/ipv4-labeled-unicast", 60, |v| {
+        let t = v.to_string();
+        t.contains(&format!("\"prefix\":\"{LU_V4}\"")) && t.contains("\"label\":3001")
+    })
+    .await?;
+    netns_until(w, "router-a", &["ip", "-f", "mpls", "route", "show"], label).await?;
+    kept("GoBGP's route is back")?;
+    Ok(())
+}
+
+/// #2071 (Q8): GoBGP announces `LU_FAR` with a next hop that is not on the
+/// shared network (`LU_FAR_NEXT_HOP`), covered by router-a's unlabelled
+/// static route via router-b. Router-a installs it with GoBGP's label alone
+/// via router-b (the IGP neighbour), not `onlink` toward the far address,
+/// and says once that the cover carries no transport label.
+async fn lu_far_next_hop(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log("a labeled route over a non-adjacent next hop resolves through router-a's static");
+    let cover = format!("{LU_FAR_NEXT_HOP}/32");
+    let cur = a.events.cursor();
+    a.provision(&["--static-route", &cover, "--static-gateway", IP_B.s()])
+        .await?;
+    crate::phases::bgp::gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "-a",
+            "ipv4-mpls",
+            "add",
+            LU_FAR,
+            "3003",
+            "nexthop",
+            LU_FAR_NEXT_HOP,
+        ],
+    )
+    .await?;
+    let table = RT1_KERNEL_TABLE.to_string();
+    let route = netns_until(
+        w,
+        "router-a",
+        &["ip", "route", "show", "table", &table, LU_FAR],
+        "encap mpls",
+    )
+    .await?;
+    if !route.contains("3003")
+        || !route.contains(&format!("via {IP_B} "))
+        || route.contains(&format!("via {LU_FAR_NEXT_HOP} "))
+    {
+        bail!("router-a's {LU_FAR} is not `encap mpls 3003 via {IP_B}`: {route}");
+    }
+    a.wait_pat(
+        cur,
+        pat(
+            "labeled-next-hop-unlabelled-cover",
+            &[kv("gateway", LU_FAR_NEXT_HOP)],
+        ),
+        60,
+    )
+    .await?;
+    crate::phases::bgp::gobgp(
+        w,
+        &[
+            "global",
+            "rib",
+            "-a",
+            "ipv4-mpls",
+            "del",
+            LU_FAR,
+            "3003",
+            "nexthop",
+            LU_FAR_NEXT_HOP,
+        ],
     )
     .await?;
     Ok(())

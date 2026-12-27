@@ -601,7 +601,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         }
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
         RibRequest::BgpRouteCount => Some(RibEvent::BgpRouteCount(
-            ctx.rib.read().await.count_source(RouteSource::Bgp),
+            ctx.rib.read().await.bgp_state_count(),
         )),
         RibRequest::PushEvpnRoutes(update) => {
             apply_evpn_route_update(
@@ -664,6 +664,7 @@ fn vpn_entry(r: &VpnRoute) -> RibEntry {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -1132,6 +1133,7 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: r.tag,
         // #1742: the device of each link-local gateway (unnumbered peers).
@@ -1181,6 +1183,7 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
             Some(RoutePathClass::InterArea) => RouteClass::OspfInter,
             Some(RoutePathClass::External1 | RoutePathClass::External2) => RouteClass::OspfExternal,
         }),
+        via: Vec::new(),
     }
 }
 
@@ -1213,6 +1216,7 @@ fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
         tag: r.tag,
         interfaces: std::collections::BTreeMap::new(),
         class: Some(RouteClass::Isis),
+        via: Vec::new(),
     }
 }
 
@@ -1267,7 +1271,7 @@ fn to_prefix_routes(
                 installed: i == 0
                     && rib.goes_to_kernel(&prefix, e)
                     && !rib.is_unresolved(&prefix, e)
-                    && (render.installed)(e),
+                    && rib.kernel_entry(e).is_some_and(|k| (render.installed)(&k)),
                 gateways: e.next_hops.iter().map(|h| h.gateway).collect(),
                 source: to_source_kind(e.source),
                 backup: e.backup,
@@ -1404,6 +1408,7 @@ mod authz_tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: Some(200),
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1576,6 +1581,7 @@ mod authz_tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1737,6 +1743,7 @@ mod authz_tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -2116,6 +2123,7 @@ mod authz_tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2236,6 +2244,7 @@ mod authz_tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2379,6 +2388,7 @@ mod authz_tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -2433,6 +2443,7 @@ mod authz_tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),

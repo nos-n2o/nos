@@ -1287,6 +1287,12 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
             == Some([1, 0, 0])
     })
     .await;
+    // The route and the End-of-RIB: one still to be written would follow the
+    // dump below as an extra frame.
+    eventually("b got a's End-of-RIB", || async {
+        b.manager.peer_summaries().await[0].msg_received.update >= 2
+    })
+    .await;
 
     a.manager
         .set_bmp_stations(

@@ -2051,7 +2051,9 @@ impl BgpRib {
             AddressFamily::RtConstraint => self.accepted_rtc(peer),
             AddressFamily::Vpnv4Flowspec => self.accepted_vpn_flow(peer)[0],
             AddressFamily::Vpnv6Flowspec => self.accepted_vpn_flow(peer)[1],
-            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => 0,
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+                self.accepted_labeled(peer, family)
+            }
         }
     }
 
@@ -2102,22 +2104,57 @@ impl BgpRib {
         if !first && igp == self.igp {
             return;
         }
-        self.igp = igp;
+        let old = std::mem::replace(&mut self.igp, igp);
         // VRF import: feasibility and step 7 read the IGP (#1892).
+        // ponytail: every VPN path and VPN Flowspec rule is re-decided on any
+        // IGP change; a next-hop index if VPN tables reach the unicast scale.
         self.vpn_adj_rib_in.changes.mark_all();
         tracing::info!(costs = ?self.igp, evt_key = "*", evt = "igp-costs-updated", "igp costs updated");
-        let prefixes: HashSet<IpNet> = self
-            .loc_rib
-            .keys()
-            .chain(self.adj_rib_in.values().flat_map(HashMap::keys))
-            .copied()
-            .collect();
+        let prefixes = if first {
+            self.loc_rib
+                .keys()
+                .chain(self.adj_rib_in.values().flat_map(HashMap::keys))
+                .copied()
+                .collect()
+        } else {
+            self.igp_moved_prefixes(&old)
+        };
         for prefix in prefixes {
             self.recompute_and_propagate(prefix);
         }
         // A VRF imports only feasible VPN paths: a rule's validity there
         // moves with the IGP too (#1083).
         self.revalidate_all_vpn_flows();
+    }
+
+    /// #2071: the prefixes a candidate of which (unicast or labeled) has a
+    /// next hop whose IGP lookup (feasibility, cost) differs between `old`
+    /// and the current table; each distinct next hop is looked up once.
+    /// Only these are re-decided, never the whole table.
+    // ponytail: one O(paths) scan of the Adj-RIBs-In per IGP change (hash
+    // lookups only, no decision); a next-hop index kept at `put_path`/
+    // `take_path` if the scan ever shows up.
+    fn igp_moved_prefixes(&self, old: &HashMap<IpNet, u32>) -> HashSet<IpNet> {
+        let mut moved: HashMap<IpAddr, bool> = HashMap::new();
+        let mut changed = |nh: Option<IpAddr>| {
+            nh.is_some_and(|a| {
+                *moved
+                    .entry(a)
+                    .or_insert_with(|| igp_lookup(old, a) != igp_lookup(&self.igp, a))
+            })
+        };
+        let mut out = HashSet::new();
+        for (prefix, paths) in self.adj_rib_in.values().flatten() {
+            if paths.iter().any(|(_, r)| changed(r.next_hop)) {
+                out.insert(*prefix);
+            }
+        }
+        for (prefix, path) in self.labeled.adj_in.values().flatten() {
+            if changed(path.route.next_hop) {
+                out.insert(*prefix);
+            }
+        }
+        out
     }
 
     /// RFC 4271 §9.1.2: a candidate is feasible if it has no next hop of its

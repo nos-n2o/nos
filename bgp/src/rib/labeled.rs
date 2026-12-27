@@ -12,7 +12,7 @@
 //! known the route is not advertised (`wanted`, drained by
 //! `labeled_client`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
 use ipnet::IpNet;
@@ -53,6 +53,30 @@ pub(super) struct Labeled {
     pub(super) local_labels: HashMap<IpNet, u32>,
     /// Prefixes waiting for a label from `nos-ribd`.
     pub(super) wanted: BTreeSet<IpNet>,
+    /// The first ILM push waits for this (#2071).
+    pub(super) hold: IlmHold,
+}
+
+/// How long a (re)started instance keeps `nos-ribd`'s previous ILM set at
+/// most before its first push (#2071, owner Q7), like `nos-ribd`'s own
+/// startup hold.
+pub const ILM_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// #2071: after a restart (`nos-ribd` still holds state of the previous
+/// process, `reconcile::restart_check`) the first ILM push waits for the
+/// End-of-RIB of every configured labeled-unicast peer family, or `ILM_HOLD`:
+/// an earlier (partial) set would make `nos-ribd` remove the swap entries the
+/// previous process installed. A first start holds nothing.
+#[derive(Debug, Default)]
+pub(super) struct IlmHold {
+    /// The first push is held; ends once.
+    on: bool,
+    /// When the first readiness check ran (the process start, in effect).
+    started: Option<std::time::Instant>,
+    /// The configured, non-shut peers and their labeled families; `None`
+    /// before the first config pass.
+    peers: Option<HashSet<(IpAddr, AddressFamily)>>,
+    eor: HashSet<(IpAddr, AddressFamily)>,
 }
 
 impl LabeledPath {
@@ -399,6 +423,47 @@ impl BgpRib {
         }
     }
 
+    /// The configured labeled-unicast peer families the first ILM push
+    /// waits for (`IlmHold`).
+    pub fn set_labeled_peers(&mut self, peers: HashSet<(IpAddr, AddressFamily)>) {
+        self.labeled.hold.peers = Some(peers);
+    }
+
+    /// An End-of-RIB of `family` from `peer`, for `IlmHold`.
+    pub(super) fn labeled_end_of_rib(&mut self, peer: IpAddr, family: AddressFamily) {
+        if matches!(
+            family,
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+        ) {
+            self.labeled.hold.eor.insert((peer, family));
+        }
+    }
+
+    /// `nos-ribd` kept a previous process's state: hold the first ILM push.
+    pub fn begin_ilm_hold(&mut self) {
+        self.labeled.hold.on = true;
+    }
+
+    /// Whether the ILM set may be pushed (`IlmHold`).
+    pub fn ilm_ready(&mut self, now: std::time::Instant) -> bool {
+        let h = &mut self.labeled.hold;
+        if !h.on {
+            return true;
+        }
+        let started = *h.started.get_or_insert(now);
+        let all_in = h.peers.as_ref().is_some_and(|p| p.is_subset(&h.eor));
+        if all_in || now.duration_since(started) >= ILM_HOLD {
+            h.on = false;
+            let reason = if all_in { "end-of-rib" } else { "timer" };
+            info!(
+                reason = %reason,
+                evt = "labeled-ilm-hold-ended",
+                "labeled unicast: ilm hold ended"
+            );
+        }
+        !h.on
+    }
+
     /// The ILM set: each label of ours whose prefix's best path is a
     /// received one swaps to its label (pops for implicit null) toward its
     /// next hop. Sorted by label.
@@ -444,6 +509,16 @@ impl BgpRib {
             }
             _ => Some(path),
         }
+    }
+
+    /// Labeled paths held from `peer` of `family`, for the RFC 4486 count.
+    // ponytail: a scan of the peer's labeled table per check, like the VPN
+    // families; counters at `learn_labeled`/`drop_labeled` if it shows up.
+    pub(super) fn accepted_labeled(&self, peer: IpAddr, family: AddressFamily) -> u32 {
+        let n = self.labeled.adj_in.get(&peer).map_or(0, |t| {
+            t.keys().filter(|p| labeled_family(**p) == family).count()
+        });
+        u32::try_from(n).unwrap_or(u32::MAX)
     }
 
     /// Every labeled path held, for `show bgp ipv4|ipv6 labeled-unicast`,

@@ -481,6 +481,7 @@ async fn resync_without_a_config_leaves_everything_alone() {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -506,6 +507,7 @@ async fn resync_of_a_table_missing_from_config_clears_the_statics() {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -1225,6 +1227,7 @@ fn bgp_add(prefix: &str) -> RibEntry {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -1237,6 +1240,11 @@ fn bgp_add(prefix: &str) -> RibEntry {
 #[tokio::test]
 async fn a_delta_waits_for_the_full_apply_in_flight() {
     let e = Env::ready(base_cfg());
+    // The BGP next hop is on-link (#2071).
+    e.rib.write().await.insert(RibEntry {
+        source: RouteSource::Connected,
+        ..bgp_add("10.0.0.0/24")
+    });
     e.rib.write().await.upsert_and_diff(bgp_add("10.7.0.0/24"));
     e.rec.block_apply.store(true, Ordering::SeqCst);
     let (rib, kernel, rec) = (e.rib.clone(), e.kernel.clone(), e.rec.clone());
@@ -1497,6 +1505,7 @@ async fn a_resync_withdraws_only_unconfigured_ospf_owners() {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),

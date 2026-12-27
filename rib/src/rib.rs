@@ -274,6 +274,11 @@ pub struct RibEntry {
     /// The administrative-distance class the pusher gave (#1553); `None`
     /// derives it from `source` (`RouteClass::of_source`). Part of equality.
     pub class: Option<RouteClass>,
+    /// Only on a kernel view (`Rib::kernel_entry`, #2071): the BGP next hops
+    /// (sorted) the hops were resolved from through a covering route. The
+    /// driver keeps one nexthop group per such set, so an IGP path change is
+    /// one group replace for every prefix behind it. Empty otherwise.
+    pub via: Vec<IpAddr>,
 }
 
 impl RibEntry {
@@ -386,6 +391,15 @@ pub struct Rib {
     resolved_hops: HashMap<IpNet, Vec<NextHop>>,
     /// The table's configured distances, read at compare time (#1553).
     distances: Distances,
+    /// #2071: every `Bgp` candidate by the gateway of a hop or its backup,
+    /// so an IGP change visits only the prefixes behind a moved gateway.
+    gw_index: HashMap<IpAddr, HashSet<IpNet>>,
+    /// The covering route each indexed gateway last resolved through
+    /// (`resolution_changes`).
+    gw_cover: HashMap<IpAddr, Option<(IpNet, RibEntry)>>,
+    /// Gateways some `Bgp` candidate pushes labels toward (labeled
+    /// unicast): the Q8 event is about them.
+    gw_labeled: HashSet<IpAddr>,
 }
 
 /// Recursion depth of a static next hop (#1527): rounds of `Rib::reresolve`.
@@ -449,8 +463,68 @@ impl Rib {
 
     pub fn insert(&mut self, entry: RibEntry) {
         let prefix = entry.prefix;
+        self.index_bgp(&entry, true);
         self.entries.entry(prefix).or_default().push(entry);
         self.touch(&prefix);
+    }
+
+    /// The gateways a `Bgp` candidate resolves: its hops' and its backup.
+    fn bgp_gateways(e: &RibEntry) -> impl Iterator<Item = IpAddr> + '_ {
+        e.next_hops.iter().map(|h| h.gateway).chain(e.backup)
+    }
+
+    /// Adds (or drops) a `Bgp` candidate to (from) `gw_index`; a gateway
+    /// seen first gets its cover cached, one no prefix uses is forgotten.
+    fn index_bgp(&mut self, e: &RibEntry, add: bool) {
+        if e.source != RouteSource::Bgp {
+            return;
+        }
+        for gw in Self::bgp_gateways(e).collect::<Vec<_>>() {
+            if add {
+                let new = !self.gw_index.contains_key(&gw);
+                self.gw_index.entry(gw).or_default().insert(e.prefix);
+                let labeled = e
+                    .next_hops
+                    .iter()
+                    .any(|h| h.gateway == gw && !h.labels.is_empty());
+                let new_labeled = labeled && self.gw_labeled.insert(gw);
+                if new {
+                    let cover = self.cover_of(gw);
+                    self.gw_cover.insert(gw, cover);
+                }
+                if new || new_labeled {
+                    self.note_labeled_cover(gw);
+                }
+            } else if let Some(set) = self.gw_index.get_mut(&gw) {
+                set.remove(&e.prefix);
+                if set.is_empty() {
+                    self.gw_index.remove(&gw);
+                    self.gw_cover.remove(&gw);
+                    self.gw_labeled.remove(&gw);
+                }
+            }
+        }
+    }
+
+    /// `cover` of `gw`, owned, for `gw_cover`.
+    fn cover_of(&self, gw: IpAddr) -> Option<(IpNet, RibEntry)> {
+        self.cover(gw).map(|(n, e)| (*n, e.clone()))
+    }
+
+    /// Q8 (#2071): a labeled-unicast hop toward `gw` resolves through a
+    /// cover without labels (a static, plain OSPF/IS-IS, or a PHP hop): it is
+    /// installed with the BGP label alone, which only works when the next
+    /// IGP hop is the egress. Said once per gateway and cover change.
+    fn note_labeled_cover(&self, gw: IpAddr) {
+        if !self.gw_labeled.contains(&gw) || on_link_gateway(gw) {
+            return;
+        }
+        let Some(Some((cover, e))) = self.gw_cover.get(&gw) else {
+            return;
+        };
+        if e.source != RouteSource::Connected && e.next_hops.iter().all(|h| h.labels.is_empty()) {
+            info!(gateway = %gw, %cover, evt = "labeled-next-hop-unlabelled-cover", "labeled next hop resolved through a cover without labels: valid only if the next IGP hop is the egress");
+        }
     }
 
     /// Stamps `prefix`'s candidates: a candidate whose next hops are unchanged
@@ -561,6 +635,15 @@ impl Rib {
         for candidates in self.entries.values_mut() {
             candidates.retain(|e| e.source != source);
         }
+        let entries: Vec<RibEntry> = entries.into_iter().collect();
+        if source == RouteSource::Bgp {
+            self.gw_index.clear();
+            self.gw_cover.clear();
+            self.gw_labeled.clear();
+            for e in &entries {
+                self.index_bgp(e, true);
+            }
+        }
         let mut added = Vec::new();
         if source == RouteSource::Static {
             self.static_cfg.clear();
@@ -623,13 +706,18 @@ impl Rib {
             .min_by_key(|e| e.rank(self.distances))
     }
 
-    /// The longest prefix covering `addr` and its best resolving candidate.
+    /// The longest prefix covering `addr` and its best resolving candidate:
+    /// one hash probe per prefix length, longest first (like `nos-bgpd`'s
+    /// `igp_lookup` over `igp_costs`, which is built from the same
+    /// `resolving_best`: the two never disagree, #2071).
     fn cover(&self, addr: IpAddr) -> Option<(&IpNet, &RibEntry)> {
-        self.entries
-            .iter()
-            .filter(|(net, _)| net.contains(&addr))
-            .filter_map(|(net, c)| Some((net, self.resolving_best(net, c)?)))
-            .max_by_key(|(net, _)| net.prefix_len())
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        (0..=max).rev().find_map(|len| {
+            let (net, c) = self
+                .entries
+                .get_key_value(&IpNet::new(addr, len).ok()?.trunc())?;
+            Some((net, self.resolving_best(net, c)?))
+        })
     }
 
     /// Replaces a prefix's `Static` candidate by `entry`.
@@ -653,7 +741,40 @@ impl Rib {
     /// (`None` = no winner left) of every prefix whose winner changed.
     // ponytail: linear cover scan per recursive hop per round; a prefix trie
     // if a table ever holds thousands of recursive statics.
+    ///
+    /// Then the BGP next hops (#2071): `resolution_changes`.
     pub fn reresolve(&mut self) -> HashMap<IpNet, Option<RibEntry>> {
+        let mut deltas = self.reresolve_statics();
+        deltas.extend(self.resolution_changes());
+        deltas
+    }
+
+    /// #2071: re-resolves every indexed BGP gateway (G gateways x one probe
+    /// per prefix length) and returns, for each gateway whose cover changed,
+    /// the winner of every prefix behind it that is a `Bgp` one (the kernel
+    /// view follows through `filter_kernel_deltas`). A prefix behind no
+    /// changed gateway is never visited.
+    pub fn resolution_changes(&mut self) -> HashMap<IpNet, Option<RibEntry>> {
+        let gateways: Vec<IpAddr> = self.gw_index.keys().copied().collect();
+        let mut out = HashMap::new();
+        for gw in gateways {
+            let new = self.cover_of(gw);
+            if self.gw_cover.get(&gw) == Some(&new) {
+                continue;
+            }
+            self.gw_cover.insert(gw, new);
+            self.note_labeled_cover(gw);
+            for p in &self.gw_index[&gw] {
+                if let Some(e) = self.best_route(p).filter(|e| e.source == RouteSource::Bgp) {
+                    out.insert(*p, Some(e.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The recursive-static half of `reresolve`.
+    fn reresolve_statics(&mut self) -> HashMap<IpNet, Option<RibEntry>> {
         if self.static_cfg.is_empty() && self.unresolved.is_empty() && self.resolved_hops.is_empty()
         {
             return HashMap::new();
@@ -749,8 +870,22 @@ impl Rib {
         deltas
     }
 
-    /// How many `source`-sourced candidates the table holds
-    /// (`RibRequest::BgpRouteCount`).
+    /// What a previous `nos-bgpd` left here (`RibRequest::BgpRouteCount`):
+    /// its routes and its MPLS swap entries (#2071). The entries can outlive
+    /// the routes: without graceful restart a restarted `nos-bgpd` replaces
+    /// the routes at once and holds its first ILM push.
+    pub fn bgp_state_count(&self) -> u32 {
+        let ilm: usize = self
+            .ilm
+            .iter()
+            .filter(|(o, _)| o.family == IgpFamily::Bgp)
+            .map(|(_, r)| r.len())
+            .sum();
+        self.count_source(RouteSource::Bgp)
+            .saturating_add(u32::try_from(ilm).unwrap_or(u32::MAX))
+    }
+
+    /// How many `source`-sourced candidates the table holds.
     pub fn count_source(&self, source: RouteSource) -> u32 {
         let n = self
             .entries
@@ -766,6 +901,15 @@ impl Rib {
     pub fn upsert(&mut self, entry: RibEntry) {
         debug_assert_ne!(entry.source, RouteSource::Ospf, "use upsert_igp_and_diff");
         debug_assert_ne!(entry.source, RouteSource::Isis, "use upsert_igp_and_diff");
+        let old = self
+            .entries
+            .get(&entry.prefix)
+            .and_then(|c| c.iter().find(|e| e.source == entry.source))
+            .cloned();
+        if let Some(old) = &old {
+            self.index_bgp(old, false);
+        }
+        self.index_bgp(&entry, true);
         let candidates = self.entries.entry(entry.prefix).or_default();
         candidates.retain(|e| e.source != entry.source);
         let prefix = entry.prefix;
@@ -779,6 +923,14 @@ impl Rib {
     pub fn remove(&mut self, prefix: &IpNet, source: RouteSource) {
         debug_assert_ne!(source, RouteSource::Ospf, "use remove_igp_and_diff");
         debug_assert_ne!(source, RouteSource::Isis, "use remove_igp_and_diff");
+        let old = self
+            .entries
+            .get(prefix)
+            .and_then(|c| c.iter().find(|e| e.source == source))
+            .cloned();
+        if let Some(old) = &old {
+            self.index_bgp(old, false);
+        }
         if let Some(candidates) = self.entries.get_mut(prefix) {
             candidates.retain(|e| e.source != source);
             if candidates.is_empty() {
@@ -841,10 +993,16 @@ impl Rib {
     /// collide with the kernel's route (EEXIST for IPv4, #139). Matches the
     /// delta path, whose `best_route` already counts `Connected`.
     /// A prefix in `connected_down` is dropped too (#1533).
+    ///
+    /// A `Bgp` winner goes as its resolved view (`kernel_entry`, #2071); one
+    /// whose next hop resolves through nothing is left out (owner Q3: held
+    /// back from the kernel only), like a down link.
     pub fn best_routes_for_kernel(&self) -> HashMap<IpNet, RibEntry> {
-        let mut routes = self.best_routes();
-        routes.retain(|p, e| self.goes_to_kernel(p, e));
-        routes
+        self.best_routes()
+            .into_iter()
+            .filter(|(p, e)| self.goes_to_kernel(p, e))
+            .filter_map(|(p, e)| Some((p, self.to_kernel(e)?)))
+            .collect()
     }
 
     /// The one kernel rule (#1891): a winner goes to the kernel unless it is
@@ -870,6 +1028,11 @@ impl Rib {
                     held.push(*prefix);
                 }
                 *change = None;
+            }
+            // #2071: what the kernel gets is the resolved view; an
+            // unresolved `Bgp` winner becomes a removal.
+            if let Some(e) = change.take() {
+                *change = self.to_kernel(e);
             }
         }
         held.sort_unstable();
@@ -1167,6 +1330,117 @@ impl Rib {
         Some((prefix, change, remotes_changed))
     }
 
+    /// The kernel view of a winner (#2071): a `Bgp` entry's hops resolved
+    /// through their covering routes (`resolve_hop`), duplicates merged (the
+    /// weights summed), with `via` set when any hop was not on-link; `None`
+    /// when no hop resolves. A backup is resolved the same way (dropped when
+    /// it does not). Every other source is unchanged.
+    pub fn kernel_entry(&self, e: &RibEntry) -> Option<RibEntry> {
+        self.to_kernel(e.clone())
+    }
+
+    /// `kernel_entry` by value: a non-BGP entry passes without a copy.
+    fn to_kernel(&self, e: RibEntry) -> Option<RibEntry> {
+        if e.source != RouteSource::Bgp || e.is_discard() {
+            return Some(e);
+        }
+        let mut out = e.clone();
+        let mut hops: Vec<NextHop> = Vec::new();
+        let mut resolved = false;
+        for h in &e.next_hops {
+            let Some((derived, cover)) = self.resolve_hop(h, &e.interfaces) else {
+                continue;
+            };
+            if let Some(c) = cover {
+                resolved = true;
+                // A pinned static cover keeps its pin (#1616).
+                for d in &derived {
+                    if let Some(i) = c.interfaces.get(&d.gateway) {
+                        out.interfaces.insert(d.gateway, i.clone());
+                    }
+                }
+            }
+            for d in derived {
+                match hops.iter_mut().find(|x| {
+                    (x.gateway, x.interface_id, &x.labels) == (d.gateway, d.interface_id, &d.labels)
+                }) {
+                    Some(x) => {
+                        x.weight = match (x.weight, d.weight) {
+                            (None, None) => None,
+                            (a, b) => Some(a.unwrap_or(1) + b.unwrap_or(1)),
+                        };
+                    }
+                    None => hops.push(d),
+                }
+            }
+        }
+        if hops.is_empty() {
+            return None;
+        }
+        out.next_hops = hops;
+        if let Some(b) = e.backup {
+            let hop = NextHop {
+                gateway: b,
+                interface_id: e.backup_interface_id,
+                labels: Vec::new(),
+                weight: None,
+            };
+            let d = self
+                .resolve_hop(&hop, &e.interfaces)
+                .and_then(|(d, _)| d.into_iter().next());
+            out.backup = d.as_ref().map(|d| d.gateway);
+            out.backup_interface_id = d.as_ref().and_then(|d| d.interface_id);
+            if let Some(d) = d {
+                out.backup_labels = d.labels;
+            }
+        }
+        if resolved {
+            let mut via: Vec<IpAddr> = e.next_hops.iter().map(|h| h.gateway).collect();
+            via.sort_unstable();
+            via.dedup();
+            out.via = via;
+        }
+        Some(out)
+    }
+
+    /// The one place a BGP hop is resolved (#2071; #2059 adds its steering
+    /// here): an on-link hop (an interface of its own or pinned, a link-local
+    /// gateway, or a `Connected` cover) is itself, with no cover; otherwise
+    /// one hop per hop of its cover (`cover`: the IGP gateway and interface,
+    /// the cover's labels then this hop's, this hop's weight). `None`: no
+    /// route covers the gateway.
+    fn resolve_hop(
+        &self,
+        hop: &NextHop,
+        pins: &BTreeMap<IpAddr, String>,
+    ) -> Option<(Vec<NextHop>, Option<&RibEntry>)> {
+        if hop.interface_id.is_some()
+            || pins.contains_key(&hop.gateway)
+            || on_link_gateway(hop.gateway)
+        {
+            return Some((vec![hop.clone()], None));
+        }
+        let (_, c) = self.cover(hop.gateway)?;
+        if c.source == RouteSource::Connected {
+            return Some((vec![hop.clone()], None));
+        }
+        let derived = c
+            .next_hops
+            .iter()
+            .map(|ch| NextHop {
+                gateway: ch.gateway,
+                interface_id: ch.interface_id,
+                labels: if ch.srv6_sid().is_some() {
+                    ch.labels.clone()
+                } else {
+                    ch.labels.iter().chain(&hop.labels).copied().collect()
+                },
+                weight: hop.weight,
+            })
+            .collect();
+        Some((derived, Some(c)))
+    }
+
     /// The best candidate of the longest prefix covering `addr` that has
     /// one which may resolve a next hop (same filter as `igp_costs`):
     /// its gateway and ifindex, or `addr` itself on a `Connected` prefix.
@@ -1203,6 +1477,13 @@ impl Rib {
             })
             .collect()
     }
+}
+
+/// A gateway that is on-link by its address alone: IPv6 link-local (an
+/// unnumbered BGP peer, #1742), the same rule as `nos-bgpd`'s
+/// `next_hop_feasible`.
+fn on_link_gateway(gw: IpAddr) -> bool {
+    matches!(gw, IpAddr::V6(a) if a.is_unicast_link_local())
 }
 
 const ALL_SOURCES: [RouteSource; 8] = [
@@ -1285,6 +1566,7 @@ pub fn build_from_config(cfg: &Config, table_name: &str, bfd_up: &HashSet<IpAddr
                     backup_interface_id: None,
                     backup_tunnel: false,
                     backup_labels: Vec::new(),
+                    via: Vec::new(),
                     distance: route.distance,
                     tag: route.tag,
                     interfaces,
@@ -1360,6 +1642,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1446,6 +1729,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1516,6 +1800,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1545,6 +1830,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1571,6 +1857,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1584,6 +1871,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1811,6 +2099,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -1985,6 +2274,23 @@ mod tests {
         assert_eq!(r("203.0.113.1"), None);
     }
 
+    /// #2071: swap entries alone are state of a previous `nos-bgpd` too; an
+    /// IGP's are not.
+    #[test]
+    fn bgp_state_counts_routes_and_bgp_owned_ilm_entries() {
+        let ilm = |label| nos_proto::IlmRoute {
+            label,
+            hops: vec![],
+        };
+        let mut rib = Rib::new();
+        rib.set_ilm(IgpOwner::new(false, "o1"), vec![ilm(16001)]);
+        assert_eq!(rib.bgp_state_count(), 0);
+        rib.set_ilm(IgpOwner::bgp("r1"), vec![ilm(100_000), ilm(100_001)]);
+        assert_eq!(rib.bgp_state_count(), 2);
+        rib.insert(entry("10.0.0.0/24", "10.0.0.1", RouteSource::Bgp));
+        assert_eq!(rib.bgp_state_count(), 3);
+    }
+
     #[test]
     fn count_source_counts_only_that_source() {
         let mut rib = Rib::new();
@@ -2039,6 +2345,8 @@ mod tests {
         let rib = {
             let mut r = Rib::new();
             r.connected_down.insert("10.0.0.0/24".parse().unwrap());
+            // The BGP next hop is on-link (#2071).
+            r.insert(entry("10.0.9.0/24", "10.0.9.2", RouteSource::Connected));
             r
         };
         let p = |s: &str| s.parse::<IpNet>().unwrap();
@@ -2097,6 +2405,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2110,6 +2419,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2240,6 +2550,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2253,6 +2564,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2266,6 +2578,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2296,6 +2609,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2309,6 +2623,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2371,6 +2686,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2386,6 +2702,7 @@ mod tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
@@ -2415,6 +2732,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2436,6 +2754,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2449,6 +2768,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2462,6 +2782,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2496,6 +2817,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2520,6 +2842,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2536,6 +2859,7 @@ mod tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
@@ -2557,6 +2881,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2572,6 +2897,7 @@ mod tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
@@ -2586,6 +2912,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2609,6 +2936,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2632,6 +2960,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2645,6 +2974,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2669,6 +2999,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2682,6 +3013,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2697,6 +3029,7 @@ mod tests {
                 backup_interface_id: None,
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
+                via: Vec::new(),
                 distance: None,
                 tag: None,
                 interfaces: BTreeMap::new(),
@@ -2717,6 +3050,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -2730,6 +3064,7 @@ mod tests {
             backup_interface_id: None,
             backup_tunnel: false,
             backup_labels: Vec::new(),
+            via: Vec::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3217,3 +3552,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "rib_resolve_tests.rs"]
+mod resolve_tests;

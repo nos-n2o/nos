@@ -373,6 +373,55 @@ async fn restart_check_decides_per_vrf_and_route_count() {
     );
 }
 
+/// #2071: an instance with a labeled peer-group asks for the count without
+/// graceful restart too, and holds its first ILM push only when `nos-ribd`
+/// still has state of a previous process.
+#[tokio::test]
+async fn restart_check_holds_the_first_ilm_push_only_after_a_restart() {
+    let labeled = json!([group(
+        "g",
+        json!({"address_families": ["Ipv4LabeledUnicast"]})
+    )]);
+    let gr_off = config(instance(json!({"peer_groups": labeled})));
+    let gr_on = config(instance(
+        json!({"peer_groups": labeled, "graceful_restart": {}}),
+    ));
+    for (cfg, count, held, deferring) in [
+        (&gr_off, 0, false, false),
+        (&gr_off, 2, true, false),
+        (&gr_on, 0, false, false),
+        (&gr_on, 2, true, true),
+    ] {
+        let e = Env::with(&[Fake::Watchdog, Fake::Ribd("rt1".into())]);
+        e.ribd().set_bgp_route_count(count);
+        let ok = restart_check(
+            &e.fakes.watchdog_socket(),
+            own(cfg),
+            &VrfRequirement::Resolved("vrf100".into()),
+            &[resolved_peer("127.0.0.2", false)],
+            &e.sessions,
+        )
+        .await;
+        assert!(ok);
+        assert_eq!(e.sessions.labeled_ilm().await.is_none(), held, "{count}");
+        assert_eq!(
+            e.sessions.applied().await.deferral_waiting.is_some(),
+            deferring,
+            "{count}"
+        );
+    }
+
+    // Not answerable: retried, and `resync` gives no table meanwhile.
+    let mut e = Env::ready(gr_off);
+    e.fakes.watchdog.as_ref().unwrap().set(
+        ServiceRef::RibTable("rt1".into()),
+        e.fakes.dir().join("gone.sock"),
+    );
+    e.resync().await;
+    assert!(!e.decided);
+    assert_eq!(e.sessions.push_table().await, None, "nothing is pushed");
+}
+
 #[tokio::test]
 async fn restart_check_waits_while_the_count_is_unanswerable() {
     // The broker resolves rt1 to a path nobody listens on.

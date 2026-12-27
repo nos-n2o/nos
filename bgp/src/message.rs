@@ -2792,6 +2792,7 @@ fn parse_update(
                         + m.flowspec_vpn.len()
                         + m.vpn.len()
                         + m.rtc.len()
+                        + m.labeled.len()
                 })
                 .sum::<usize>();
         update.treat_as_withdraw_prefixes = u32::try_from(count).unwrap_or(u32::MAX);
@@ -2800,7 +2801,7 @@ fn parse_update(
         let reach = std::mem::take(&mut update.mp_reach);
         update.mp_unreach.extend(reach.into_iter().map(|m| {
             MpUnreachNlri {
-                labeled: Vec::new(),
+                labeled: m.labeled,
                 afi: m.afi,
                 safi: m.safi,
                 withdrawn: m.nlri,
@@ -5119,6 +5120,44 @@ mod tests {
             })
             .collect();
         assert_eq!(u.mp_unreach[0].vpn, want);
+    }
+
+    /// #2071: a labeled-unicast (SAFI 4) announcement with a bad attribute
+    /// withdraws its routes and counts them (RFC 7606 treat-as-withdraw).
+    #[test]
+    fn a_labeled_announcement_with_a_bad_attribute_is_treat_as_withdraw() {
+        let labeled: Vec<crate::labeled::LabeledNlri> = (0..2u8)
+            .map(|i| crate::labeled::LabeledNlri {
+                label: 3000 + u32::from(i),
+                prefix: format!("10.{i}.0.0/16").parse().unwrap(),
+            })
+            .collect();
+        let mut attrs_buf = Vec::new();
+        encode_attribute(&mut attrs_buf, 0x40, ATTR_ORIGIN, &[9]);
+        encode_attribute(&mut attrs_buf, 0x40, ATTR_AS_PATH, &[]);
+        encode_attribute(
+            &mut attrs_buf,
+            0x80,
+            ATTR_MP_REACH_NLRI,
+            &encode_mp_reach(&MpReachNlri {
+                safi: SAFI_LABELED,
+                vpn: vec![],
+                labeled: labeled.clone(),
+                ..vpn_reach(AFI_IPV4, Ipv4Addr::new(192, 0, 2, 1).into(), vec![])
+            }),
+        );
+        let mut body = vec![0, 0];
+        body.extend(u16::try_from(attrs_buf.len()).unwrap().to_be_bytes());
+        body.extend(attrs_buf);
+        let u = parse_update(&body, &HashSet::new(), false).unwrap();
+        assert!(u.attributes.is_none() && u.mp_reach.is_empty());
+        assert_eq!(u.mp_unreach[0].safi, SAFI_LABELED);
+        let prefixes: Vec<IpNet> = u.mp_unreach[0].labeled.iter().map(|n| n.prefix).collect();
+        assert_eq!(
+            prefixes,
+            labeled.iter().map(|n| n.prefix).collect::<Vec<_>>()
+        );
+        assert_eq!(u.treat_as_withdraw_prefixes, 2);
     }
 
     #[test]

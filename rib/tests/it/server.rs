@@ -21,6 +21,7 @@ fn sample_rib() -> Rib {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -35,6 +36,7 @@ fn sample_rib() -> Rib {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -48,6 +50,7 @@ fn sample_rib() -> Rib {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -440,7 +443,23 @@ async fn push_bgp_full_past_max_frame_is_chunked_and_applied_atomically() {
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("rib.sock");
-    let rib = Arc::new(RwLock::new(Rib::new()));
+    // The next hops are on-link (#2071: an unresolved one is withheld).
+    let mut table = Rib::new();
+    table.insert(RibEntry {
+        prefix: "2001:db8::/32".parse().unwrap(),
+        next_hops: vec![("2001:db8::1".parse().unwrap(), None).into()],
+        source: RouteSource::Connected,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        via: Vec::new(),
+        distance: None,
+        tag: None,
+        interfaces: std::collections::BTreeMap::new(),
+        class: None,
+    });
+    let rib = Arc::new(RwLock::new(table));
     let driver = Arc::new(RecordingDriver::default());
     let _server = server::start(
         &path,
@@ -519,7 +538,23 @@ async fn push_vpn_full_past_max_frame_is_chunked_and_applied_atomically() {
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("rib.sock");
-    let rib = Arc::new(RwLock::new(Rib::new()));
+    // The next hops are on-link (#2071: an unresolved one is withheld).
+    let mut table = Rib::new();
+    table.insert(RibEntry {
+        prefix: "2001:db8::/32".parse().unwrap(),
+        next_hops: vec![("2001:db8::1".parse().unwrap(), None).into()],
+        source: RouteSource::Connected,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        via: Vec::new(),
+        distance: None,
+        tag: None,
+        interfaces: std::collections::BTreeMap::new(),
+        class: None,
+    });
+    let rib = Arc::new(RwLock::new(table));
     let driver = Arc::new(RecordingDriver::default());
     let _server = server::start(
         &path,
@@ -602,7 +637,23 @@ async fn push_ospf_full_past_max_frame_is_chunked_and_applied_atomically() {
 
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("rib.sock");
-    let rib = Arc::new(RwLock::new(Rib::new()));
+    // The next hops are on-link (#2071: an unresolved one is withheld).
+    let mut table = Rib::new();
+    table.insert(RibEntry {
+        prefix: "2001:db8::/32".parse().unwrap(),
+        next_hops: vec![("2001:db8::1".parse().unwrap(), None).into()],
+        source: RouteSource::Connected,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        via: Vec::new(),
+        distance: None,
+        tag: None,
+        interfaces: std::collections::BTreeMap::new(),
+        class: None,
+    });
+    let rib = Arc::new(RwLock::new(table));
     let driver = Arc::new(RecordingDriver::default());
     let _server = server::start(
         &path,
@@ -1225,6 +1276,7 @@ async fn subscribe_best_streams_a_snapshot_then_deltas() {
         backup_interface_id: None,
         backup_tunnel: false,
         backup_labels: Vec::new(),
+        via: Vec::new(),
         distance: None,
         tag: Some(4),
         interfaces: std::collections::BTreeMap::new(),

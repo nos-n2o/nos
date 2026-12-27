@@ -325,13 +325,14 @@ impl BgpRib {
             RouteOrigin::Peer(p) => Some((b.origin, self.rtc_adj_rib_in.get(&p)?.get(k)?.clone())),
             RouteOrigin::Local => Some((b.origin, local.clone()?)),
         });
-        if self.rtc_loc.get(k) == new.as_ref() {
-            return;
+        if self.rtc_loc.get(k) != new.as_ref() {
+            match new {
+                Some(n) => self.rtc_loc.insert(*k, n),
+                None => self.rtc_loc.remove(k),
+            };
         }
-        match new {
-            Some(n) => self.rtc_loc.insert(*k, n),
-            None => self.rtc_loc.remove(k),
-        };
+        // Every peer is re-synced even with the best unchanged: rule ii's
+        // client path may have changed (`sync_rtc_to` sends only a diff).
         if self.deferring() {
             return; // the deferral's end sends the initial update
         }
@@ -343,23 +344,55 @@ impl BgpRib {
 
     /// The selected copy of `k` rewritten for `peer`, or `None`. Policy is
     /// bypassed (accept-all); the next hop is always our session address.
-    fn advertise_rtc(&self, peer: IpAddr, k: &RtcKey, r: &RibRoute) -> Option<AdvertisedRtc> {
+    /// RFC 4684 section 3.2 (#2071, owner Q6: literally): (i) toward a
+    /// route-reflector client the `ORIGINATOR_ID` is our router id, and the
+    /// client the path came from gets it back too (the generic no-echo rule
+    /// stays for every other family); (ii) toward a non-client, when the
+    /// best path is a non-client's, a client's path of `k` is advertised.
+    fn advertise_rtc(&self, peer: IpAddr, k: &RtcKey, best: &RibRoute) -> Option<AdvertisedRtc> {
         let outbox = self.peer_outboxes.get(&peer)?;
         if !outbox.negotiated_afs.contains(&AddressFamily::RtConstraint) {
             return None;
         }
+        let from_non_client = best.learned_via_ibgp
+            && matches!(best.origin, RouteOrigin::Peer(_))
+            && !self.source_is_rr_client(best);
+        let client_path = (outbox.is_ibgp && !outbox.is_rr_client && from_non_client)
+            .then(|| self.best_client_rtc(k))
+            .flatten();
+        let r = client_path.as_ref().unwrap_or(best);
+        let source_is_client = self.source_is_rr_client(r);
+        // Rule i back to the sender: past `eligibility`'s echo check.
+        let echo = (outbox.is_rr_client && r.origin == RouteOrigin::Peer(peer)).then(|| RibRoute {
+            origin: RouteOrigin::Peer(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+            ..r.clone()
+        });
         let mut route = build_advertisement(
             IpNet::V4(Ipv4Net::default()),
-            r,
+            echo.as_ref().unwrap_or(r),
             peer,
             outbox,
             self.local_asn,
-            self.source_is_rr_client(r),
+            source_is_client,
             self.cluster_id,
             Some((AddressFamily::RtConstraint, &nos_rpl::ACCEPT_ALL, None)),
         )?;
         route.next_hop = outbox.local_addr?;
+        if outbox.is_rr_client {
+            route.originator_id = Some(self.local_router_id);
+        }
         Some(AdvertisedRtc { key: *k, route })
+    }
+
+    /// The best path of `k` among the route-reflector clients' (rule ii).
+    fn best_client_rtc(&self, k: &RtcKey) -> Option<RibRoute> {
+        let candidates: Vec<Candidate> = self
+            .rtc_adj_rib_in
+            .iter()
+            .filter(|(p, _)| self.peer_outboxes.get(p).is_some_and(|o| o.is_rr_client))
+            .filter_map(|(_, t)| Some((t.get(k)?.clone(), 0)))
+            .collect();
+        best_path(&candidates, &self.igp)
     }
 
     /// Brings `peer` in line with `k`, diffed against what it was last sent;
