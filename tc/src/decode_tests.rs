@@ -373,17 +373,28 @@ fn a_police_row_carries_its_kernel_index() {
     assert_eq!(out.iter().map(|r| r.index).collect::<Vec<_>>(), [10, 0]);
 }
 
-fn qdisc_msg(handle: u32, parent: u32, kind: &[u8], app: Option<&[u8]>) -> Vec<u8> {
+fn qdisc_msg_on(
+    ifindex: u32,
+    handle: u32,
+    parent: u32,
+    kind: &[u8],
+    app: Option<&[u8]>,
+) -> Vec<u8> {
     let mut body = attr(TCA_KIND, kind);
     if let Some(app) = app {
         body.extend(attr(TCA_STATS2 | NLA_F_NESTED, &attr(TCA_STATS_APP, app)));
     }
-    let mut b = vec![0u8; 8];
+    let mut b = vec![0u8; 4];
+    b.extend_from_slice(&ifindex.to_ne_bytes());
     b.extend_from_slice(&handle.to_ne_bytes());
     b.extend_from_slice(&parent.to_ne_bytes());
     b.extend_from_slice(&0u32.to_ne_bytes());
     b.extend(body);
     msg(RTM_NEWQDISC, &b)
+}
+
+fn qdisc_msg(handle: u32, parent: u32, kind: &[u8], app: Option<&[u8]>) -> Vec<u8> {
+    qdisc_msg_on(4, handle, parent, kind, app)
 }
 
 /// `tc_fq_codel_xstats` (#2067): the type word, then the nine `u32` counters;
@@ -408,7 +419,7 @@ fn a_qdisc_dump_reads_the_fq_codel_marks_only() {
     buf.extend(msg(RTM_NEWTFILTER, &[0; 4]));
     buf.extend(msg(NLMSG_DONE, &[0; 4]));
     let mut out = Vec::new();
-    assert!(qdisc_part(&buf, &mut out).unwrap());
+    assert!(qdisc_part(&buf, 4, &mut out).unwrap());
     let marks: Vec<_> = out
         .iter()
         .map(|q| (q.kind.as_str(), q.ecn_mark, q.ce_mark))
@@ -423,9 +434,35 @@ fn a_qdisc_dump_reads_the_fq_codel_marks_only() {
         ]
     );
     assert_eq!((out[0].handle, out[0].parent), (0x20_0000, 0x1_0001));
-    assert!(qdisc_part(&error(-1), &mut out).is_err());
-    assert!(qdisc_part(&msg(RTM_NEWQDISC, &[0; 4]), &mut out).is_err());
+    assert!(qdisc_part(&error(-1), 4, &mut out).is_err());
+    assert!(qdisc_part(&msg(RTM_NEWQDISC, &[0; 4]), 4, &mut out).is_err());
     let mut cut = msg(NLMSG_DONE, &[0; 4]);
     cut[0] = 60;
-    assert!(qdisc_part(&cut, &mut out).is_err());
+    assert!(qdisc_part(&cut, 4, &mut out).is_err());
+}
+
+/// The kernel dumps every device when the request is not strict: another
+/// device's qdisc with the same handle (two interfaces of one profile) must
+/// not be read as ours (#2067, found by the CI `drivers` group).
+#[test]
+fn a_qdisc_dump_keeps_only_the_asked_device() {
+    let mut buf = qdisc_msg_on(
+        5,
+        0x24_0000,
+        0x14_0001,
+        b"fq_codel\0",
+        Some(&xstats(0, 0, 0)),
+    );
+    buf.extend(qdisc_msg_on(
+        4,
+        0x24_0000,
+        0x14_0001,
+        b"fq_codel\0",
+        Some(&xstats(0, 6, 54)),
+    ));
+    buf.extend(msg(NLMSG_DONE, &[0; 4]));
+    let mut out = Vec::new();
+    assert!(qdisc_part(&buf, 4, &mut out).unwrap());
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].ecn_mark, out[0].ce_mark), (6, 54));
 }

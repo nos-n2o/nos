@@ -294,7 +294,10 @@ fn qdisc(msg: &[u8]) -> io::Result<QdiscStats> {
 }
 
 /// One received buffer of a qdisc dump into `out`; `true` at `NLMSG_DONE`.
-pub(crate) fn qdisc_part(buf: &[u8], out: &mut Vec<QdiscStats>) -> io::Result<bool> {
+/// Only the qdiscs of `ifindex`: without strict checking the kernel ignores
+/// the request's `tcm_ifindex` and dumps every device of the namespace, and
+/// two devices of one profile hold the same handles.
+pub(crate) fn qdisc_part(buf: &[u8], ifindex: u32, out: &mut Vec<QdiscStats>) -> io::Result<bool> {
     let mut at = 0;
     while at + 16 <= buf.len() {
         let len = usize::try_from(u32_at(buf, at)).unwrap();
@@ -310,7 +313,12 @@ pub(crate) fn qdisc_part(buf: &[u8], out: &mut Vec<QdiscStats>) -> io::Result<bo
                     return Err(io::Error::from_raw_os_error(-errno));
                 }
             }
-            RTM_NEWQDISC => out.push(qdisc(msg)?),
+            // A short message is `qdisc`'s error; any other device is skipped.
+            RTM_NEWQDISC => {
+                if msg.len() < 24 || u32_at(msg, 20) == ifindex {
+                    out.push(qdisc(msg)?);
+                }
+            }
             _ => {}
         }
         at += len.next_multiple_of(4);

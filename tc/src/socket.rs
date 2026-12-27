@@ -74,7 +74,7 @@ pub fn dump_qdiscs(ifindex: u32) -> io::Result<Vec<QdiscStats>> {
     loop {
         buf.clear();
         socket.recv(&mut buf, 0)?;
-        if decode::qdisc_part(&buf, &mut out)? {
+        if decode::qdisc_part(&buf, ifindex, &mut out)? {
             return Ok(out);
         }
     }

@@ -1002,6 +1002,28 @@ fn fq_codel_leaves_mark_ce_and_dump_their_xstats() {
             .find(|x| x.handle == h && x.kind == "fq_codel")
             .unwrap()
     };
+    // Another device with a qdisc of the same handle: the kernel dumps every
+    // device without strict checking, the reader keeps only the asked one.
+    let (g, _) = pair("g0", "g1", 72);
+    send(
+        &Request::AddQdisc(Qdisc {
+            ifindex: g,
+            parent: QDISC_ROOT,
+            handle: handle(0x20, 0),
+            kind: fq(50, None),
+        }),
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        dump_qdiscs(a)
+            .unwrap()
+            .iter()
+            .filter(|x| x.handle == handle(0x20, 0))
+            .count(),
+        1,
+        "only this device's qdiscs"
+    );
     assert!(leaf(handle(0x20, 0)).ce_mark > 0, "{q:?}");
     assert_eq!(leaf(handle(0x21, 0)).ce_mark, 0, "{q:?}");
     assert!(q.iter().any(|x| x.kind == "tbf" && x.ce_mark == 0));
