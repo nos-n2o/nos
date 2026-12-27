@@ -84,3 +84,5 @@ As-Override               no
 Remove-Private-As         -
 Default-Originate         -
 Refresh-Tokens            -
+Local-Role                -
+Remote-Role               -

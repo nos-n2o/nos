@@ -1967,7 +1967,7 @@
         "type": "object"
       },
       "BgpRole": {
-        "description": "RFC 9234 §4.1 BGP Role: what this speaker is to the peer. Carried in the\nOPEN's Role capability (code 9); the pair must be legal (Provider/Customer,\nRS/RS-Client, Peer/Peer) or the session is refused with Role Mismatch.",
+        "description": "RFC 9234 §4.1 BGP Role: the role of the AS that holds it toward its\nneighbour (the wire value). As a peer-group `role` it is the peers' role\nand this router announces the counterpart. Carried in the OPEN's Role\ncapability (code 9); the pair must be legal (Provider/Customer,\nRS/RS-Client, Peer/Peer) or the session is refused with Role Mismatch.",
         "enum": [
           "Provider",
           "RouteServer",

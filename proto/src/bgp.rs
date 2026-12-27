@@ -369,6 +369,16 @@ pub struct PeerSummary {
     #[serde(default)]
     #[view(unit = count)]
     pub refresh_tokens: Option<u32>,
+    /// RFC 9234: our role toward the peer (the counterpart of the peer-group's
+    /// `role`), when one is configured (#2070).
+    #[serde(default)]
+    #[view(text)]
+    pub local_role: Option<crate::BgpRole>,
+    /// RFC 9234: the peer's role, only when both ends sent matching Role
+    /// capabilities this session (#2070).
+    #[serde(default)]
+    #[view(text)]
+    pub remote_role: Option<crate::BgpRole>,
 }
 
 /// A peer's RFC 4724 / RFC 8538 graceful restart capability.

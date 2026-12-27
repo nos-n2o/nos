@@ -1528,6 +1528,11 @@ impl BgpRib {
         self.evpn_import.insert(peer, policy);
     }
 
+    /// Whether `peer`'s RFC 9234 role was negotiated this session.
+    pub fn peer_role_negotiated(&self, peer: IpAddr) -> bool {
+        self.role_negotiated.contains(&peer)
+    }
+
     /// Our configured RFC 9234 role toward `peer`, if any.
     pub fn peer_role(&self, peer: IpAddr) -> Option<nos_proto::BgpRole> {
         self.role_peers.get(&peer).copied()

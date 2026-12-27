@@ -54,9 +54,10 @@ fn backup_path(path: &Path) -> std::path::PathBuf {
 /// plus the seeded user, which `main` adds). A candidate is accepted only if
 /// it reads, parses and passes `validate_config` as it will run (normalized,
 /// hashed, seeded, on a clone). Each rejection is an `error!` with the full
-/// report and the path; the rejected file is not preserved. A missing primary
-/// is a first run: `Config::default()`. When the `.bak` wins, the primary is
-/// rewritten from it (a failed restore is logged, not fatal).
+/// report and the path. A rejected primary is copied to `<path>.rejected` first
+/// (`copy_rejected`); a rejected `.bak` is not. A missing primary is a first
+/// run: `Config::default()`. When the `.bak` wins, the primary is rewritten
+/// from it, after that copy (a failed restore is logged, not fatal).
 ///
 /// This reverses #401's "never silently discard a corrupt config": a bad
 /// primary and bad `.bak` now yield a blank config.
@@ -73,6 +74,7 @@ pub fn load_or_default(path: &Path) -> Config {
         }
         Err(Some(reason)) => {
             error!(path = %path.display(), %reason, "config file rejected");
+            copy_rejected(path);
         }
     }
     let bak = backup_path(path);
@@ -92,6 +94,27 @@ pub fn load_or_default(path: &Path) -> Config {
             error!(path = %bak.display(), %reason, "backup config unusable, starting with a blank config");
             Config::default()
         }
+    }
+}
+
+/// Keeps a rejected primary as `<path>.rejected` (#2070), since the first
+/// `save` overwrites it. Never fails the boot; never replaces a useful copy:
+/// skipped for blank bytes, a blank-default config or bytes already kept.
+fn copy_rejected(path: &Path) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let mut os = path.as_os_str().to_owned();
+    os.push(".rejected");
+    let dest = std::path::PathBuf::from(os);
+    let blank = bytes.iter().all(u8::is_ascii_whitespace)
+        || serde_norway::from_slice::<Config>(&bytes).is_ok_and(|c| c == Config::default());
+    if blank || std::fs::read(&dest).is_ok_and(|old| old == bytes) {
+        return;
+    }
+    match write_durable(&dest, &bytes) {
+        Ok(()) => warn!(path = %dest.display(), "rejected config kept; it holds secrets"),
+        Err(error) => error!(path = %dest.display(), %error, "could not keep the rejected config"),
     }
 }
 
@@ -381,6 +404,94 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("config.yaml");
         write_yaml(&path, &invalid_config());
+        assert_eq!(load_or_default(&path), Config::default());
+    }
+
+    fn rejected_path(path: &Path) -> std::path::PathBuf {
+        let mut os = path.as_os_str().to_owned();
+        os.push(".rejected");
+        os.into()
+    }
+
+    /// #2070: a 0.1.0 route server (`route-server` on a route-server-client
+    /// group) is refused at boot, and the file is kept.
+    fn old_route_server() -> Config {
+        let mut c = sample_config();
+        c.bgp_instances[0].asn = 65000;
+        c.bgp_instances[0].peer_groups = vec![nos_proto::BgpPeerGroup {
+            name: "rs".into(),
+            remote_as: 65001,
+            route_server_client: true,
+            role: Some(nos_proto::BgpRole::RouteServer),
+            ..Default::default()
+        }];
+        c
+    }
+
+    #[test]
+    fn old_route_server_role_is_refused_and_kept() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        write_yaml(&path, &old_route_server());
+        write_yaml(&backup_path(&path), &old_route_server());
+        let before = std::fs::read(&path).unwrap();
+        assert!(check_as_run(&old_route_server())
+            .unwrap_err()
+            .to_string()
+            .contains("peer-group 'rs'"));
+        assert_eq!(load_or_default(&path), Config::default());
+        let kept = rejected_path(&path);
+        assert_eq!(std::fs::read(&kept).unwrap(), before);
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // A second boot with the same file leaves the copy alone.
+        let mtime = std::fs::metadata(&kept).unwrap().modified().unwrap();
+        load_or_default(&path);
+        assert_eq!(std::fs::metadata(&kept).unwrap().modified().unwrap(), mtime);
+    }
+
+    #[test]
+    fn rejected_primary_is_kept_before_backup_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        two_saves(&path);
+        write_yaml(&path, &invalid_config());
+        let before = std::fs::read(&path).unwrap();
+        load_or_default(&path);
+        assert_eq!(std::fs::read(rejected_path(&path)).unwrap(), before);
+        assert_ne!(std::fs::read(&path).unwrap(), before, "primary restored");
+    }
+
+    #[test]
+    fn blank_primary_does_not_replace_a_kept_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        write_yaml(&path, &invalid_config());
+        load_or_default(&path);
+        let kept = std::fs::read(rejected_path(&path)).unwrap();
+        std::fs::write(&path, "  \n").unwrap();
+        load_or_default(&path);
+        std::fs::write(&path, "not: [valid: yaml: at: all").unwrap();
+        // Not blank: replaces it.
+        load_or_default(&path);
+        assert_ne!(std::fs::read(rejected_path(&path)).unwrap(), kept);
+        std::fs::write(&path, "").unwrap();
+        load_or_default(&path);
+        assert_eq!(
+            std::fs::read(rejected_path(&path)).unwrap(),
+            b"not: [valid: yaml: at: all"
+        );
+    }
+
+    #[test]
+    fn rejected_copy_failure_does_not_fail_the_boot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        write_yaml(&path, &invalid_config());
+        std::fs::create_dir(rejected_path(&path)).unwrap();
         assert_eq!(load_or_default(&path), Config::default());
     }
 

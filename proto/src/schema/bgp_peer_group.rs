@@ -189,20 +189,22 @@ pub enum NextHopMode {
     Unchanged,
 }
 
-/// RFC 9234 §4.1 BGP Role: what this speaker is to the peer. Carried in the
-/// OPEN's Role capability (code 9); the pair must be legal (Provider/Customer,
+/// RFC 9234 §4.1 BGP Role: the role of the AS that holds it toward its
+/// neighbour (the wire value). As a peer-group `role` it is the peers' role
+/// and this router announces the counterpart. Carried in the OPEN's Role
+/// capability (code 9); the pair must be legal (Provider/Customer,
 /// RS/RS-Client, Peer/Peer) or the session is refused with Role Mismatch.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli)]
 pub enum BgpRole {
-    /// The local AS is the provider of the peer (RFC 9234).
+    /// The AS holding this role is the provider of its neighbour (RFC 9234).
     Provider,
-    /// The local AS runs a route server.
+    /// The AS holding this role runs a route server.
     RouteServer,
-    /// The local AS is a client of the peer's route server.
+    /// The AS holding this role is a client of its neighbour's route server.
     RouteServerClient,
-    /// The local AS is a customer of the peer.
+    /// The AS holding this role is a customer of its neighbour.
     Customer,
     /// Lateral peering between equals.
     Peer,

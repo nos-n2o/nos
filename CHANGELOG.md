@@ -26,6 +26,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Fixed
 
+- **BGP role (RFC 9234)**: the peer-group `role` is now the role of the peers, as the help, YANG, OpenAPI and docs always said (0.1.0 used it as this router's own role). `show bgp neighbor` and REST show `local_role` and `remote_role`, and a session with no negotiated role logs `bgp-role-not-negotiated`. A `route-server-client` group accepts only `role route-server-client`; a saved `route-server` there is refused at boot, and a refused `config.yaml` is kept as `config.yaml.rejected`. See the upgrade notes (#2070).
 - **BGP next hops**: a BGP route whose next hop is not on a connected network (iBGP between loopbacks over OSPF or IS-IS) is now installed via the covering route's IGP neighbours, ECMP included; all prefixes behind one next hop share one kernel nexthop group, so an IGP path change is one kernel request. Labeled unicast: a malformed UPDATE withdraws its labeled routes, `maximum-prefix` counts them, a `nos-bgpd` restart keeps the MPLS swap entries (first push after End-of-RIB or 120 s). RT-Constraint through a route reflector follows RFC 4684 section 3.2, so two clients importing one Route Target both get each other's VPN routes (#2071).
 - **e2e ratchet** (#2035): most `nos-e2e` log-regex checks and sleeps are now typed `/v1/events` waits or REST state; 1,503 log calls and 263 sleeps remain, each file with its reason in `tools/e2e/log-allow.txt`; the rest is #2051.
 - **LACP micro-BFD**: a member leaving the micro-BFD set announces `AdminDown` to the peer before the bond releases it, so the peer sees no detection-time expiry (#2035).
@@ -127,6 +128,7 @@ First release: a router for Linux, one process per component, shipped as a conta
 
 ### Upgrade notes
 
+- **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
 - First release: there is nothing to upgrade from. Do not mix it with routers built from `master` before 0.1.0.
 - The saved configuration has no schema version and no migration yet. See [`docs/upgrade.md`](docs/upgrade.md).
 - A syslog collector without TLS 1.3 and `X25519MLKEM768` needs `allow-tls12`: see [System](docs/protocols/system.md#sending-logs-to-a-syslog-collector).

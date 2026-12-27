@@ -732,6 +732,22 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
     let negotiated_rtc = negotiate_rtc(open, ctx);
     let add_path = negotiate_add_path(open, ctx);
     let Ok(role) = negotiate_role(open, ctx) else {
+        let local = ctx.role.map(nos_proto::BgpRole::as_str);
+        let received = message::peer_role(open).map_or("none".to_string(), |v| {
+            match nos_proto::BgpRole::from_wire(v) {
+                Some(r) => r.as_str().to_string(),
+                None => format!("unassigned({v})"),
+            }
+        });
+        // The operator's `role` is the PEER's role (#2070): name both ends so a
+        // swapped value is found at once.
+        warn!(
+            local = local.unwrap_or("none"),
+            remote_expected = ctx.role.map_or("none", |r| r.counterpart().as_str()),
+            received = received.as_str(),
+            evt = "bgp-role-mismatch",
+            "bgp role mismatch: the peer-group role is the peers' role; check it is not swapped"
+        );
         return reject(OpenMessageSubcode::RoleMismatch);
     };
     let remote = RemoteInfo {
@@ -1779,6 +1795,12 @@ async fn report_established(
         info!(peer = %peer.remote_address, local = ours.as_str(),
             remote = ours.counterpart().as_str(),
             evt = "bgp-role-negotiated", "bgp role negotiated"
+        );
+    } else if let Some(ours) = slot.peer.role {
+        warn!(peer = %peer.remote_address, local = ours.as_str(),
+            remote = ours.counterpart().as_str(),
+            evt = "bgp-role-not-negotiated",
+            "bgp role not negotiated: peer sent no Role capability; neighbour treated as remote, this router is local"
         );
     }
     // Must be set before any further UPDATE is

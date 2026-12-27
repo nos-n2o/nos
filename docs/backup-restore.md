@@ -26,6 +26,7 @@ The state is in the `nos-data` volume, mounted at `/var/lib/nos`. Each daemon ha
 
 - Not on disk: the certificate authorities. The IPC CA and the REST CA live only in the memory of `nos-watchdogd` and are new at every start. There is no CA key or CRL to back up, and none to copy to another router. Daemon certificates renew by themselves. REST clients fetch `rest-ca.crt` again and log in again after a start.
 - `/run/nos` (volume `nos-run`) holds sockets and public certificates. Do not back it up.
+- `config.yaml.rejected` (same directory) is the copy of a primary file that the router refused at start (invalid or unreadable config); keep it, restore from it after fixing it (see [upgrade](upgrade.md#before-you-start) step for the BGP role change). It holds secrets too.
 - `config.yaml` holds secrets. Keep the copy at mode 0600 and encrypt it.
 - `commit` is not `save`. Only a saved config is in the file: run `save` first.
 

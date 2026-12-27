@@ -333,7 +333,8 @@ fn resolve_one(
         flowspec_validation: group.flowspec_validation,
         add_path: group.effective_add_path(),
         add_path_send_count: group.effective_add_path_send_count(),
-        role: group.role,
+        // The group's `role` is the peers' role (#2070); ours is its counterpart.
+        role: group.role.map(nos_proto::BgpRole::counterpart),
         strict_mode: group.strict_mode,
         confed_id: own.confederation.identifier,
         confed_member: own.confederation.is_member(group.remote_as),
