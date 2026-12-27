@@ -39,6 +39,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 ### Upgrade notes
 
+- **EVPN reflection starts on upgrade**: a router that already has `route-reflector-client` and `l2vpn-evpn` on the same peer-group now reflects EVPN routes between its iBGP peers (RFC 4456); before, it kept them to itself. Check that every client really is one, and that an EVPN route through your reflector is wanted, before upgrading.
+
 - **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
 
 ## 0.1.0 - 2026-12-16

@@ -6,20 +6,24 @@
 //! (iBGP, RT-Constraint on). Each VTEP has the domain `bd-rr` (access port
 //! `eth1`, a host behind it) and the IP-VRF `tenant` (L3 VNI 5000, access
 //! port `eth2`, a routed host). Router-g is a scripted iBGP speaker
-//! (`evpn_reflect.py`) peering router-a.
+//! (`evpn_reflect.py`) peering router-a. A mover host (`e2e-rr-m`, one MAC,
+//! one veth to each VTEP's `eth3`, one up at a time) shows a MAC move and a
+//! withdrawal; last, the AS numbers change and router-a becomes an eBGP
+//! spine.
 
 #![allow(clippy::many_single_char_names, reason = "routers a, b, c and g")]
 
-use anyhow::bail;
-use nos_proto::{BroadcastDomain, SourceAddress};
+use anyhow::{bail, Context};
+use nos_proto::{AddressFamily, BroadcastDomain, SourceAddress};
 use reqwest::Method;
 use serde_json::Value;
 
 use super::bgp::{host_sh, ping_until, policy_file};
 use crate::consts::{
-    ASN_A, EXABGP_VERSION, HOST_IMAGE, IP_A, IP_B, IP_C, IP_G, L3_RD_B, L3_RT, L3_TABLE, L3_VNI,
-    NET, NETNS_HELPER_IMAGE, PY_SPEAKER_IMAGE, RID_A, RID_B, RID_C, RID_G,
+    ASN_A, ASN_B, ASN_C, EXABGP_VERSION, HOST_IMAGE, IP_A, IP_B, IP_C, IP_G, L3_RD_B, L3_RT,
+    L3_TABLE, L3_VNI, NET, NETNS_HELPER_IMAGE, PY_SPEAKER_IMAGE, RID_A, RID_B, RID_C, RID_G,
 };
+use crate::events::RouteQ;
 use crate::router::{log, strings, Router, A, B, C};
 use crate::world::World;
 
@@ -44,6 +48,10 @@ const L3_GW_B: &str = "198.18.31.2";
 const L3_GW_C: &str = "198.18.32.2";
 const L3_IP_B: &str = "198.18.31.10";
 const L3_IP_C: &str = "198.18.32.10";
+/// The mover: one MAC and address, a veth to router-b (`h1`) and router-c (`h2`).
+const HOST_M: &str = "e2e-rr-m";
+const MV_MAC: &str = "02:00:77:00:00:09";
+const MV_IP: &str = "10.77.0.9";
 
 /// Router-a's flags for the client `peer` in its own peer-group `pg`.
 fn hub(pg: &str, peer: &str) -> Vec<String> {
@@ -147,6 +155,29 @@ fn reflected(v: &Value, t: u64, nh: &str, originator: &str) -> bool {
     })
 }
 
+/// The MAC Mobility sequence of a received route (`0x0600..` in its extended
+/// communities: type 6, subtype 0, flags, reserved, 4 bytes of sequence).
+fn seq(i: &Value) -> Option<u32> {
+    i["extended_communities"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|c| {
+            let h = c
+                .strip_prefix("0x")
+                .filter(|h| h.len() == 16 && h.starts_with("0600"))?;
+            u32::try_from(u64::from_str_radix(h, 16).ok()? & 0xffff_ffff).ok()
+        })
+}
+
+/// The Type 2 routes of the mover's MAC whose next hop is `nh`.
+fn mover<'a>(v: &'a Value, nh: &str) -> Vec<&'a Value> {
+    items(v, 2, nh)
+        .into_iter()
+        .filter(|i| i["route"].as_str().is_some_and(|r| r.contains(MV_MAC)))
+        .collect()
+}
+
 /// A host in `net` behind `router`'s `link`, with `addr`.
 async fn host(w: &World, router: &str, link: &str, name: &str, addr: &str) -> anyhow::Result<()> {
     w.dock.start_host(name, HOST_IMAGE, NET_HOSTS).await?;
@@ -195,12 +226,27 @@ pub async fn evpn_reflector(w: &mut World) -> anyhow::Result<()> {
         r.edit(|cfg| {
             cfg.broadcast_domains.push(domain(rd));
             super::evpn_oism::port(cfg, "eth1", DOMAIN);
+            super::evpn_oism::port(cfg, "eth3", DOMAIN);
             Ok(())
         })
         .await?;
     }
     host(w, "router-b", "eth1", HOST_B, IP_HOST_B).await?;
     host(w, "router-c", "eth1", HOST_C, IP_HOST_C).await?;
+    w.dock.start_host(HOST_M, HOST_IMAGE, NET_HOSTS).await?;
+    for (router, link, own) in [("router-b", "eth3", HL), ("router-c", "eth3", "h2")] {
+        w.ensure_veth_to(router, link, HOST_M, own).await?;
+        w.set_link(HOST_M, own, true).await?;
+    }
+    host_sh(
+        w,
+        HOST_M,
+        &format!(
+            "ip link set h2 down; for i in h1 h2; do ip link set $i address {MV_MAC}; \
+             ip addr add {MV_IP}/24 dev $i; done; ip link set h2 up; ip link set h2 down"
+        ),
+    )
+    .await?;
     for (router, host_name, ip, gw, other) in [
         ("router-b", L3_HOST_B, L3_IP_B, L3_GW_B, L3_SUBNET_C),
         ("router-c", L3_HOST_C, L3_IP_C, L3_GW_C, L3_SUBNET_B),
@@ -256,7 +302,190 @@ pub async fn evpn_reflector(w: &mut World) -> anyhow::Result<()> {
     log(format!("router-a holds {} routes", all(&held).len()));
 
     export_policy(w, b, c).await?;
-    scripted_speaker(w, b, c).await
+    scripted_speaker(w, b, c).await?;
+    mac_move_and_withdrawal(w, b, c).await?;
+    ebgp_spine(w, b, c).await
+}
+
+/// `bridge fdb show dev vx<vni>` on `router`.
+async fn vxlan_fdb(w: &World, router: &str) -> anyhow::Result<String> {
+    w.dock
+        .in_netns(
+            NETNS_HELPER_IMAGE,
+            router,
+            &["bridge", "fdb", "show", "dev", &format!("vx{VNI}")],
+        )
+        .await
+}
+
+/// The mover's MAC (up on router-b) moves to router-c: router-c's Type 2 has
+/// the higher MAC Mobility sequence, router-a passes it unchanged, router-b
+/// lists it and the old route goes; then its link at router-c goes down (the bridge flushes the MAC)
+/// and the withdrawal reaches router-b's REST and kernel FDB.
+async fn mac_move_and_withdrawal(w: &World, b: &Router, c: &Router) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log("the mover's MAC appears behind router-b: router-c lists it with router-b's VTEP");
+    host_sh(w, HOST_M, &format!("arping -A -c 3 -I h1 {MV_IP} || true")).await?;
+    let first = c
+        .wait_state("/v1/bgp/evpn", 60, |v| !mover(v, IP_B.s()).is_empty())
+        .await?;
+    let before = mover(&first, IP_B.s())
+        .iter()
+        .find_map(|i| seq(i))
+        .context("router-b's route for the mover has no MAC Mobility sequence")?;
+    ping_until(w, HOST_C, MV_IP, 30).await?;
+
+    log("the MAC is claimed behind router-c while router-b still holds it: the sequence rises and router-a passes it on unchanged");
+    host_sh(
+        w,
+        HOST_M,
+        &format!("ip link set h2 up; arping -A -c 3 -I h2 {MV_IP} || true"),
+    )
+    .await?;
+    let moved = b
+        .wait_state("/v1/bgp/evpn", 60, |v| {
+            mover(v, IP_C.s())
+                .iter()
+                .any(|i| seq(i).is_some_and(|s| s > before))
+        })
+        .await?;
+    let after = mover(&moved, IP_C.s())
+        .iter()
+        .find_map(|i| seq(i))
+        .context("router-c's route for the mover has no sequence")?;
+    a.wait_state("/v1/bgp/evpn", 30, |v| {
+        mover(v, IP_C.s()).iter().any(|i| seq(i) == Some(after))
+    })
+    .await?;
+    log(format!("sequence {before} behind router-b, {after} behind router-c, equal at router-a and router-b"));
+
+    log("the old link goes down: router-b's flushed MAC is withdrawn");
+    host_sh(w, HOST_M, "ip link set h1 down").await?;
+    log("router-b's old route is gone at router-a and router-c; router-b's FDB points at router-c; the ping works from the other side");
+    for r in [a, c] {
+        r.wait_state("/v1/bgp/evpn", 60, |v| mover(v, IP_B.s()).is_empty())
+            .await?;
+    }
+    crate::poll::until(
+        60,
+        "router-b's FDB never pointed the mover at router-c",
+        || async {
+            let fdb = vxlan_fdb(w, "router-b").await?;
+            Ok(fdb
+                .lines()
+                .any(|l| l.contains(MV_MAC) && l.contains(&format!("dst {IP_C}")))
+                .then_some(()))
+        },
+    )
+    .await?;
+    ping_until(w, HOST_B, MV_IP, 30).await?;
+
+    log("the mover's link at router-c goes down (the bridge flushes the MAC): router-a withdraws it, router-b loses it in REST and in the kernel FDB");
+    host_sh(w, HOST_M, "ip link set h2 down").await?;
+    for r in [a, b] {
+        r.wait_state("/v1/bgp/evpn", 60, |v| {
+            mover(v, IP_C.s()).is_empty() && mover(v, IP_B.s()).is_empty()
+        })
+        .await?;
+    }
+    crate::poll::until(60, "router-b's FDB kept the withdrawn MAC", || async {
+        Ok((!vxlan_fdb(w, "router-b").await?.contains(MV_MAC)).then_some(()))
+    })
+    .await
+}
+
+/// Router-a in its own AS, router-b and router-c in two others, all eBGP. Without
+/// `evpn-export-policy` on the destination group router-a holds the routes and
+/// passes none on; with it they arrive with the VTEP as next hop and the
+/// spine's AS in the path.
+async fn ebgp_spine(w: &World, b: &Router, c: &Router) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log("router-a keeps its AS; router-b and router-c take their own; every session is eBGP");
+    let cur = a.events.cursor();
+    a.edit(|cfg| {
+        let inst = cfg.bgp_instances.first_mut().context("no bgp instance")?;
+        for g in &mut inst.peer_groups {
+            match g.name.as_str() {
+                "pg-b" => g.remote_as = ASN_B,
+                "pg-c" => g.remote_as = ASN_C,
+                _ => {}
+            }
+            if g.name != "pg-g" {
+                g.route_reflector_client = false;
+                // The policy of the export-policy step goes: none, then set below.
+                g.evpn_export_policy = None;
+                // RT-Constraint off: a spine with no VRF has no membership of
+                // its own and (RFC 4684 section 3.2 reflects only over iBGP)
+                // would be sent nothing.
+                g.address_families
+                    .retain(|f| *f != AddressFamily::RtConstraint);
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    for (r, asn) in [(b, ASN_B), (c, ASN_C)] {
+        r.edit(|cfg| {
+            let inst = cfg.bgp_instances.first_mut().context("no bgp instance")?;
+            inst.asn = asn;
+            for g in &mut inst.peer_groups {
+                g.address_families
+                    .retain(|f| *f != AddressFamily::RtConstraint);
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    for peer in [IP_B.s(), IP_C.s()] {
+        a.wait_peer_up(peer, 90).await?;
+    }
+    let learned = |t: u8, rd: &str| {
+        RouteQ::keys(
+            "evpn-route-learned",
+            [format!(
+                "evpn route learned peer={IP_C} route_type={t} route=[{t}]:[{rd}]"
+            )],
+        )
+    };
+    // Router-c's Type 5 is the last of its initial dump: the Type 3 before it
+    // has been decided on by then (one daemon, one queue).
+    a.wait_ev(cur, &learned(5, L3_RD_C), 90).await?;
+    let sent = RouteQ::keys(
+        "evpn-route-advertised",
+        [format!("route_type=3 route=[3]:[{RD_C}]")],
+    );
+    anyhow::ensure!(
+        a.events.count_ev(cur, &sent) == 0,
+        "router-a passed router-c's Type 3 on over eBGP without an evpn-export-policy"
+    );
+    a.wait_state("/v1/bgp/evpn", 30, |v| !items(v, 3, IP_C.s()).is_empty())
+        .await?;
+    b.wait_state("/v1/bgp/evpn", 30, |v| items(v, 3, IP_C.s()).is_empty())
+        .await?;
+
+    log("evpn-export-policy on both groups: the routes arrive with the VTEP next hop and the spine's AS");
+    a.edit(|cfg| {
+        let inst = cfg.bgp_instances.first_mut().context("no bgp instance")?;
+        for g in &mut inst.peer_groups {
+            if g.name == "pg-b" || g.name == "pg-c" {
+                g.evpn_export_policy = Some("accept-all".into());
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    for (r, other) in [(b, IP_C.s()), (c, IP_B.s())] {
+        r.wait_state("/v1/bgp/evpn", 90, |v| {
+            let spine = format!("{ASN_A}");
+            items(v, 3, other).iter().any(|i| {
+                i["as_path"].as_str().is_some_and(|p| p.starts_with(&spine))
+                    && i["originator_id"].is_null()
+            })
+        })
+        .await?;
+    }
+    ping_until(w, HOST_B, IP_HOST_C, 60).await?;
+    ping_until(w, HOST_C, IP_HOST_B, 60).await
 }
 
 /// An `evpn-export-policy` on router-a's group of router-c removes router-b's

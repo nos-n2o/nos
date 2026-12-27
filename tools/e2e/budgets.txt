@@ -57,7 +57,7 @@ evpn-l3-chunked 420
 evpn-oism 150
 evpn-oism-ipmg 180
 evpn-oism-peg 120
-evpn-reflector 100
+evpn-reflector 90
 bfd 110
 bgp-bfd 110
 # bfd-auth: waits for 3 rejected FRR packets (5 s apart) instead of a 8 s window (#2035)
