@@ -2117,14 +2117,18 @@ fn render_bgp_evpn_lines_raw(routes: &[EvpnRouteSummary]) -> String {
                 nos_proto::bgp::fmt_communities(&r.communities)
             );
             if !r.as_path.is_empty() {
-                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" as-path [{}]", r.as_path));
+                let _ =
+                    std::fmt::Write::write_fmt(&mut line, format_args!(" as-path [{}]", r.as_path));
             }
             if let Some(o) = r.originator_id {
                 let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" originator-id {o}"));
             }
             if !r.cluster_list.is_empty() {
                 let l: Vec<String> = r.cluster_list.iter().map(ToString::to_string).collect();
-                let _ = std::fmt::Write::write_fmt(&mut line, format_args!(" cluster-list [{}]", l.join(" ")));
+                let _ = std::fmt::Write::write_fmt(
+                    &mut line,
+                    format_args!(" cluster-list [{}]", l.join(" ")),
+                );
             }
             line
         })

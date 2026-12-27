@@ -612,7 +612,13 @@ fn a_reflected_evpn_route_follows_membership() {
     };
     let mut u = evpn_reach(vec![imet], vec![]);
     u.attributes.as_mut().unwrap().extended_communities = vec![RT];
-    rib.handle_update(addr("10.0.0.9"), true, v4("10.0.0.9"), &u, &nos_rpl::ACCEPT_ALL);
+    rib.handle_update(
+        addr("10.0.0.9"),
+        true,
+        v4("10.0.0.9"),
+        &u,
+        &nos_rpl::ACCEPT_ALL,
+    );
     let evpns = |rx: &mut mpsc::Receiver<OutboundUpdate>| {
         recv_all(rx)
             .iter()

@@ -258,7 +258,11 @@ pub(super) fn nlri_of(r: &WireRoute) -> EvpnNlri {
 /// A local route toward a peer without an `evpn-export-policy`: the bytes
 /// of every release before reflection (#2057): the VTEP verbatim, our ASN on
 /// eBGP, `LOCAL_PREF` 100 on iBGP.
-pub(super) fn advertise_local(outbox: &PeerOutbox, local_asn: u32, r: &EvpnRoute) -> AdvertisedEvpn {
+pub(super) fn advertise_local(
+    outbox: &PeerOutbox,
+    local_asn: u32,
+    r: &EvpnRoute,
+) -> AdvertisedEvpn {
     AdvertisedEvpn {
         nlri: r.nlri.clone(),
         next_hop: r.vtep(),
@@ -290,7 +294,7 @@ pub(super) fn advertise_local(outbox: &PeerOutbox, local_asn: u32, r: &EvpnRoute
 pub(super) fn local_evpn(r: &WireRoute) -> EvpnRoute {
     let mut route = super::decision::redistributed_route();
     route.next_hop = Some(r.next_hop);
-    route.extended_communities = r.ext_communities.clone();
+    route.extended_communities.clone_from(&r.ext_communities);
     EvpnRoute {
         nlri: nlri_of(r),
         route,

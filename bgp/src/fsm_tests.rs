@@ -707,7 +707,7 @@ fn markers_and_evpn_encode_per_family() {
             communities: Vec::new(),
             extended_communities: vec![1],
             pmsi: None,
-            extra: Default::default(),
+            extra: crate::rib::EvpnAttrs::default(),
         },
     )));
     let mp = &u.mp_reach[0];

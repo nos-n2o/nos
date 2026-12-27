@@ -63,7 +63,11 @@ fn send(rib: &mut BgpRib, from: IpAddr, nlris: Vec<EvpnNlri>, vtep: &str, ecs: &
     let ibgp = rib.peer_outboxes[&from].is_ibgp;
     let mut u = evpn_reach(nlris, if ibgp { vec![] } else { vec![65001] });
     u.mp_reach[0].next_hop = addr(vtep);
-    u.attributes.as_mut().unwrap().extended_communities.extend(ecs);
+    u.attributes
+        .as_mut()
+        .unwrap()
+        .extended_communities
+        .extend(ecs);
     rib.handle_update(from, ibgp, v4(&from.to_string()), &u, &deny_all_policy());
 }
 
@@ -115,7 +119,7 @@ fn a_reflector_passes_routes_by_the_rfc_4456_matrix() {
     let (e1, mut e1rx) = peer(&mut rib, 4, false, false);
     let rt = 0x0002_fde8_0000_2710;
     send(&mut rib, c1, vec![mac_nlri(RD1, 1)], "192.0.2.11", &[]);
-    assert!(announces(&mut c1rx).is_empty(), "echo to the source");
+    assert_eq!(announces(&mut c1rx).len(), 0);
     for rx in [&mut c2rx, &mut n1rx] {
         let [a] = announces(rx).try_into().unwrap();
         assert_eq!(a.next_hop, addr("192.0.2.11"));
@@ -123,13 +127,13 @@ fn a_reflector_passes_routes_by_the_rfc_4456_matrix() {
         assert_eq!(a.extra.originator_id, Some(v4("10.0.0.1")));
         assert_eq!(a.extra.cluster_list, vec![v4("9.9.9.9")]);
     }
-    assert!(announces(&mut e1rx).is_empty(), "eBGP without a policy");
+    assert_eq!(announces(&mut e1rx).len(), 0);
     // From a non-client: clients only.
     send(&mut rib, n1, vec![mac_nlri(RD2, 2)], "192.0.2.12", &[]);
     assert_eq!(announces(&mut c1rx).len(), 1);
     assert_eq!(announces(&mut c2rx).len(), 1);
-    assert!(announces(&mut n1rx).is_empty());
-    assert!(announces(&mut e1rx).is_empty());
+    assert_eq!(announces(&mut n1rx).len(), 0);
+    assert_eq!(announces(&mut e1rx).len(), 0);
     let _ = (c2, e1);
 }
 
@@ -146,7 +150,7 @@ fn a_looping_reflected_route_is_dropped() {
         a.originator_id = originator;
         rib.handle_update(c1, true, v4("10.0.0.1"), &u, &deny_all_policy());
     }
-    assert!(announces(&mut c2rx).is_empty());
+    assert_eq!(announces(&mut c2rx).len(), 0);
     assert_eq!(rib.evpn_loc_len(), 0);
 }
 
@@ -166,7 +170,7 @@ fn different_rds_are_both_sent_and_one_key_is_one_route() {
     // route the peer already has with the same attributes... the winner
     // stays c1's (lowest peer on the final tie), so nothing is sent.
     send(&mut rib, c2, vec![mac_nlri(RD1, 1)], "192.0.2.11", &[]);
-    assert!(recv_all(&mut rx3).is_empty());
+    assert_eq!(recv_all(&mut rx3).len(), 0);
     unsend(&mut rib, c1, vec![mac_nlri(RD1, 1)]);
     let got = recv_all(&mut rx3);
     assert_eq!(withdraws(&got), 0, "{got:?}");
@@ -186,11 +190,29 @@ fn a_shared_rd_is_decided_by_static_then_sequence() {
     let (c2, _r2) = peer(&mut rib, 2, true, true);
     let (_c3, mut rx3) = peer(&mut rib, 3, true, true);
     let seq = |s, sticky| nos_proto::evpn_id::mac_mobility_ext(s, sticky);
-    send(&mut rib, c1, vec![mac_nlri(RD1, 1)], "192.0.2.11", &[seq(1, false)]);
-    send(&mut rib, c2, vec![mac_nlri(RD1, 1)], "192.0.2.12", &[seq(2, false)]);
+    send(
+        &mut rib,
+        c1,
+        vec![mac_nlri(RD1, 1)],
+        "192.0.2.11",
+        &[seq(1, false)],
+    );
+    send(
+        &mut rib,
+        c2,
+        vec![mac_nlri(RD1, 1)],
+        "192.0.2.12",
+        &[seq(2, false)],
+    );
     let last = announces(&mut rx3).pop().unwrap();
     assert_eq!(last.next_hop, addr("192.0.2.12"));
-    send(&mut rib, c1, vec![mac_nlri(RD1, 1)], "192.0.2.11", &[seq(1, true)]);
+    send(
+        &mut rib,
+        c1,
+        vec![mac_nlri(RD1, 1)],
+        "192.0.2.11",
+        &[seq(1, true)],
+    );
     let last = announces(&mut rx3).pop().unwrap();
     assert_eq!(last.next_hop, addr("192.0.2.11"));
 }
@@ -259,8 +281,17 @@ fn unknown_route_types_are_reflected_only_for_9_and_11() {
         route_type: t,
         body: vec![1, 2, 3],
     };
-    send(&mut rib, c1, vec![unk(9), unk(11), unk(12)], "192.0.2.9", &[]);
-    let types: Vec<u8> = announces(&mut rx2).iter().map(|a| a.nlri.route_type()).collect();
+    send(
+        &mut rib,
+        c1,
+        vec![unk(9), unk(11), unk(12)],
+        "192.0.2.9",
+        &[],
+    );
+    let types: Vec<u8> = announces(&mut rx2)
+        .iter()
+        .map(|a| a.nlri.route_type())
+        .collect();
     assert_eq!(types.len(), 2);
     assert!(types.contains(&9) && types.contains(&11));
 }
@@ -273,7 +304,7 @@ fn an_ebgp_peer_gets_received_routes_only_under_a_policy() {
     let (e1, _r1) = peer(&mut rib, 1, false, false);
     let (e2, mut rx2) = peer(&mut rib, 2, false, false);
     send(&mut rib, e1, vec![mac_nlri(RD1, 1)], "192.0.2.11", &[]);
-    assert!(announces(&mut rx2).is_empty());
+    assert_eq!(announces(&mut rx2).len(), 0);
     // Applied in place, without a session reset.
     rib.reexport_peer(e2, accept_all_policy(), None, Some(accept_all_policy()));
     let [a] = announces(&mut rx2).try_into().unwrap();
@@ -308,7 +339,14 @@ fn one_route_change_selects_one_key() {
             rd: RD1,
             esi: [0; 10],
             tag: 0,
-            mac: [0xaa, 0, (i >> 16) as u8, (i >> 8) as u8, i as u8, 0],
+            mac: [
+                0xaa,
+                0,
+                i.to_be_bytes()[1],
+                i.to_be_bytes()[2],
+                i.to_be_bytes()[3],
+                0,
+            ],
             ip: None,
             labels: vec![10_100],
         })
@@ -364,7 +402,13 @@ fn a_stale_copy_stays_reflected_until_end_of_rib() {
     rib.set_peer_gr(c1, Some(gr(true, &[(AddressFamily::L2vpnEvpn, true)])));
     let _ = peer(&mut rib, 1, true, true);
     let (_c2, mut rx2) = peer(&mut rib, 2, true, true);
-    send(&mut rib, c1, vec![mac_nlri(RD1, 1), mac_nlri(RD1, 2)], "192.0.2.11", &[]);
+    send(
+        &mut rib,
+        c1,
+        vec![mac_nlri(RD1, 1), mac_nlri(RD1, 2)],
+        "192.0.2.11",
+        &[],
+    );
     assert_eq!(announces(&mut rx2).len(), 2);
     rib.peer_disconnected(c1, Disconnect::Transport);
     assert_eq!(recv_all(&mut rx2), []);
@@ -491,7 +535,10 @@ fn a_reflected_route_keeps_every_attribute() {
     assert_eq!(adv.extra.large_communities, vec![(65000, 1, 2)]);
     assert_eq!(adv.communities, vec![0xFDE9_0064]);
     assert_eq!(adv.extra.unknown.len(), 1);
-    assert_eq!(adv.extra.pmsi_raw.as_deref(), Some(&[1u8, 2, 0, 0, 0, 9, 9, 9, 9][..]));
+    assert_eq!(
+        adv.extra.pmsi_raw.as_deref(),
+        Some(&[1u8, 2, 0, 0, 0, 9, 9, 9, 9][..])
+    );
     // And on the wire.
     let msg = crate::fsm::outbound_update_to_message(OutboundUpdate::AnnounceEvpn(adv));
     let message::BgpMessage::Update(m) = msg else {
@@ -500,7 +547,10 @@ fn a_reflected_route_keeps_every_attribute() {
     let a = m.attributes.unwrap();
     assert_eq!(a.originator_id, Some(v4("10.0.0.1")));
     assert_eq!(a.cluster_list, vec![v4("9.9.9.9")]);
-    assert_eq!(a.pmsi_raw.as_deref(), Some(&[1u8, 2, 0, 0, 0, 9, 9, 9, 9][..]));
+    assert_eq!(
+        a.pmsi_raw.as_deref(),
+        Some(&[1u8, 2, 0, 0, 0, 9, 9, 9, 9][..])
+    );
 }
 
 /// The memory of one stored EVPN route (#2057): `cargo test ... -- --ignored
@@ -521,5 +571,8 @@ fn evpn_route_size() {
     // Per route on the heap, both: the Type-2 label list (4 bytes) and one
     // Route Target (8 bytes); the new struct adds `RibRoute`'s `Arc`s, shared
     // by every route of one UPDATE, and empty `Vec`s (no allocation).
-    println!("EvpnRoute inline: old {old} B, new {new} B (+{} B)", new - old);
+    println!(
+        "EvpnRoute inline: old {old} B, new {new} B (+{} B)",
+        new - old
+    );
 }

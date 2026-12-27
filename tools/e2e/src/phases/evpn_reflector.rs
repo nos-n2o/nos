@@ -8,6 +8,8 @@
 //! port `eth2`, a routed host). Router-g is a scripted iBGP speaker
 //! (`evpn_reflect.py`) peering router-a.
 
+#![allow(clippy::many_single_char_names, reason = "routers a, b, c and g")]
+
 use anyhow::bail;
 use nos_proto::{BroadcastDomain, SourceAddress};
 use reqwest::Method;
@@ -15,8 +17,8 @@ use serde_json::Value;
 
 use super::bgp::{host_sh, ping_until, policy_file};
 use crate::consts::{
-    ASN_A, EXABGP_VERSION, HOST_IMAGE, IP_A, IP_B, IP_C, IP_G, L3_RD_B, L3_RT, L3_TABLE,
-    L3_VNI, NET, NETNS_HELPER_IMAGE, PY_SPEAKER_IMAGE, RID_A, RID_B, RID_C, RID_G,
+    ASN_A, EXABGP_VERSION, HOST_IMAGE, IP_A, IP_B, IP_C, IP_G, L3_RD_B, L3_RT, L3_TABLE, L3_VNI,
+    NET, NETNS_HELPER_IMAGE, PY_SPEAKER_IMAGE, RID_A, RID_B, RID_C, RID_G,
 };
 use crate::events::{kv1 as kv, pat};
 use crate::router::{log, strings, Router, A, B, C};
@@ -196,17 +198,13 @@ pub async fn evpn_reflector(w: &mut World) -> anyhow::Result<()> {
         ("router-b", L3_HOST_B, L3_IP_B, L3_GW_B, L3_SUBNET_C),
         ("router-c", L3_HOST_C, L3_IP_C, L3_GW_C, L3_SUBNET_B),
     ] {
-        w.dock
-            .start_host(host_name, HOST_IMAGE, NET_HOSTS)
-            .await?;
+        w.dock.start_host(host_name, HOST_IMAGE, NET_HOSTS).await?;
         w.ensure_veth_to(router, "eth2", host_name, HL).await?;
         w.set_link(host_name, HL, true).await?;
         host_sh(
             w,
             host_name,
-            &format!(
-                "ip addr add {ip}/24 dev {HL}; ip route add {other} via {gw}",
-            ),
+            &format!("ip addr add {ip}/24 dev {HL}; ip route add {other} via {gw}"),
         )
         .await?;
     }
@@ -248,7 +246,10 @@ pub async fn evpn_reflector(w: &mut World) -> anyhow::Result<()> {
                 && items(v, 2, IP_C.s()).iter().any(|i| i["best"] == true)
         })
         .await?;
-    log(format!("router-a holds {} routes", held["items"].as_array().map_or(0, Vec::len)));
+    log(format!(
+        "router-a holds {} routes",
+        held["items"].as_array().map_or(0, Vec::len)
+    ));
 
     export_policy(w, b, c).await?;
     scripted_speaker(w, b, c).await
@@ -374,7 +375,10 @@ async fn scripted_speaker(w: &World, b: &Router, c: &Router) -> anyhow::Result<(
             .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
             .await?;
         if body.contains("\"route_type\":12") {
-            bail!("{}: a route of unknown type was reflected: {body}", r.name());
+            bail!(
+                "{}: a route of unknown type was reflected: {body}",
+                r.name()
+            );
         }
     }
     Ok(())

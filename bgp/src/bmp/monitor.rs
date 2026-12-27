@@ -101,14 +101,16 @@ pub fn evpn_to_update(r: &EvpnRoute) -> UpdateMessage {
     let mut mp = reach(AFI_L2VPN, SAFI_EVPN, r.vtep());
     mp.evpn = vec![r.nlri.clone()];
     let mut attributes = attributes_of(&r.route, Ipv4Addr::UNSPECIFIED);
-    attributes.ipv6_extended_communities = r.ipv6_extended_communities.clone();
+    attributes
+        .ipv6_extended_communities
+        .clone_from(&r.ipv6_extended_communities);
     attributes.pmsi = r.pmsi.filter(|_| {
         matches!(
             r.nlri,
             EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }
         )
     });
-    attributes.pmsi_raw = r.pmsi_raw.clone();
+    attributes.pmsi_raw.clone_from(&r.pmsi_raw);
     attributes.unknown = r.route.unknown.clone();
     UpdateMessage {
         attributes: Some(attributes),
@@ -657,7 +659,12 @@ mod tests {
         );
         // The PDU carries what was received (#2057), not IGP and an empty path.
         assert_eq!(
-            (a.originator_id, a.cluster_list, a.large_communities, a.as_path),
+            (
+                a.originator_id,
+                a.cluster_list,
+                a.large_communities,
+                a.as_path
+            ),
             (
                 m.originator_id,
                 vec!["2.2.2.2".parse().unwrap()],

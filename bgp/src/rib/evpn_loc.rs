@@ -99,7 +99,8 @@ impl BgpRib {
             {
                 who.retain(|(_, r)| mobility_rank(r) == best);
             }
-            let candidates: Vec<Candidate> = who.iter().map(|(_, r)| (r.route.clone(), 0)).collect();
+            let candidates: Vec<Candidate> =
+                who.iter().map(|(_, r)| (r.route.clone(), 0)).collect();
             best_index(&candidates, &self.igp).map(|i| who[i].0)
         };
         if self.evpn_loc.get(key).copied() != new {
@@ -212,7 +213,9 @@ impl BgpRib {
             outbox.tx.clone(),
             outbox.negotiated_afs.contains(&AddressFamily::L2vpnEvpn),
         );
-        let adv = self.evpn_best(key).and_then(|r| self.advertise_evpn(peer, r));
+        let adv = self
+            .evpn_best(key)
+            .and_then(|r| self.advertise_evpn(peer, r));
         let sent = self.evpn_adj_rib_out.entry(peer).or_default();
         match adv {
             Some(adv) => {

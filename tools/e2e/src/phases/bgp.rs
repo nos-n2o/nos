@@ -7074,7 +7074,10 @@ pub async fn evpn_mcast_nlri(w: &mut World) -> anyhow::Result<()> {
     for held in ["232.2.2.2", "232.3.3.3"] {
         anyhow::ensure!(body.contains(held), "{held} is not held: {body}");
     }
-    anyhow::ensure!(!body.contains("ff0e::9"), "malformed ff0e::9 is shown: {body}");
+    anyhow::ensure!(
+        !body.contains("ff0e::9"),
+        "malformed ff0e::9 is shown: {body}"
+    );
 
     log("an MP_UNREACH carrying other flags withdraws the held Type 6");
     a.wait_n_route(

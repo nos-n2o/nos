@@ -1055,6 +1055,7 @@ impl BgpPeerGroupOp {
 
     /// Arms of `apply`, split out for length (#425); `apply` names every variant, so a
     /// new one still fails to compile until it is routed to a part.
+    #[allow(clippy::too_many_lines, reason = "one arm per op")]
     fn apply_part3(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
             BgpPeerGroupOp::SetMd5Auth {
