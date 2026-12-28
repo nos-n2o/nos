@@ -328,6 +328,74 @@ pub struct IsisSrSummary {
     pub prefix_sids: Vec<IsisPrefixSidSummary>,
     /// Every Adj-SID.
     pub adj_sids: Vec<IsisAdjSidSummary>,
+    /// The SR-Algorithms every router advertises, ours included. Appended.
+    #[serde(default)]
+    pub algorithms: Vec<IsisSrAlgorithms>,
+    /// Every flexible algorithm definition seen (RFC 9350). Appended.
+    #[serde(default)]
+    pub flex_definitions: Vec<IsisFlexDefinition>,
+    /// Every Prefix-SID of a flexible algorithm. Appended.
+    #[serde(default)]
+    pub flex_sids: Vec<IsisFlexSid>,
+}
+
+/// The algorithms one router takes part in (RFC 8667 section 3.2).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisSrAlgorithms {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The algorithm numbers (0 and 128 to 255).
+    pub algorithms: Vec<u8>,
+}
+
+/// One Flexible Algorithm Definition (RFC 9350 section 5.1).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisFlexDefinition {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The algorithm number.
+    pub algorithm: u8,
+    /// 0 IGP, 1 min unidirectional link delay, 2 TE metric.
+    pub metric_type: u8,
+    /// The definition's priority.
+    pub priority: u8,
+    /// Admin groups to exclude (bit numbers).
+    pub exclude_admin_groups: Vec<u32>,
+    /// At least one of these admin groups.
+    pub include_any_admin_groups: Vec<u32>,
+    /// All of these admin groups.
+    pub include_all_admin_groups: Vec<u32>,
+    /// This definition is the one in use for the algorithm in this level.
+    pub winning: bool,
+}
+
+/// A flexible-algorithm Prefix-SID (RFC 8667 section 2.1).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisFlexSid {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The algorithm number.
+    pub algorithm: u8,
+    /// The prefix, `"<address>/<len>"`.
+    pub prefix: String,
+    /// The SRGB index (or the label, when `absolute`).
+    pub value: u32,
+    /// `value` is a label (V and L flags set).
+    pub absolute: bool,
+    /// The label in the advertiser's SRGB, when known.
+    pub label: Option<u32>,
 }
 
 /// Messages a client (or `nos-ribd`) sends to one `nos-isisd` instance.

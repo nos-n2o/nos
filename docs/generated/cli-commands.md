@@ -192,6 +192,7 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show isis neighbors` | any | Show the IS-IS adjacencies across every instance. |
 | `show isis interface` | any | Show the IS-IS circuits across every instance. |
 | `show isis interfaces` | any | Show the IS-IS circuits across every instance. |
+| `show isis segment-routing` | any | Show IS-IS segment routing: SRGBs, SIDs and flexible algorithms. |
 | `show ospfv3 database` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |
 | `show ospfv3 database <type> <adv_router>` | any | Show every installed LSA's header across every OSPFv3 instance, optionally of one type and advertising router. |

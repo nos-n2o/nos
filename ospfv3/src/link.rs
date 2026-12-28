@@ -2669,6 +2669,8 @@ pub struct LinkManager {
     srv6_seen: std::sync::Mutex<HashSet<(bool, Ipv4Addr, Ipv6Net, u8)>>,
     adj_labels: std::sync::Mutex<crate::sr::AdjLabels>,
     flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
+    /// The last SPF run left routes out of the TI-LFA search (logged).
+    ti_lfa_limited: AtomicBool,
     sr_seen: std::sync::Mutex<sr_mgr::SrSeen>,
     /// SPF runs counted by `note_spf`, and the last one's start and duration.
     spf_runs: AtomicU64,
@@ -3141,6 +3143,7 @@ impl LinkManager {
             srv6_seen: std::sync::Mutex::new(HashSet::new()),
             adj_labels: std::sync::Mutex::new(crate::sr::AdjLabels::default()),
             flex_state: std::sync::Mutex::new(BTreeMap::new()),
+            ti_lfa_limited: AtomicBool::new(false),
             sr_seen: std::sync::Mutex::new(BTreeMap::new()),
             router_lsa_max_links: AtomicUsize::new(0),
             grace_period: AtomicU16::new(0),
@@ -3589,7 +3592,12 @@ impl LinkManager {
             // RFC 8666 §4 (RFC 7770): the SR-Algorithm, SID/Label Range and
             // FAD TLVs, one RI LSA per area.
             // RFC 9513 section 3: the SRv6 Capabilities TLV rides in the same LSA.
-            let mut ri = sr_on.then(|| sr.ri_body(self.ri_capabilities())).flatten();
+            let mut ri = sr_on
+                .then(|| {
+                    let algos = sr.announced_algorithms(local_router_id, &lsdb.all());
+                    sr.ri_body(self.ri_capabilities(), &algos)
+                })
+                .flatten();
             if !self.srv6_locators().is_empty() {
                 let body = ri.get_or_insert_with(|| {
                     let mut b = Vec::new();
@@ -4925,6 +4933,24 @@ impl LinkManager {
         Arc::clone(&self.route_changed)
     }
 
+    /// Logs when the TI-LFA searches start or stop to reach their limit.
+    fn log_ti_lfa_limit(&self, limited: bool) {
+        if self.ti_lfa_limited.swap(limited, Ordering::Relaxed) == limited {
+            return;
+        }
+        if limited {
+            warn!(
+                evt = "ospfv3-ti-lfa-limited",
+                "ospfv3 ti-lfa search limit reached, some routes have no repair"
+            );
+        } else {
+            info!(
+                evt = "ospfv3-ti-lfa-complete",
+                "ospfv3 ti-lfa searches all routes again"
+            );
+        }
+    }
+
     /// Runs `crate::spf::compute` against every area's current LSDB and
     /// merges the results — mirrors `ospf::link::LinkManager::compute_routes`.
     /// Each area's input is its area store plus every same-area link's own
@@ -4944,9 +4970,13 @@ impl LinkManager {
         let mut merged: HashMap<Ipv6Net, spf::RouteEntry> = HashMap::new();
         let backbone_abr = self.is_backbone_abr().await;
         let virtual_hops = self.virtual_next_hops(router_id).await;
+        let sr = self.sr_settings();
+        let ti_lfa = sr.ti_lfa.filter(|_| self.sr_on());
+        let srlg = self.srlg_by_interface(&sr).await;
         // The prefixes whose route is the backbone's, which §16.3 may improve.
         let mut backbone_routes: HashSet<Ipv6Net> = HashSet::new();
         let mut transit: Vec<spf::RouteEntry> = Vec::new();
+        let budget = nos_spf::ti_lfa::Budget::default();
         for (area_id, lsdb) in areas {
             let mut lsas = lsdb.lock().await.all();
             for (_, link_lsdb) in self.link_local_lsdbs_in(area_id).await {
@@ -4970,6 +5000,9 @@ impl LinkManager {
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
                 nssa,
+                budget: Some(&budget),
+                ti_lfa,
+                srlg: &srlg,
             };
             if ctx.skip_summaries {
                 transit.extend(spf::transit_summaries(router_id, &lsas));
@@ -4991,6 +5024,7 @@ impl LinkManager {
                 }
             }
         }
+        self.log_ti_lfa_limit(budget.exhausted());
         // RFC 2328 §16.3: a transit area may hold a shorter path to a
         // backbone destination than the backbone's own (virtual-link) path.
         for candidate in transit {

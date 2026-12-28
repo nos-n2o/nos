@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use futures::{SinkExt, StreamExt};
 use nos_proto::{
-    IpcCodec, IsisEvent, IsisInterfaceSummary, IsisNeighborSummary, IsisRequest, Role,
+    IpcCodec, IsisEvent, IsisInterfaceSummary, IsisNeighborSummary, IsisRequest, IsisSrSummary,
+    Role,
 };
 use thiserror::Error;
 use tokio_util::codec::{FramedRead, FramedWrite};
@@ -58,5 +59,15 @@ pub async fn get_interfaces(
     match ask(isis_socket, IsisRequest::GetInterfaces).await? {
         IsisEvent::Interfaces(i) => Ok(i),
         _ => Err(IsisClientError::UnexpectedReply("reply to GetInterfaces")),
+    }
+}
+
+/// The segment routing state of one instance.
+pub async fn get_segment_routing(isis_socket: &Path) -> Result<IsisSrSummary, IsisClientError> {
+    match ask(isis_socket, IsisRequest::GetSegmentRouting).await? {
+        IsisEvent::SegmentRouting(s) => Ok(s),
+        _ => Err(IsisClientError::UnexpectedReply(
+            "reply to GetSegmentRouting",
+        )),
     }
 }

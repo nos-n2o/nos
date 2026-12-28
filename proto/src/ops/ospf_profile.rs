@@ -294,12 +294,34 @@ pub enum OspfProfileOp {
         /// Static link delay in microseconds.
         delay: Option<u32>,
     },
+    /// Replaces the shared risk link groups (#2060).
+    SetSrlg {
+        /// Name of the OSPF instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the OSPF profile this op targets.
+        name: String,
+        /// The group numbers.
+        srlg: Vec<u32>,
+    },
 }
 
 impl OspfProfileOp {
     /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
     pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            OspfProfileOp::SetSrlg {
+                instance,
+                area_id,
+                name,
+                srlg,
+            } => {
+                find_profile_mut(config, instance, *area_id, name)?
+                    .srlg
+                    .clone_from(srlg);
+                Ok(())
+            }
             OspfProfileOp::Ensure { .. }
             | OspfProfileOp::Delete { .. }
             | OspfProfileOp::SetHelloInterval { .. }
@@ -373,6 +395,7 @@ impl OspfProfileOp {
                         admin_groups: Vec::new(),
                         te_metric: None,
                         delay: None,
+                        srlg: Vec::new(),
                     });
                 }
                 Ok(())
@@ -746,6 +769,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
         }
     }
 

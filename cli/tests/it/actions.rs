@@ -728,6 +728,7 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ospfv3 database bogus",
             "show isis neighbor",
             "show isis interfaces",
+            "show isis segment-routing",
             "clear bgp b1 192.0.2.2 soft-in",
             "clear bgp b1 192.0.2.9 soft-in",
             "clear bgp nope 192.0.2.2 soft-in",

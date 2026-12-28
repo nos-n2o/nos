@@ -83,6 +83,13 @@ pub struct Context<'a> {
     /// endpoint (`virtual_next_hops`): the next hops of a type-4 edge out of
     /// root.
     pub virtual_links: &'a [VirtualNextHops],
+    /// TI-LFA (#2060): the repair overrides the plain LFA.
+    pub ti_lfa: Option<nos_proto::TiLfaMode>,
+    /// The TI-LFA search budget of the whole run (every area); `None`: one
+    /// for this area.
+    pub budget: Option<&'a nos_spf::ti_lfa::Budget>,
+    /// The `srlg` of our links, by interface id.
+    pub srlg: &'a [(u32, Vec<u32>)],
 }
 
 /// One virtual link's transit-area first hops, for `Context`.
@@ -153,6 +160,7 @@ impl RouteEntry {
             metric,
             backup_next_hop: None,
             backup_interface_id: None,
+            backup_labels: Vec::new(),
             area: Ipv4Addr::UNSPECIFIED,
             egress,
             tag: None,
@@ -193,6 +201,7 @@ impl RouteEntry {
             metric,
             backup_next_hop: None,
             backup_interface_id: None,
+            backup_labels: Vec::new(),
             area: Ipv4Addr::UNSPECIFIED,
             egress: Vertex::Router(Ipv4Addr::UNSPECIFIED),
             tag: None,
@@ -265,6 +274,9 @@ pub struct RouteEntry {
     /// Filled in by `compute` after `collect_prefix_routes`.
     pub backup_next_hop: Option<Ipv6Addr>,
     pub backup_interface_id: Option<u32>,
+    /// The TI-LFA label stack toward the backup (outermost first); empty for
+    /// a plain LFA.
+    pub backup_labels: Vec<u32>,
     /// The area whose SPF produced the route (`0.0.0.0` until `compute_routes`
     /// sets it; a discard route has none).
     pub area: Ipv4Addr,
@@ -710,7 +722,8 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
     }
 
     collect_locator_routes(&graph, &routers, &inter_area_routers, lsas, ctx, &mut out);
-    crate::sr::attach_labels(root, &links, &crate::sr::SrDb::from_lsas(lsas), &mut out);
+    let sr = crate::sr::SrDb::from_lsas(lsas);
+    crate::sr::attach_labels(root, &links, &sr, &mut out);
     let alternates = alternates(root, &routers, &networks, &links);
     for route in out.values_mut() {
         if let Some(a) = pick_backup(route, &alternates, &dist) {
@@ -718,7 +731,200 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
             route.backup_interface_id = Some(a.interface_id);
         }
     }
+    if let Some(mode) = ctx.ti_lfa {
+        let topo = Topology::new(root, &routers, &networks, &links, None);
+        crate::sr::ti_lfas(root, &topo, &sr, mode, ctx, &mut out);
+    }
     out.into_values().collect()
+}
+
+/// The routers of the area reachable in algorithm 0, `root` included: the
+/// originators whose FAD counts.
+pub fn reachable_routers(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>]) -> HashSet<Ipv4Addr> {
+    let live = live_lsas(lsas);
+    let (routers, networks, _) = routers_networks_links(&live);
+    run_dijkstra(root, &routers, &networks, None, &Context::default())
+        .0
+        .into_keys()
+        .filter_map(|v| match v {
+            Vertex::Router(r) => Some(r),
+            Vertex::Network(_) => None,
+        })
+        .collect()
+}
+
+/// One of root's edges in a [`Topology`].
+pub(crate) struct RootEdge {
+    pub neighbour: Ipv4Addr,
+    /// The neighbour's link-local address and root's ifindex: the next hop.
+    pub hop: (Ipv6Addr, u32),
+    /// The transit network it crosses; `None` on a point-to-point link.
+    pub lan: Option<usize>,
+}
+
+/// `nos_spf`'s view of the area, for TI-LFA and the flexible algorithms: every
+/// router and network is a vertex, every edge `run_dijkstra` follows (back
+/// link included, virtual links not) is an edge. Root's LAN neighbours are
+/// direct edges of root; a router without the R and V6 bits is no transit.
+pub(crate) struct Topology {
+    pub graph: nos_spf::Graph,
+    pub ids: Vec<Vertex>,
+    pub index: HashMap<Vertex, usize>,
+    /// By position in root's edge list.
+    pub root_edges: Vec<RootEdge>,
+}
+
+impl Topology {
+    /// With `flex`, `(definition, area state)`, the graph of that flexible
+    /// algorithm (RFC 9350 §13): its members only, and each link only where
+    /// the definition admits what the router at its tail advertises. A
+    /// network's own edges carry no attribute and always pass.
+    ///
+    /// In algorithm 0 a link at `MAX_LINK_METRIC` in either direction is left
+    /// out (RFC 5286 §3.5). In a flexible algorithm it stays: the last choice
+    /// at the IGP metric (RFC 6987 §4), no effect at another one. A root edge
+    /// without a Link-LSA for its next hop is left out, as in `run_dijkstra`.
+    pub fn new(
+        root: Ipv4Addr,
+        routers: &Routers,
+        networks: &HashMap<NetId, &NetworkLsaBody>,
+        links: &LinkLocalAddresses,
+        flex: Option<(&nos_ospf_common::sr::Fad, &crate::sr::SrDb)>,
+    ) -> Self {
+        let member = |r: &Ipv4Addr| {
+            flex.is_none_or(|(fad, db)| {
+                db.algorithms
+                    .get(r)
+                    .is_some_and(|a| a.contains(&fad.algorithm))
+            })
+        };
+        let mut ids: Vec<Vertex> = routers
+            .keys()
+            .filter(|r| member(r))
+            .map(|&r| Vertex::Router(r))
+            .collect();
+        ids.extend(networks.keys().map(|&n| Vertex::Network(n)));
+        ids.sort_by_key(|v| match v {
+            Vertex::Router(a) => (0, *a, Ipv4Addr::UNSPECIFIED),
+            Vertex::Network((a, i)) => (1, *a, *i),
+        });
+        let index: HashMap<Vertex, usize> = ids.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        let transit = lsa::OPTION_R | lsa::OPTION_V6;
+        let mut graph = nos_spf::Graph::new();
+        for v in &ids {
+            graph.add_vertex(nos_spf::Vertex {
+                transit_allowed: match v {
+                    Vertex::Router(r) => *r == root || routers[r].options & transit == transit,
+                    Vertex::Network(_) => true,
+                },
+            });
+        }
+        let cost = |router: Ipv4Addr, l: &lsa::RouterLsaLink| {
+            let igp = u32::from(l.metric);
+            let Some((fad, db)) = flex else {
+                return (l.metric != MAX_LINK_METRIC).then_some(igp);
+            };
+            let attrs = db.link_attrs.get(&(router, l.interface_id));
+            nos_spf::flex::link_metric(
+                fad,
+                igp,
+                attrs.unwrap_or(&nos_ospf_common::sr::LinkAttrs::default()),
+            )
+        };
+        let back_ok = |b: &lsa::RouterLsaLink| flex.is_some() || b.metric != MAX_LINK_METRIC;
+        let on_network = |w: Ipv4Addr, n: NetId| {
+            routers.get(&w).is_some_and(|b| {
+                b.links.iter().any(|l| {
+                    l.link_type == LINK_TYPE_TRANSIT_NETWORK
+                        && l.neighbor_router_id == n.0
+                        && lsa::interface_id_key(l.neighbor_interface_id) == n.1
+                        && back_ok(l)
+                })
+            })
+        };
+        let mut root_edges = Vec::new();
+        for (i, &v) in ids.iter().enumerate() {
+            let r = match v {
+                Vertex::Router(r) => r,
+                Vertex::Network(n) => {
+                    for w in &networks[&n].attached_routers {
+                        if let Some(&j) = index.get(&Vertex::Router(*w))
+                            && on_network(*w, n)
+                        {
+                            graph.add_edge(i, j, 0);
+                        }
+                    }
+                    continue;
+                }
+            };
+            for l in &routers[&r].links {
+                let Some(metric) = cost(r, l) else { continue };
+                if l.link_type == LINK_TYPE_POINT_TO_POINT {
+                    let w = l.neighbor_router_id;
+                    let Some(&j) = index.get(&Vertex::Router(w)) else {
+                        continue;
+                    };
+                    let back = routers[&w].links.iter().any(|b| {
+                        b.link_type == LINK_TYPE_POINT_TO_POINT
+                            && b.neighbor_router_id == r
+                            && b.interface_id == l.neighbor_interface_id
+                            && back_ok(b)
+                    });
+                    let key = (w, lsa::interface_id_key(l.neighbor_interface_id));
+                    let hop = links.get(&key);
+                    if !back || (r == root && hop.is_none()) {
+                        continue;
+                    }
+                    if let Some(&addr) = hop.filter(|_| r == root) {
+                        root_edges.push(RootEdge {
+                            neighbour: w,
+                            hop: (addr, l.interface_id),
+                            lan: None,
+                        });
+                    }
+                    graph.add_edge(i, j, metric);
+                    continue;
+                }
+                if l.link_type != LINK_TYPE_TRANSIT_NETWORK {
+                    continue;
+                }
+                let id = (
+                    l.neighbor_router_id,
+                    lsa::interface_id_key(l.neighbor_interface_id),
+                );
+                let Some(&n) = index.get(&Vertex::Network(id)) else {
+                    continue;
+                };
+                let attached = &networks[&id].attached_routers;
+                if !attached.contains(&r) {
+                    continue;
+                }
+                if r != root {
+                    graph.add_edge(i, n, metric);
+                    continue;
+                }
+                for w in attached.iter().filter(|w| **w != root) {
+                    if let Some(&j) = index.get(&Vertex::Router(*w))
+                        && on_network(*w, id)
+                        && let Some(addr) = network_next_hop(routers, links, id, *w)
+                    {
+                        graph.add_edge(i, j, metric);
+                        root_edges.push(RootEdge {
+                            neighbour: *w,
+                            hop: (addr, l.interface_id),
+                            lan: Some(n),
+                        });
+                    }
+                }
+            }
+        }
+        Topology {
+            graph,
+            ids,
+            index,
+            root_edges,
+        }
+    }
 }
 
 /// RFC 3101 §3.1 translator election, for `root` as one ABR of an NSSA whose
@@ -3507,14 +3713,14 @@ mod tests {
                     advertise_definition: true,
                     ..nos_proto::FlexAlgorithm::default()
                 }],
-                link_attrs: HashMap::default(),
+                ..SrSettings::default()
             }
         }
 
         fn ri(router: Ipv4Addr, s: &SrSettings) -> Arc<Lsa> {
             Arc::new(Lsa {
                 header: header(lsa::LSA_TYPE_ROUTER_INFO, Ipv4Addr::UNSPECIFIED, router),
-                body: LsaBody::Opaque(s.ri_body(0).unwrap()),
+                body: LsaBody::Opaque(s.ri_body(0, &[128]).unwrap()),
             })
         }
 
@@ -3643,8 +3849,9 @@ mod tests {
             let on = |attrs: Option<LinkAttrs>| {
                 let lsas = chain(attrs.as_ref(), 18000);
                 let db = SrDb::from_lsas(&lsas);
-                let (_, fad) = db.select_fad(128).unwrap();
-                crate::sr::compute_flex(root, &lsas, &db, 128, &fad)
+                let near = reachable_routers(root, &lsas);
+                let (_, fad) = db.select_fad(&near, 128).unwrap();
+                crate::sr::compute_flex(root, &lsas, &db, &fad)
             };
             let open = on(None);
             let r = route(&open, "2001:db8::3/128");
@@ -3652,6 +3859,272 @@ mod tests {
             assert_eq!(r.metric, 2);
             // The only path crosses the excluded link: no route.
             assert_eq!(on(Some(excluded)).len(), 0);
+        }
+
+        /// #2060: the attributes of the far end (r3 toward r2) do not count
+        /// on a path r1 -> r2 -> r3 (RFC 9350 §13, "in the path direction").
+        #[test]
+        fn the_flex_algorithm_reads_the_groups_in_the_path_direction_only() {
+            let mut lsas = chain(None, 18000);
+            let mut back = p2p(router_id(2), 1, 2, 1);
+            back.sub_tlvs = sr::encode_asla(
+                V3,
+                &LinkAttrs {
+                    admin_groups: vec![0b10],
+                    ..LinkAttrs::default()
+                },
+            );
+            lsas[2] = router_lsa(router_id(3), vec![back]);
+            assert_eq!(flex_from(router_id(1), &lsas).len(), 1);
+            // From r3 the first link is the tagged one.
+            let two = settings(
+                17000,
+                &[("2001:db8::2/128", 2, false)],
+                &[("2001:db8::2/128", 128, 102)],
+            );
+            lsas.retain(|l| {
+                l.header.advertising_router != router_id(2)
+                    || l.header.lsa_type != lsa::LSA_TYPE_INTRA_AREA_PREFIX
+            });
+            lsas.push(sid_prefixes(router_id(2), &two));
+            assert_eq!(flex_from(router_id(3), &lsas), Vec::new());
+            assert_eq!(flex_from(router_id(1), &lsas).len(), 2);
+        }
+
+        /// #2060: a definition counts whether or not its router takes part;
+        /// one this router cannot build, or none, stops the announcement.
+        #[test]
+        fn an_algorithm_is_announced_only_with_a_supported_definition() {
+            let (r1, r2) = (router_id(1), router_id(2));
+            let mut me = settings(16000, &[], &[]);
+            me.flex[0].advertise_definition = false;
+            let def = settings(17000, &[], &[]);
+            let links = |fad: Option<Vec<u8>>| {
+                let mut v = vec![
+                    router_lsa(r1, vec![p2p(r2, 1, 1, 1)]),
+                    router_lsa(r2, vec![p2p(r1, 1, 1, 1)]),
+                ];
+                v.extend(fad.map(|b| {
+                    Arc::new(Lsa {
+                        header: header(lsa::LSA_TYPE_ROUTER_INFO, Ipv4Addr::UNSPECIFIED, r2),
+                        body: LsaBody::Opaque(b),
+                    })
+                }));
+                v
+            };
+            assert_eq!(me.announced_algorithms(r1, &links(None)), Vec::<u8>::new());
+            // R2 defines the algorithm and does not take part.
+            let fad = def.ri_body(0, &[]).unwrap();
+            assert_eq!(
+                me.announced_algorithms(r1, &links(Some(fad.clone()))),
+                [128]
+            );
+            // R2 is not reachable: its definition is stale.
+            assert_eq!(
+                me.announced_algorithms(r1, &links(Some(fad))[2..]),
+                Vec::<u8>::new()
+            );
+            // Its own definition needs no LSDB copy.
+            me.flex[0].advertise_definition = true;
+            assert_eq!(me.announced_algorithms(r1, &links(None)), [128]);
+        }
+
+        fn flex_from(root: Ipv4Addr, lsas: &[Arc<Lsa>]) -> Vec<RouteEntry> {
+            let db = SrDb::from_lsas(lsas);
+            let near = reachable_routers(root, lsas);
+            let (_, fad) = db.select_fad(&near, 128).unwrap();
+            crate::sr::compute_flex(root, lsas, &db, &fad)
+        }
+
+        /// A ring of routers `1..=5`, 3-4 at cost 100: interface `j` of `i`
+        /// goes to `j`, its address is `fe80::i:j`. SRGB `15000 + 1000 * i`,
+        /// Node-SID index `i`, flexible index `100 + i`, Adj-SID `24000 +
+        /// 10 * i + j`. The links in `lans` are broadcast, the lower router
+        /// being the DR.
+        fn ring(lans: &[(u8, u8)]) -> Vec<Arc<Lsa>> {
+            let mut v = Vec::new();
+            for i in 1..=5u8 {
+                let me = u32::from(i);
+                let mut links = Vec::new();
+                for j in [i % 5 + 1, (i + 3) % 5 + 1] {
+                    let (lo, hi) = (i.min(j), i.max(j));
+                    let cost = if (lo, hi) == (3, 4) { 100 } else { 1 };
+                    let peer = u32::from(j);
+                    let lan = lans.contains(&(lo, hi));
+                    let mut l = if lan {
+                        transit(u32::from(hi), peer, router_id(lo), cost)
+                    } else {
+                        p2p(router_id(j), peer, me, cost)
+                    };
+                    let sid = 24000 + 10 * me + peer;
+                    l.sub_tlvs = sr::encode_adj_sid(V3, sid, 0, false, lan.then(|| router_id(j)));
+                    links.push(l);
+                    v.push(link_lsa(router_id(i), peer, a6(&format!("fe80::{i}:{j}"))));
+                    if lan && i == lo {
+                        v.push(network_lsa(
+                            u32::from(hi),
+                            router_id(lo),
+                            vec![router_id(lo), router_id(hi)],
+                        ));
+                    }
+                }
+                let p = format!("2001:db8::{i}/128");
+                let s = settings(
+                    15000 + 1000 * me,
+                    &[(&p, me, false)],
+                    &[(&p, 128, 100 + me)],
+                );
+                v.extend([
+                    router_lsa(router_id(i), links),
+                    ri(router_id(i), &s),
+                    sid_prefixes(router_id(i), &s),
+                ]);
+            }
+            v
+        }
+
+        fn ti_lfa(lsas: &[Arc<Lsa>], mode: nos_proto::TiLfaMode) -> Vec<RouteEntry> {
+            let ctx = Context {
+                ti_lfa: Some(mode),
+                ..Context::default()
+            };
+            compute_in(router_id(1), lsas, &ctx)
+        }
+
+        /// #2060: R1 protects R1-R2; the post-convergence path is
+        /// R1-R5-R4-R3-R2. The same stack with the links 1-2 and 3-4 as LANs.
+        #[test]
+        fn ti_lfa_gives_a_link_local_backup_with_its_labels() {
+            for lans in [&[][..], &[(1, 2), (3, 4)][..]] {
+                for mode in [nos_proto::TiLfaMode::Link, nos_proto::TiLfaMode::Node] {
+                    let r = route(&ti_lfa(&ring(lans), mode), "2001:db8::2/128");
+                    assert_eq!(r.next_hops, vec![(a6("fe80::2:1"), 2)]);
+                    assert_eq!(r.backup_next_hop, Some(a6("fe80::5:1")));
+                    assert_eq!(r.backup_interface_id, Some(5));
+                    // Node(R4) in R5's SRGB, then R4's Adj-SID toward R3.
+                    assert_eq!(r.backup_labels, vec![20004, 24043], "{lans:?}");
+                }
+            }
+            // Off: no repair (R5 is no plain alternate here).
+            let off = route(&compute(router_id(1), &ring(&[])), "2001:db8::2/128");
+            assert_eq!((off.backup_next_hop, off.backup_labels.len()), (None, 0));
+        }
+
+        #[test]
+        fn ti_lfa_needs_sids_and_node_mode_protects_the_node_behind() {
+            // R3 is behind R2: around R2, by R5 and R4 over the heavy link.
+            let node = ti_lfa(&ring(&[]), nos_proto::TiLfaMode::Node);
+            assert_eq!(
+                route(&node, "2001:db8::3/128").backup_labels,
+                vec![20004, 24043]
+            );
+            let plain: Vec<_> = ring(&[])
+                .into_iter()
+                .filter(|l| l.header.lsa_type != lsa::LSA_TYPE_ROUTER_INFO)
+                .collect();
+            let r = route(
+                &ti_lfa(&plain, nos_proto::TiLfaMode::Link),
+                "2001:db8::2/128",
+            );
+            assert_eq!(r.backup_next_hop, None);
+        }
+
+        #[test]
+        fn topology_distances_match_the_dijkstra() {
+            let lsas = ring(&[(1, 2), (3, 4)]);
+            let (routers, networks, links) = routers_networks_links(&lsas);
+            let ctx = Context::default();
+            let (dist, _) = run_dijkstra(router_id(1), &routers, &networks, None, &ctx);
+            let topo = Topology::new(router_id(1), &routers, &networks, &links, None);
+            let root = topo.index[&Vertex::Router(router_id(1))];
+            let spf = nos_spf::compute(&topo.graph, root);
+            assert_eq!(topo.root_edges.len(), 2);
+            for (i, v) in topo.ids.iter().enumerate() {
+                // Root's own network has no edge from root: its routers do.
+                if *v != Vertex::Network((router_id(1), lsa::interface_id_key(2))) {
+                    assert_eq!(spf.distance(i), dist.get(v).map(|&d| u64::from(d)), "{v:?}");
+                }
+            }
+        }
+
+        /// #2060: the flexible algorithm crosses broadcast networks.
+        #[test]
+        fn the_flex_algorithm_crosses_broadcast_networks() {
+            let routes = flex_from(router_id(1), &ring(&[(1, 2), (2, 3)]));
+            let r = route(&routes, "2001:db8::3/128");
+            assert_eq!(r.next_hops, vec![(a6("fe80::2:1"), 2)]);
+            assert_eq!(r.labels[&(a6("fe80::2:1"), 2)], vec![17103]);
+            assert_eq!(r.metric, 2);
+        }
+
+        /// `l` with a delay and a TE metric on every link but those of `bare`,
+        /// and the links of `maxed` at the maximum metric; both are directions
+        /// `(from, to)`.
+        fn with_metrics(l: &Lsa, maxed: &[(u8, u8)], bare: &[(u8, u8)]) -> Arc<Lsa> {
+            let mut lsa = l.clone();
+            let from = lsa.header.advertising_router.octets()[3];
+            let LsaBody::Router(body) = &mut lsa.body else {
+                return Arc::new(lsa);
+            };
+            for k in &mut body.links {
+                let dir = (from, k.neighbor_router_id.octets()[3]);
+                if maxed.contains(&dir) {
+                    k.metric = MAX_LINK_METRIC;
+                }
+                if !bare.contains(&dir) {
+                    let a = LinkAttrs {
+                        delay: Some(500),
+                        te_metric: Some(7),
+                        ..LinkAttrs::default()
+                    };
+                    k.sub_tlvs.extend(sr::encode_asla(V3, &a));
+                }
+            }
+            Arc::new(lsa)
+        }
+
+        /// #2060: a link at `MAX_LINK_METRIC` stays in a flexible algorithm. At
+        /// the IGP metric it is the last choice (RFC 6987 §4), at the delay or
+        /// TE one it keeps its own value (RFC 9350 §15.3) and only a missing one
+        /// prunes it.
+        #[test]
+        fn the_flex_algorithm_keeps_a_link_at_the_maximum_metric() {
+            let run = |metric_type: u8, maxed: &[(u8, u8)], bare: &[(u8, u8)]| {
+                let lsas: Vec<_> = ring(&[])
+                    .iter()
+                    .map(|l| with_metrics(l, maxed, bare))
+                    .collect();
+                let root = router_id(1);
+                let db = SrDb::from_lsas(&lsas);
+                let (_, mut fad) = db.select_fad(&reachable_routers(root, &lsas), 128).unwrap();
+                fad.metric_type = metric_type;
+                let r = route(
+                    &crate::sr::compute_flex(root, &lsas, &db, &fad),
+                    "2001:db8::3/128",
+                );
+                (r.next_hops, r.metric)
+            };
+            let by_2 = vec![(a6("fe80::2:1"), 2)];
+            let by_5 = vec![(a6("fe80::5:1"), 5)];
+            // Our own link, then a remote one: around it, or over it with no
+            // other.
+            for one in [(1, 2), (2, 3)] {
+                assert_eq!(run(0, &[one], &[]), (by_5.clone(), 102));
+            }
+            for all in [[(1, 2), (1, 5)], [(2, 3), (4, 3)]] {
+                assert_eq!(run(0, &all, &[]), (by_2.clone(), 65536));
+            }
+            for (metric_type, one_link) in [(1, 500), (2, 7)] {
+                for maxed in [&[][..], &[(1, 2)], &[(2, 3)], &[(1, 2), (1, 5)]] {
+                    let want = (by_2.clone(), 2 * one_link);
+                    assert_eq!(run(metric_type, maxed, &[]), want);
+                }
+                // No value: that removes the link, whatever its OSPF cost.
+                for one in [(1, 2), (2, 3)] {
+                    let want = (by_5.clone(), 3 * one_link);
+                    assert_eq!(run(metric_type, &[], &[one]), want);
+                }
+            }
         }
 
         #[test]
@@ -3701,8 +4174,10 @@ mod tests {
 
         #[test]
         fn show_summary_lists_sids_algorithms_and_the_winning_fad() {
-            let db = SrDb::from_lsas(&chain(None, 18000));
-            let s = crate::sr::summary(&[db]);
+            let lsas = chain(None, 18000);
+            let near = reachable_routers(router_id(1), &lsas);
+            let db = SrDb::from_lsas(&lsas);
+            let s = crate::sr::summary(&[(db, near)]);
             assert_eq!(s.srgb.len(), 3);
             let p = s
                 .prefix_sids

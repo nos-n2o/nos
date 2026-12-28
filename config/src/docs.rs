@@ -1720,20 +1720,20 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "For a destination whose only next hop has no basic loop-free alternate, installs a backup route that tunnels the traffic (IP-in-IP) to a PQ node: a router reachable without the protected link that itself reaches the destination without it — typical on rings of five or more routers. Link protection only. Also creates an IP-in-IP device in this router's routing table that decapsulates tunnelled traffic from any source, so this router can be another one's PQ node: enable it on every router of the area. `delete` turns it off.",
         ),
         Topic::OspfInstanceTiLfa => (
-            "Protect a link or node with a TI-LFA repair path of SR labels (draft-bashandy-rtgwg-segment-routing-ti-lfa).",
-            "`link` or `node`. For a destination with a Prefix-SID and one next hop over a point-to-point link, installs a backup that follows the post-convergence path: a stack of up to 6 labels (a Node-SID of a P node, then an Adj-SID or Node-SID of a Q node) pushed toward a neighbour other than the protected one. `node` protects the neighbour router where a path avoiding it exists, else the link. It takes precedence over `remote-lfa` and the basic loop-free alternate, which remain the fallback when no repair path exists. Ingress protection and algorithm 0 only. Needs `segment-routing enabled`. `delete` turns it off.",
+            "Protect a link or node with a TI-LFA repair path of SR labels (RFC 9855).",
+            "`link` or `node`. For a route with one next hop (in OSPF: an intra-area route with a Prefix-SID), installs a backup that follows the post-convergence path: a stack of up to 6 labels (a Node-SID of a P node, then an Adj-SID or Node-SID of a Q node) pushed toward a neighbour other than the protected one. `node` protects the neighbour router where a path avoiding it exists, else the link with every local link that shares an `srlg` with it, else the link alone. On a broadcast link the whole LAN is avoided when possible, else only this router's interface. It takes precedence over `remote-lfa` and the basic loop-free alternate, which remain the fallback when no repair path exists. In IS-IS the repair is computed per level and topology, and a prefix with several originators in the level gets none. Ingress protection and algorithm 0 only. Needs `segment-routing enabled`. `delete` turns it off.",
         ),
         Topic::OspfInstanceFlexAlgorithm => (
             "A flexible algorithm (RFC 9350), keyed by its number 128 to 255.",
-            "Makes this router participate in the algorithm (SR-Algorithm TLV) and, with `advertise-definition`, originate its definition (FAD). The winning definition among the area's routers (highest priority, then highest router id) prunes the graph by admin group and selects the metric; a Prefix-SID of that algorithm is then routed on the pruned topology as an MPLS label route. Not an IP route.",
+            "Makes this router participate in the algorithm (SR-Algorithm TLV) while a valid and supported definition exists and, with `advertise-definition`, originate its definition (FAD). The winning definition among the reachable routers of the area or level (highest priority, then highest router or system id) prunes the graph by admin group and selects the metric; a Prefix-SID of that algorithm is then routed on the pruned topology as an MPLS label route. Not an IP route.",
         ),
         Topic::OspfFlexAlgorithmMetricType => (
             "Metric the algorithm minimises: `igp`, `delay` or `te`.",
-            "`igp` is the OSPF cost, `delay` the minimum unidirectional link delay and `te` the TE metric of the Application-Specific Link Attributes (RFC 8920). A link without that attribute is pruned. Default `igp`.",
+            "`igp` is the OSPF cost or IS-IS metric, `delay` the minimum unidirectional link delay and `te` the TE metric of the Application-Specific Link Attributes (RFC 8920, RFC 8919). A link without that attribute is pruned. Default `igp`.",
         ),
         Topic::OspfFlexAlgorithmPriority => (
             "Priority of this router's definition (0 to 255, default 128).",
-            "The router with the highest priority wins; ties go to the highest router id.",
+            "The router with the highest priority wins; ties go to the highest router id or system id.",
         ),
         Topic::OspfFlexAlgorithmExclude => (
             "Admin groups (0 to 31) a link must not carry.",
@@ -1748,7 +1748,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Empty means no restriction.",
         ),
         Topic::OspfFlexAlgorithmAdvertise => (
-            "Originate the definition of this algorithm in the Router Information LSA.",
+            "Originate the definition of this algorithm (Router Information LSA, or TLV 242 in IS-IS).",
             "Without it this router only participates and uses the definition other routers advertise.",
         ),
         Topic::OspfPrefixSidFlex => (
@@ -1761,15 +1761,19 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::OspfProfileAdminGroups => (
             "Administrative groups (0 to 31) of the links of this profile.",
-            "Advertised as the extended administrative group (RFC 7308) in an Application-Specific Link Attributes sub-TLV (RFC 8920) of the Extended Link LSA, for the flexible algorithm application. Needs segment routing on the instance.",
+            "Advertised as the extended administrative group (RFC 7308) in an Application-Specific Link Attributes sub-TLV (RFC 8920 in OSPF, RFC 8919 in IS-IS), for the flexible algorithm application. Needs segment routing on the instance.",
         ),
         Topic::OspfProfileTeMetric => (
             "Static TE metric of the links of this profile.",
-            "Advertised in the flexible-algorithm ASLA; used by an algorithm with `metric-type te`.",
+            "Advertised in the flexible-algorithm ASLA; used by an algorithm with `metric-type te`. At most 16777215 in IS-IS.",
         ),
         Topic::OspfProfileDelay => (
             "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).",
-            "Advertised in the flexible-algorithm ASLA (RFC 7471); used by an algorithm with `metric-type delay`.",
+            "Advertised in the flexible-algorithm ASLA (RFC 7471, RFC 8570); used by an algorithm with `metric-type delay`.",
+        ),
+        Topic::IgpProfileSrlg => (
+            "Shared risk link groups of the links of this profile (numbers).",
+            "Links that fail together, for example in one duct. A TI-LFA repair for a protected link first tries a path that also avoids every local link with a common group, then the link alone. Local to this router: not advertised, and not used by the flexible algorithms.",
         ),
         Topic::OspfInstanceSpfThrottle => (
             "Tune the SPF back-off timers of this instance (RFC 8405).",
@@ -3376,7 +3380,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         ),
         Topic::IsisInstanceSegmentRouting => (
             "RFC 8667 segment routing.",
-            "The SRGB and the Prefix-SIDs this router advertises in IS-IS. Give OSPF and IS-IS different SRGB ranges.",
+            "The SRGB, the Prefix-SIDs and the flexible algorithms (RFC 9350) of this router in IS-IS. Give OSPF and IS-IS different SRGB ranges.",
         ),
         Topic::IsisInstanceSegmentRoutingEnabled => (
             "Turn segment routing on.",

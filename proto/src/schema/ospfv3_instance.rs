@@ -158,6 +158,15 @@ pub struct Ospfv3Instance {
     #[garde(custom(|_s, ctx: &Config| valid_v3_segment_routing(self, ctx)))]
     #[cli(topic = Ospfv3InstanceSegmentRouting, words = "segment-routing")]
     pub segment_routing: Ospfv3SegmentRouting,
+
+    /// TI-LFA (RFC 9855): a backup that follows the post-convergence path as
+    /// an SR label stack, for the intra-area routes that have a Prefix-SID.
+    /// Wins over the basic loop-free alternate, which stays the fallback.
+    /// Needs `segment-routing`; off by default.
+    #[serde(default)]
+    #[garde(custom(|t: &Option<super::TiLfaMode>, _ctx: &Config| super::ospf_instance::valid_ti_lfa(*t, self.segment_routing.enabled)))]
+    #[cli(topic = OspfInstanceTiLfa, words = "ti-lfa")]
+    pub ti_lfa: Option<super::TiLfaMode>,
 }
 
 /// RFC 8666 segment routing of one `OSPFv3` instance (#1815), the IPv6 twin of
@@ -332,6 +341,7 @@ impl Default for Ospfv3Instance {
             reference_bandwidth: None,
             address_family: Ospfv3AddressFamily::Ipv6Unicast,
             segment_routing: Ospfv3SegmentRouting::default(),
+            ti_lfa: None,
         }
     }
 }
@@ -385,6 +395,7 @@ mod tests {
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
             segment_routing: super::Ospfv3SegmentRouting::default(),
+            ti_lfa: None,
         }
     }
 

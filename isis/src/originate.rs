@@ -12,10 +12,11 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use ipnet::IpNet;
 use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::IsisLevel;
+use nos_spf::flex::LinkAttrs;
 
 use crate::packet::{
-    sr, AdjSid, IpReach4, IpReach6, IsReach, LanId, Lsp, LspId, MtEntry, PrefixSid, RouterCap,
-    SidLabel, SrCapabilities, SystemId, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
+    encode_link_attrs, sr, AdjSid, IpReach4, IpReach6, IsReach, LanId, Lsp, LspId, MtEntry,
+    PrefixSid, RouterCap, SidLabel, SrCapabilities, SystemId, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
 };
 
 /// LSP flags (ISO 10589 section 9.8): overload.
@@ -55,7 +56,7 @@ pub struct AdjInfo {
 }
 
 /// One circuit as origination and SPF see it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CircuitInfo {
     /// The circuit name.
     pub name: String,
@@ -77,6 +78,10 @@ pub struct CircuitInfo {
     pub dis: [Option<LanId>; 2],
     /// We are the DIS per level.
     pub is_dis: [bool; 2],
+    /// The flexible-algorithm attributes of the link (RFC 8919 ASLA).
+    pub attrs: LinkAttrs,
+    /// Its shared risk link groups, for TI-LFA; never advertised.
+    pub srlg: Vec<u32>,
 }
 
 /// A prefix leaked between levels (RFC 5302).
@@ -137,6 +142,11 @@ pub struct OwnInfo {
     pub lfa: bool,
     /// RFC 7490 remote LFA.
     pub remote_lfa: bool,
+    /// TI-LFA (RFC 9855); needs `sr`.
+    pub ti_lfa: Option<nos_proto::TiLfaMode>,
+    /// The flexible algorithms we take part in, per level: configured, with a
+    /// winning definition we support (RFC 9350 section 5.3).
+    pub algorithms: [Vec<u8>; 2],
     /// `SRv6` locators (RFC 9352): TLV 27 and an IPv6 reachability entry each.
     pub srv6_locators: Vec<ipnet::Ipv6Net>,
 }
@@ -199,6 +209,7 @@ enum Item {
     Ip6(IpReach6),
     MtIs(IsReach),
     MtIp6(IpReach6),
+    Cap(RouterCap),
 }
 
 fn encoded_len(level: IsisLevel, tlvs: &[Tlv]) -> usize {
@@ -224,6 +235,8 @@ fn push_item(tlvs: &mut Vec<Tlv>, item: Item) {
             Some(v) => v.push(x),
             None => tlvs.push(Tlv::ExtendedIsReach(vec![x])),
         },
+        // One TLV 242 each: RFC 7981 lets it repeat, in any fragment.
+        Item::Cap(x) => tlvs.push(Tlv::RouterCapability(x)),
         Item::Ip4(x) => match tlvs.iter_mut().find_map(|t| match t {
             Tlv::ExtendedIpReach(v) => Some(v),
             _ => None,
@@ -260,12 +273,19 @@ fn ip_item(
     metric: u32,
     up_down: bool,
     external: bool,
-    sid: Option<PrefixSid>,
+    sids: &[PrefixSid],
 ) -> Option<Item> {
     if metric > MAX_PATH_METRIC {
         return None;
     }
-    let sub_tlvs = sid.map_or_default(|s| s.encode());
+    // `ponytail:` the SIDs past the room of one entry (29 of them) are left
+    // out; upgrade: repeat the entry.
+    let mut sub_tlvs = Vec::new();
+    for s in sids.iter().map(PrefixSid::encode) {
+        if sub_tlvs.len() + s.len() <= MAX_IP_SUB {
+            sub_tlvs.extend(s);
+        }
+    }
     Some(match prefix {
         IpNet::V4(p) => Item::Ip4(IpReach4 {
             metric,
@@ -286,8 +306,12 @@ fn ip_item(
 /// One prefix to advertise: metric, up/down, external, Prefix-SID.
 type Entry = (u32, bool, bool, Option<PrefixSid>);
 
-/// Most sub-TLV bytes one TLV 22 entry holds (255 less the 11-byte entry).
-const MAX_IS_SUB: usize = 244;
+/// Most sub-TLV bytes one TLV 22 or 222 entry holds (255 less the topology and
+/// the 11-byte entry).
+const MAX_IS_SUB: usize = 242;
+/// Most sub-TLV bytes one TLV 236/237 entry holds (255 less the topology, the
+/// 6-byte head, a whole prefix and the sub-TLV length); TLV 135 has more.
+const MAX_IP_SUB: usize = 230;
 
 /// The RFC 8667 Adj-SID sub-TLVs of one adjacency: IPv4 when `v4`, IPv6 (F
 /// set) when `v6`; `lan` names the neighbor (LAN-Adj-SID).
@@ -321,12 +345,9 @@ fn push_sub(entry: &mut IsReach, sub: &[u8]) {
     }
 }
 
-/// TLV 242 for segment routing (RFC 8667 sections 3.1 and 3.2): S and D
-/// clear (both sub-TLVs say S MUST be unset), MPLS for IPv4 and IPv6, our
-/// SRGB, algorithm 0. The router ID is our lowest IPv4 host address.
-fn router_cap(info: &OwnInfo, srgb: (u32, u32)) -> Tlv {
-    let router_id = info
-        .circuits
+/// The router ID of our TLV 242s: our lowest IPv4 host address.
+fn router_id(info: &OwnInfo) -> Ipv4Addr {
+    info.circuits
         .iter()
         .flat_map(|c| &c.prefixes)
         .filter_map(|p| match p {
@@ -334,15 +355,23 @@ fn router_cap(info: &OwnInfo, srgb: (u32, u32)) -> Tlv {
             _ => None,
         })
         .min()
-        .unwrap_or(Ipv4Addr::UNSPECIFIED);
+        .unwrap_or(Ipv4Addr::UNSPECIFIED)
+}
+
+/// TLV 242 for segment routing (RFC 8667 sections 3.1 and 3.2): S and D
+/// clear (both sub-TLVs say S MUST be unset), MPLS for IPv4 and IPv6, our
+/// SRGB, algorithm 0 and the flexible `algorithms` we take part in.
+fn router_cap(info: &OwnInfo, srgb: (u32, u32), algorithms: &[u8]) -> Tlv {
+    let mut all = vec![0];
+    all.extend_from_slice(algorithms);
     Tlv::RouterCapability(RouterCap::sr(
-        router_id,
+        router_id(info),
         0,
         &SrCapabilities {
             flags: sr::CAP_I | sr::CAP_V,
             srgb: vec![srgb],
         },
-        &[0],
+        &all,
     ))
 }
 
@@ -371,6 +400,7 @@ fn item_clone(i: &Item) -> Item {
         Item::Ip6(x) => Item::Ip6(x.clone()),
         Item::MtIs(x) => Item::MtIs(x.clone()),
         Item::MtIp6(x) => Item::MtIp6(x.clone()),
+        Item::Cap(x) => Item::Cap(x.clone()),
     }
 }
 
@@ -427,7 +457,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         ]));
     }
     if let Some(s) = &info.sr {
-        base.push(router_cap(info, s.srgb()));
+        base.push(router_cap(info, s.srgb(), &info.algorithms[l]));
     }
     let mut v4: Vec<Ipv4Addr> = Vec::new();
     let mut v6: Vec<Ipv6Addr> = Vec::new();
@@ -451,8 +481,22 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
     }
 
     let mut items: Vec<Item> = Vec::new();
+    // Our flexible algorithm definitions, whether we take part or not.
+    for a in info.sr.iter().flat_map(|s| &s.flex_algorithms) {
+        if a.advertise_definition {
+            let fad = crate::sr::own_fad(a);
+            items.push(Item::Cap(RouterCap::fad(router_id(info), &fad)));
+        }
+    }
     // Neighbors.
     for c in info.circuits.iter().filter(|c| c.levels[l]) {
+        // First in the entry: the Adj-SIDs that do not fit are left out, and
+        // a link without its attributes would change the graph.
+        let asla = if info.sr.is_some() {
+            encode_link_attrs(&c.attrs)
+        } else {
+            Vec::new()
+        };
         match c.network {
             IsisNetworkType::PointToPoint => {
                 for a in c.adjacencies.iter().filter(|a| a.level == level) {
@@ -462,7 +506,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                             pseudonode: 0,
                         },
                         metric: c.metric[l].min(MAX_LINK_METRIC),
-                        sub_tlvs: Vec::new(),
+                        sub_tlvs: asla.clone(),
                     };
                     // RFC 8667 section 2.2.1: the IPv6 Adj-SID goes with
                     // the IPv6 topology when MT is on.
@@ -483,7 +527,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                     let mut reach = IsReach {
                         neighbor: dis,
                         metric: c.metric[l].min(MAX_LINK_METRIC),
-                        sub_tlvs: Vec::new(),
+                        sub_tlvs: asla.clone(),
                     };
                     let ups = c.adjacencies.iter().filter(|a| a.level == level);
                     // RFC 5120 section 2.2: only with an adjacency in MT 2.
@@ -536,14 +580,16 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
     }
     for (p, (m, up, ext, leaked_sid)) in prefixes {
         // RFC 8667: our configured SID, else the one a leaked prefix carries.
-        let sid = info.sr.as_ref().and_then(|s| {
+        let sids = info.sr.as_ref().map_or_default(|s| {
             s.prefix_sids
                 .iter()
                 .find(|x| x.prefix.trunc() == p)
-                .map(crate::sr::own_prefix_sid)
-                .or(leaked_sid)
+                .map_or_else(
+                    || leaked_sid.into_iter().collect(),
+                    crate::sr::own_prefix_sids,
+                )
         });
-        match ip_item(p, m, up, ext, sid) {
+        match ip_item(p, m, up, ext, &sids) {
             Some(Item::Ip6(x)) if info.mt_ipv6 => items.push(Item::MtIp6(x)),
             Some(i) => items.push(i),
             None => {}
@@ -654,6 +700,8 @@ mod tests {
                 }),
             ],
             is_dis: [dis, dis],
+            attrs: LinkAttrs::default(),
+            srlg: vec![],
         }
     }
 
@@ -863,7 +911,9 @@ mod tests {
                 index: 5,
                 no_php: true,
                 explicit_null: false,
+                flex_sids: vec![],
             }],
+            flex_algorithms: vec![],
         });
         i.leaked[1] = vec![Leaked {
             prefix: "198.51.100.1/32".parse().unwrap(),
@@ -1006,6 +1056,107 @@ mod tests {
         assert_eq!(e.sub_tlvs.len(), MAX_IS_SUB);
     }
 
+    /// RFC 9350, RFC 8919: the definitions, the algorithms we take part in,
+    /// the flexible SIDs and the ASLA before the Adj-SIDs.
+    #[test]
+    fn flexible_algorithms_are_originated() {
+        let mut i = sr_info(IsisNetworkType::Broadcast);
+        i.mt_ipv6 = true;
+        i.circuits[0].attrs = LinkAttrs {
+            admin_groups: vec![2],
+            ..Default::default()
+        };
+        for a in &mut i.circuits[0].adjacencies {
+            a.level = IsisLevel::L2;
+        }
+        // A LAN whose LAN-Adj-SIDs do not all fit.
+        let a = i.circuits[0].adjacencies[0].clone();
+        i.circuits[0].adjacencies = (2..40)
+            .map(|n| AdjInfo {
+                system_id: SystemId([0, 0, 0, 0, 0, n]),
+                mt_ipv6: true,
+                ..a.clone()
+            })
+            .collect();
+        let sr = i.sr.as_mut().unwrap();
+        sr.flex_algorithms = (128..=255)
+            .map(|id| nos_proto::FlexAlgorithm {
+                id,
+                advertise_definition: id != 200,
+                exclude_admin_groups: vec![1],
+                include_any_admin_groups: vec![2],
+                include_all_admin_groups: vec![3],
+                ..Default::default()
+            })
+            .collect();
+        sr.prefix_sids[0].flex_sids = (128..=255)
+            .map(|algorithm| nos_proto::OspfFlexSid {
+                algorithm,
+                index: 100 + u32::from(algorithm),
+                no_php: algorithm == 128,
+                explicit_null: false,
+            })
+            .collect();
+        i.algorithms = [vec![], vec![128, 129]];
+        i.lsp_size = DEFAULT_LSP_SIZE;
+        let lsps = build(&i, IsisLevel::L2);
+        let mut tlvs = Vec::new();
+        for (id, (_, t)) in &lsps {
+            let e = encoded(t);
+            assert!(e.len() <= DEFAULT_LSP_SIZE, "{id}: {}", e.len());
+            let crate::packet::Pdu::Lsp(back) = crate::packet::decode(&e).unwrap() else {
+                panic!("no lsp")
+            };
+            tlvs.extend(back.tlvs);
+        }
+        let caps: Vec<&RouterCap> = tlvs
+            .iter()
+            .filter_map(|t| match t {
+                Tlv::RouterCapability(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(caps[0].sr_algorithms(), Some(vec![0, 128, 129]));
+        let fads: Vec<u8> = caps
+            .iter()
+            .flat_map(|c| c.fads())
+            .map(|f| f.algorithm)
+            .collect();
+        assert_eq!(fads.len(), 127);
+        assert!(!fads.contains(&200));
+        let mut links = 0;
+        for t in &tlvs {
+            if let Tlv::ExtendedIsReach(n) | Tlv::MtIsReach(_, n) = t {
+                for x in n.iter().filter(|x| x.neighbor.pseudonode != 0) {
+                    links += 1;
+                    assert_eq!(crate::packet::link_attrs(&x.sub_tlvs).admin_groups, [2]);
+                    assert_eq!(crate::packet::adj_sids(&x.sub_tlvs).len(), 17);
+                }
+            }
+        }
+        assert_eq!(links, 2, "TLV 22 and TLV 222");
+        // The Prefix-SIDs that fit, algorithm 0 first.
+        let own = tlvs
+            .iter()
+            .find_map(|t| match t {
+                Tlv::ExtendedIpReach(p) => p.iter().find(|p| p.prefix.prefix_len() == 32),
+                _ => None,
+            })
+            .unwrap();
+        let sids = crate::packet::prefix_sids(&own.sub_tlvs);
+        assert_eq!(sids.len(), 28);
+        assert_eq!((sids[0].algorithm, sids[1].algorithm), (0, 128));
+        assert_eq!(sids[1].sid, SidLabel::Index(228));
+        assert_ne!(sids[1].flags & sr::PREFIX_P, 0);
+        // Level 1: no algorithm but 0.
+        let l1 = build(&i, IsisLevel::L1);
+        let cap = l1.values().flat_map(|(_, t)| t).find_map(|t| match t {
+            Tlv::RouterCapability(c) => c.sr_algorithms(),
+            _ => None,
+        });
+        assert_eq!(cap, Some(vec![0]));
+    }
+
     #[test]
     fn a_metric_above_the_maximum_path_metric_is_not_advertised() {
         assert!(ip_item(
@@ -1013,7 +1164,7 @@ mod tests {
             MAX_PATH_METRIC + 1,
             false,
             false,
-            None
+            &[]
         )
         .is_none());
         assert!(ip_item(
@@ -1021,7 +1172,7 @@ mod tests {
             MAX_PATH_METRIC,
             false,
             false,
-            None
+            &[]
         )
         .is_some());
     }

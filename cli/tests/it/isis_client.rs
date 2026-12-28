@@ -67,6 +67,8 @@ async fn neighbors_and_interfaces_are_returned_and_a_wrong_reply_is_an_error() {
         vec![
             IsisEvent::Neighbors(vec![neighbor()]),
             IsisEvent::Interfaces(vec![circuit()]),
+            IsisEvent::SegmentRouting(nos_proto::IsisSrSummary::default()),
+            IsisEvent::Routes(vec![]),
             IsisEvent::Routes(vec![]),
             IsisEvent::Routes(vec![]),
         ],
@@ -86,8 +88,13 @@ async fn neighbors_and_interfaces_are_returned_and_a_wrong_reply_is_an_error() {
         isis_client::get_interfaces(&path).await.unwrap(),
         vec![circuit()]
     );
+    assert_eq!(
+        isis_client::get_segment_routing(&path).await.unwrap(),
+        nos_proto::IsisSrSummary::default()
+    );
     assert!(isis_client::get_neighbors(&path).await.is_err());
     assert!(isis_client::get_interfaces(&path).await.is_err());
+    assert!(isis_client::get_segment_routing(&path).await.is_err());
     server.await.unwrap();
     assert!(isis_client::get_neighbors(&tmp.path().join("none.sock"))
         .await

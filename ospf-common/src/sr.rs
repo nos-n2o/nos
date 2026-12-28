@@ -1,12 +1,19 @@
 //! Segment routing pieces `nos-ospfd` (RFC 8665) and `nos-ospfv3d` (RFC 8666)
-//! share (#1815): the Router Information SR TLVs, the RFC 9350 flexible
-//! algorithm definition and its pruning rule, the RFC 8920 ASLA, the
+//! share (#1815): the Router Information SR TLVs, the codecs of the RFC 9350
+//! flexible algorithm definition and of the RFC 8920 ASLA (their types and
+//! rules are `nos_spf::flex`'s, re-exported here), the
 //! Prefix-SID/Adj-SID sub-TLVs (the two RFCs differ in sub-TLV type numbers
 //! and in the octet order of the fixed fields: see `Dialect`) and the
 //! per-next-hop label rules. Pure bytes and rules; no NOS dependencies.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
+
+use nos_spf::flex::{bytes_words, delay_value, min_delay, words_bytes};
+pub use nos_spf::flex::{
+    groups_to_words, words_to_groups, Fad, LinkAttrs, FAD_METRIC_DELAY, FAD_METRIC_IGP,
+    FAD_METRIC_TE,
+};
 
 /// One TLV: type, length, value zero-padded to 4 octets.
 pub fn put_tlv(buf: &mut Vec<u8>, tlv_type: u16, value: &[u8]) {
@@ -150,86 +157,12 @@ pub fn decode_sr_tlvs(body: &[u8]) -> Option<RouterInfoSr> {
 
 /// RFC 9350 §5.1: the Flexible Algorithm Definition TLV of the RI LSA, and its
 /// sub-TLVs (Exclude, Include-Any and Include-All Admin Group in RFC 7308's
-/// word format, Flags, Exclude SRLG).
+/// word format, Flags).
 pub const TLV_RI_FAD: u16 = 16;
 pub const SUB_FAD_EXCLUDE_AG: u16 = 1;
 pub const SUB_FAD_INCLUDE_ANY_AG: u16 = 2;
 pub const SUB_FAD_INCLUDE_ALL_AG: u16 = 3;
 pub const SUB_FAD_FLAGS: u16 = 4;
-pub const SUB_FAD_EXCLUDE_SRLG: u16 = 5;
-/// RFC 9350 §5.1 Flags: the M bit (bit 0, most significant) asks for the
-/// algorithm's own prefix metrics (FAPM), not built.
-pub const FAD_FLAG_M: u8 = 0x80;
-/// RFC 9350 §5.1 Metric-Type values.
-pub const FAD_METRIC_IGP: u8 = 0;
-pub const FAD_METRIC_DELAY: u8 = 1;
-pub const FAD_METRIC_TE: u8 = 2;
-
-/// A Flexible Algorithm Definition. The admin group lists are RFC 7308 words
-/// (bit 0 is the least significant bit of the first word).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Fad {
-    pub algorithm: u8,
-    pub metric_type: u8,
-    pub calc_type: u8,
-    pub priority: u8,
-    pub exclude: Vec<u32>,
-    pub include_any: Vec<u32>,
-    pub include_all: Vec<u32>,
-    /// The Flags sub-TLV octets, empty when absent.
-    pub flags: Vec<u8>,
-    /// An Exclude SRLG sub-TLV was present (not built).
-    pub srlg: bool,
-}
-
-impl Fad {
-    /// True when this router's rules cover the definition: calc-type SPF, a
-    /// known metric type, no M flag and no SRLG exclusion (RFC 9350 §5.3: a
-    /// router that does not support a FAD does not take part in the algorithm).
-    #[must_use]
-    pub fn supported(&self) -> bool {
-        self.calc_type == 0
-            && self.metric_type <= FAD_METRIC_TE
-            && !self.srlg
-            && self.flags.first().is_none_or(|f| f & FAD_FLAG_M == 0)
-    }
-}
-
-/// The RFC 7308 words of the admin group `bits` (0 to 31 here: one word); empty
-/// for no bit.
-#[must_use]
-pub fn groups_to_words(bits: &[u32]) -> Vec<u32> {
-    let w = bits
-        .iter()
-        .fold(0u32, |w, b| w | 1u32.checked_shl(*b).unwrap_or(0));
-    if w == 0 {
-        Vec::new()
-    } else {
-        vec![w]
-    }
-}
-
-/// The bit numbers set in RFC 7308 `words`.
-#[must_use]
-pub fn words_to_groups(words: &[u32]) -> Vec<u32> {
-    (0u32..)
-        .zip(words)
-        .flat_map(|(i, w)| {
-            (0..32)
-                .filter(move |b| w >> b & 1 == 1)
-                .map(move |b| i * 32 + b)
-        })
-        .collect()
-}
-
-fn words_bytes(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|w| w.to_be_bytes()).collect()
-}
-
-fn bytes_words(v: &[u8]) -> Option<Vec<u32>> {
-    (!v.is_empty() && v.len().is_multiple_of(4)).then(|| v.chunks(4).filter_map(u32_at).collect())
-}
-
 /// The value of one FAD TLV (without its TLV header).
 #[must_use]
 pub fn encode_fad(f: &Fad) -> Vec<u8> {
@@ -277,8 +210,9 @@ pub fn decode_fad(v: &[u8]) -> Option<Fad> {
             SUB_FAD_INCLUDE_ANY_AG => f.include_any = bytes_words(sv)?,
             SUB_FAD_INCLUDE_ALL_AG => f.include_all = bytes_words(sv)?,
             SUB_FAD_FLAGS => f.flags = sv.to_vec(),
-            SUB_FAD_EXCLUDE_SRLG => f.srlg = true,
-            _ => {}
+            // Exclude SRLG is not built, any other sub-TLV is unknown: both
+            // must keep this router out of the algorithm (RFC 9350 §5.3).
+            _ => f.unsupported = true,
         }
     }
     Some(f)
@@ -291,23 +225,6 @@ pub const SUBSUB_ADMIN_GROUP: u16 = 19;
 pub const SUBSUB_EXT_ADMIN_GROUP: u16 = 20;
 pub const SUBSUB_TE_METRIC: u16 = 22;
 pub const SABM_FLEX_ALGO: u8 = 0x10;
-
-/// The link attributes a flexible algorithm reads (RFC 9350 §12): the
-/// extended admin group (RFC 7308 words), the TE metric and the minimum
-/// unidirectional link delay (24 bits, microseconds, RFC 7471).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LinkAttrs {
-    pub admin_groups: Vec<u32>,
-    pub te_metric: Option<u32>,
-    pub delay: Option<u32>,
-}
-
-impl LinkAttrs {
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.admin_groups.is_empty() && self.te_metric.is_none() && self.delay.is_none()
-    }
-}
 
 /// An ASLA sub-TLV for the flexible algorithm application carrying `a`.
 #[must_use]
@@ -324,12 +241,7 @@ pub fn encode_asla(d: Dialect, a: &LinkAttrs) -> Vec<u8> {
         put_tlv(&mut v, SUBSUB_TE_METRIC, &m.to_be_bytes());
     }
     if let Some(dl) = a.delay {
-        let dl = dl.min(0x00ff_ffff).to_be_bytes();
-        put_tlv(
-            &mut v,
-            SUBSUB_MIN_MAX_DELAY,
-            &[0, dl[1], dl[2], dl[3], 0, dl[1], dl[2], dl[3]],
-        );
+        put_tlv(&mut v, SUBSUB_MIN_MAX_DELAY, &delay_value(dl));
     }
     let mut buf = Vec::new();
     put_tlv(&mut buf, d.asla, &v);
@@ -370,11 +282,7 @@ pub fn decode_aslas(d: Dialect, sub_tlvs: &[u8]) -> LinkAttrs {
                 SUBSUB_TE_METRIC if sv.len() == 4 && out.te_metric.is_none() => {
                     out.te_metric = u32_at(sv);
                 }
-                // RFC 7471 §4.2: A bit, 7 reserved, 24-bit min; reserved, max.
-                SUBSUB_MIN_MAX_DELAY if sv.len() == 8 && sv[0] & 0x80 == 0 => {
-                    out.delay
-                        .get_or_insert(u32::from_be_bytes([0, sv[1], sv[2], sv[3]]));
-                }
+                SUBSUB_MIN_MAX_DELAY => out.delay = out.delay.or(min_delay(sv)),
                 _ => {}
             }
         }
@@ -566,74 +474,6 @@ pub fn hop_stack(
     }
 }
 
-/// The router whose FAD wins for `algo` (RFC 9350 §5.3): among the routers
-/// that advertise the algorithm, the highest priority, ties to the highest
-/// router id; supported or not.
-#[must_use]
-#[allow(clippy::implicit_hasher, reason = "daemons key plain std maps")]
-pub fn select_fad_any(
-    algorithms: &HashMap<Ipv4Addr, Vec<u8>>,
-    fads: &HashMap<Ipv4Addr, Vec<Fad>>,
-    algo: u8,
-) -> Option<Ipv4Addr> {
-    fads.iter()
-        .filter(|(r, _)| algorithms.get(r).is_some_and(|a| a.contains(&algo)))
-        .filter_map(|(r, f)| Some((f.iter().find(|f| f.algorithm == algo)?.priority, *r)))
-        .max()
-        .map(|(_, r)| r)
-}
-
-/// The FAD the area uses for `algo`. `Err` is the reason this router cannot
-/// take part: no definition, or one this router does not build.
-#[allow(clippy::implicit_hasher, reason = "daemons key plain std maps")]
-pub fn select_fad(
-    algorithms: &HashMap<Ipv4Addr, Vec<u8>>,
-    fads: &HashMap<Ipv4Addr, Vec<Fad>>,
-    algo: u8,
-) -> Result<(Ipv4Addr, Fad), &'static str> {
-    let router = select_fad_any(algorithms, fads, algo).ok_or("no-fad")?;
-    let fad = fads[&router]
-        .iter()
-        .find(|f| f.algorithm == algo)
-        .cloned()
-        .ok_or("no-fad")?;
-    if fad.supported() {
-        Ok((router, fad))
-    } else {
-        Err("unsupported-fad")
-    }
-}
-
-/// RFC 9350 §13 for one link end: Exclude, Include-Any, Include-All admin
-/// groups (word-wise, RFC 7308) over the link's extended admin group.
-#[must_use]
-pub fn fad_admits(fad: &Fad, attrs: &LinkAttrs) -> bool {
-    let ag = &attrs.admin_groups;
-    let word = |i: usize| ag.get(i).copied().unwrap_or(0);
-    let any = |m: &[u32]| m.iter().enumerate().any(|(i, w)| word(i) & w != 0);
-    if any(&fad.exclude) {
-        return false;
-    }
-    if !fad.include_any.is_empty() && !any(&fad.include_any) {
-        return false;
-    }
-    fad.include_all
-        .iter()
-        .enumerate()
-        .all(|(i, w)| word(i) & w == *w)
-}
-
-/// The link metric a FAD minimises (RFC 9350 §5.1): the OSPF cost, the delay
-/// or the TE metric; `None` when the link has no value for it.
-#[must_use]
-pub fn fad_metric(fad: &Fad, igp: u32, attrs: &LinkAttrs) -> Option<u32> {
-    match fad.metric_type {
-        FAD_METRIC_DELAY => attrs.delay,
-        FAD_METRIC_TE => attrs.te_metric,
-        _ => Some(igp),
-    }
-}
-
 /// The local ILM keyed by incoming label: an empty entry (pop, then an IP
 /// lookup) per `own` SID of this router and, per route `(sid, hops)`, the
 /// route's hops under the SID's label. `srgb` is this router's own block.
@@ -783,39 +623,40 @@ mod tests {
     }
 
     #[test]
-    fn fad_rules() {
+    fn unknown_fad_content_is_kept_and_unsupported() {
         let fad = Fad {
             algorithm: 128,
-            metric_type: FAD_METRIC_TE,
-            exclude: vec![0b10],
-            include_all: vec![0b1],
+            exclude: vec![2],
             ..Fad::default()
         };
-        let at = |g: u32, te| LinkAttrs {
-            admin_groups: vec![g],
-            te_metric: te,
-            delay: None,
-        };
-        assert!(fad_admits(&fad, &at(0b1, None)));
-        assert!(!fad_admits(&fad, &at(0b11, None)));
-        assert!(!fad_admits(&fad, &at(0, None)));
-        assert_eq!(fad_metric(&fad, 10, &at(1, Some(4))), Some(4));
-        assert_eq!(fad_metric(&fad, 10, &at(1, None)), None);
-        let algos = HashMap::from([
-            (Ipv4Addr::new(1, 1, 1, 1), vec![0, 128]),
-            (Ipv4Addr::new(2, 2, 2, 2), vec![0, 128]),
-        ]);
-        let mut hi = fad.clone();
-        hi.priority = 200;
-        let fads = HashMap::from([
-            (Ipv4Addr::new(1, 1, 1, 1), vec![hi.clone()]),
-            (Ipv4Addr::new(2, 2, 2, 2), vec![fad]),
-        ]);
-        assert_eq!(
-            select_fad(&algos, &fads, 128),
-            Ok((Ipv4Addr::new(1, 1, 1, 1), hi))
+        let plain = encode_fad(&fad);
+        assert!(decode_fad(&plain).unwrap().supported());
+        // Exclude SRLG (5) and a sub-TLV of a later RFC.
+        for t in [5, 6, 0x7fff] {
+            let mut v = plain.clone();
+            put_tlv(&mut v, t, &[0, 0, 0, 1]);
+            let got = decode_fad(&v).unwrap();
+            assert!(got.unsupported && !got.supported(), "sub-TLV {t}");
+            assert_eq!(got.exclude, fad.exclude);
+        }
+        let mut v = plain;
+        put_tlv(&mut v, SUB_FAD_FLAGS, &[0x20, 0, 0, 0]);
+        assert!(!decode_fad(&v).unwrap().supported(), "unknown flag bit");
+    }
+
+    #[test]
+    fn a_delay_with_the_a_bit_still_counts() {
+        let mut v = encode_asla(
+            V2,
+            &LinkAttrs {
+                delay: Some(5),
+                ..LinkAttrs::default()
+            },
         );
-        assert_eq!(select_fad(&algos, &fads, 129), Err("no-fad"));
+        // Sub-TLV header 4, masks 8, sub-sub-TLV header 4: the A bit octet.
+        assert_eq!(v[16], 0);
+        v[16] = 0x80;
+        assert_eq!(decode_aslas(V2, &v).delay, Some(5));
     }
 
     #[test]

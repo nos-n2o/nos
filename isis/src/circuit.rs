@@ -1183,6 +1183,8 @@ mod tests {
                     segment_routing: None,
                     lfa: false,
                     remote_lfa: false,
+                    ti_lfa: None,
+                    links: std::collections::BTreeMap::new(),
                 }),
                 now,
             );

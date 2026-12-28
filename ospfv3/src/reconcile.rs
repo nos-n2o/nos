@@ -619,6 +619,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
 
     // The RFC 8920 ASLA content of each attach point's profile (#1815).
     let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
+    let mut srlg: HashMap<String, Vec<u32>> = HashMap::new();
     for area in &own.areas {
         info!(instance = %instance,
             area = %area.area_id,
@@ -640,6 +641,11 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
                 te_metric: profile.te_metric,
                 delay: profile.delay,
             };
+            if !profile.srlg.is_empty() {
+                for name in &interfaces {
+                    srlg.insert(name.clone(), profile.srlg.clone());
+                }
+            }
             if !attrs.is_empty() {
                 for name in &interfaces {
                     flex_attrs.insert(name.clone(), attrs.clone());
@@ -696,7 +702,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes,
     } = wanted;
     links.set_bfd(bfd_wants);
-    links.set_sr(sr_settings(&own.segment_routing, flex_attrs));
+    links.set_sr(sr_settings(own, flex_attrs, srlg));
     links.set_srv6(
         cfg.routing_tables
             .iter()
@@ -768,12 +774,14 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     vrf_pending
 }
 
-/// The RFC 8666 settings of `sr` (#1815); the default (off) when disabled.
+/// The RFC 8666 settings of `own` (#1815); the default (off) when disabled.
 fn sr_settings(
-    sr: &nos_proto::Ospfv3SegmentRouting,
+    own: &nos_proto::Ospfv3Instance,
     link_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs>,
+    srlg: HashMap<String, Vec<u32>>,
 ) -> crate::sr::SrSettings {
     use crate::sr::{PrefixCfg, SidCfg};
+    let sr = &own.segment_routing;
     if !sr.enabled {
         return crate::sr::SrSettings::default();
     }
@@ -807,6 +815,8 @@ fn sr_settings(
             .collect(),
         flex: sr.flex_algorithms.clone(),
         link_attrs,
+        ti_lfa: own.ti_lfa,
+        srlg,
     }
 }
 
@@ -1847,15 +1857,20 @@ mod sr_tests {
 
     #[test]
     fn off_resolves_to_the_default_and_on_to_the_srgb_sids_and_flex() {
-        let mut sr = nos_proto::Ospfv3SegmentRouting::default();
+        let mut own = nos_proto::Ospfv3Instance {
+            ti_lfa: Some(nos_proto::TiLfaMode::Node),
+            ..nos_proto::Ospfv3Instance::default()
+        };
+        let srlg = HashMap::from([("eth1.0".to_string(), vec![7])]);
         let attrs = HashMap::from([(
             "eth1.0".to_string(),
             nos_ospf_common::sr::LinkAttrs::default(),
         )]);
         assert_eq!(
-            sr_settings(&sr, attrs.clone()),
+            sr_settings(&own, attrs.clone(), srlg.clone()),
             crate::sr::SrSettings::default()
         );
+        let sr = &mut own.segment_routing;
         sr.enabled = true;
         sr.srgb_start = Some(17000);
         sr.prefix_sids = vec![nos_proto::Ospfv3PrefixSid {
@@ -1874,7 +1889,7 @@ mod sr_tests {
             id: 128,
             ..nos_proto::FlexAlgorithm::default()
         }];
-        let s = sr_settings(&sr, attrs);
+        let s = sr_settings(&own, attrs, srlg);
         assert_eq!(s.srgb, Some((17000, 8000)));
         assert_eq!(s.prefix_sids.len(), 1);
         let p = &s.prefix_sids[0];
@@ -1882,5 +1897,7 @@ mod sr_tests {
         assert_eq!((p.flex[0].0, p.flex[0].1.index), (128, 103));
         assert_eq!(s.algorithms(), vec![128]);
         assert_eq!(s.link_attrs.len(), 1);
+        assert_eq!(s.ti_lfa, Some(nos_proto::TiLfaMode::Node));
+        assert_eq!(s.srlg["eth1.0"], vec![7]);
     }
 }

@@ -170,6 +170,34 @@ pub struct IsisProfile {
     #[garde(skip)]
     #[cli(topic = IsisProfileMultiTopology, words = "multi-topology-ipv6")]
     pub multi_topology_ipv6: IsisCircuitMt,
+
+    /// Administrative groups (0 to 31) of this circuit, advertised for the
+    /// flexible algorithms (RFC 8919 ASLA).
+    #[serde(default)]
+    #[garde(custom(|g: &Vec<u32>, _ctx: &Config| super::ospf_profile::valid_admin_groups(g)))]
+    #[cli(topic = OspfProfileAdminGroups, words = "admin-groups")]
+    pub admin_groups: Vec<u32>,
+
+    /// Static TE metric (0 to 16777215) advertised in the ASLA.
+    #[serde(default)]
+    #[garde(range(max = 0x00ff_ffff))]
+    #[cli(topic = OspfProfileTeMetric, words = "te-metric")]
+    pub te_metric: Option<u32>,
+
+    /// Static minimum link delay in microseconds (1 to 16777215), advertised
+    /// in the ASLA.
+    #[serde(default)]
+    #[garde(custom(|d: &Option<u32>, _ctx: &Config| super::ospf_profile::valid_delay(*d)))]
+    #[cli(topic = OspfProfileDelay)]
+    pub delay: Option<u32>,
+
+    /// Shared risk link groups of the links of this profile: a TI-LFA repair
+    /// avoids every local link that shares a group with the protected one.
+    /// Local to this router, never advertised.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IgpProfileSrlg)]
+    pub srlg: Vec<u32>,
 }
 
 /// Whether a circuit joins the IPv6 topology (MT 2). An enum for the same
@@ -203,6 +231,10 @@ impl Default for IsisProfile {
             hello_authentication: IsisAuth::default(),
             bfd: None,
             multi_topology_ipv6: IsisCircuitMt::Enabled,
+            admin_groups: Vec::new(),
+            te_metric: None,
+            delay: None,
+            srlg: Vec::new(),
         }
     }
 }
@@ -227,6 +259,9 @@ mod tests {
             |p: &mut IsisProfile| p.hello_interval_level_1 = 601,
             |p: &mut IsisProfile| p.hello_multiplier = 1,
             |p: &mut IsisProfile| p.priority_level_2 = 128,
+            |p: &mut IsisProfile| p.admin_groups = vec![32],
+            |p: &mut IsisProfile| p.te_metric = Some(0x0100_0000),
+            |p: &mut IsisProfile| p.delay = Some(0),
         ] {
             let mut p = cfg.isis_profiles[0].clone();
             bad(&mut p);

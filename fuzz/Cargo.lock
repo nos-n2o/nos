@@ -1218,6 +1218,7 @@ name = "nos-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "futures",
  "nos-dns",
  "nos-log-client",
@@ -1391,6 +1392,7 @@ name = "nos-ospf-common"
 version = "0.1.0"
 dependencies = [
  "ipnet",
+ "nos-spf",
  "socket2",
  "tempfile",
  "tokio",

@@ -5,9 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::validators::unique_key_in;
 
-use super::ospf_instance::{DEFAULT_SRGB_RANGE, DEFAULT_SRGB_START, MAX_SRGB_LABEL};
+use super::ospf_instance::{
+    valid_sr_parts, valid_ti_lfa, SidView, DEFAULT_SRGB_RANGE, DEFAULT_SRGB_START,
+};
 
-use super::Config;
+use super::{Config, FlexAlgorithm, OspfFlexSid, TiLfaMode};
 
 /// Which levels an IS-IS instance (or circuit) takes part in (ISO 10589
 /// section 3.3).
@@ -221,6 +223,15 @@ pub struct IsisInstance {
     #[garde(skip)]
     #[cli(topic = IsisInstanceRemoteLfa, words = "remote-lfa")]
     pub remote_lfa: bool,
+
+    /// TI-LFA (RFC 9855): a backup that follows the post-convergence path as
+    /// an SR label stack, per level and topology. Wins over LFA and remote
+    /// LFA, which stay the fallback, and does not need `lfa`. Needs
+    /// `segment-routing`; off by default.
+    #[serde(default)]
+    #[garde(custom(|t: &Option<TiLfaMode>, _ctx: &Config| valid_ti_lfa(*t, self.segment_routing.enabled)))]
+    #[cli(topic = OspfInstanceTiLfa, words = "ti-lfa")]
+    pub ti_lfa: Option<TiLfaMode>,
 }
 
 /// The HMAC of one IS-IS authentication key: RFC 5304 (MD5) or RFC 5310 (SHA).
@@ -402,8 +413,8 @@ fn valid_graceful_restart(g: &IsisGracefulRestart) -> garde::Result {
     Ok(())
 }
 
-/// RFC 8667 segment routing of one IS-IS instance: SRGB and Prefix-SIDs.
-/// Only algorithm 0 (SPF).
+/// RFC 8667 segment routing of one IS-IS instance: SRGB, Prefix-SIDs and the
+/// RFC 9350 flexible algorithms.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
@@ -424,6 +435,10 @@ pub struct IsisSegmentRouting {
     #[serde(default)]
     #[cli(topic = IsisPrefixSid, words = "prefix-sid")]
     pub prefix_sids: Vec<IsisPrefixSid>,
+    /// Flexible algorithms (RFC 9350), keyed by number 128 to 255.
+    #[serde(default)]
+    #[cli(topic = OspfInstanceFlexAlgorithm, words = "flex-algorithm")]
+    pub flex_algorithms: Vec<FlexAlgorithm>,
 }
 
 impl IsisSegmentRouting {
@@ -440,7 +455,7 @@ impl IsisSegmentRouting {
 /// One RFC 8667 Prefix-SID (a Node-SID: N flag) on a /32 or /128.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Cli)]
 pub struct IsisPrefixSid {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
@@ -458,50 +473,30 @@ pub struct IsisPrefixSid {
     #[serde(default)]
     #[cli(topic = IsisPrefixSidNoPhp, words = "explicit-null")]
     pub explicit_null: bool,
+    /// Prefix-SIDs of flexible algorithms for the same prefix, keyed by algorithm.
+    #[serde(default)]
+    #[cli(topic = OspfPrefixSidFlex, words = "flex-sid")]
+    pub flex_sids: Vec<OspfFlexSid>,
 }
 
-/// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
-/// host prefixes, in range, unique, `explicit-null` with `no-php`.
+/// The IS-IS view of the segment routing rules shared with OSPF.
 fn valid_isis_segment_routing(s: &IsisSegmentRouting, cfg: &Config) -> garde::Result {
-    let (start, range) = s.srgb();
-    if start < 16 || range == 0 || start.saturating_add(range - 1) > MAX_SRGB_LABEL {
-        return Err(garde::Error::new(
-            "the srgb must lie within labels 16 to 1048574",
-        ));
-    }
-    let end = start + range - 1;
-    if cfg
-        .routing_tables
+    let sids: Vec<SidView> = s
+        .prefix_sids
         .iter()
-        .filter_map(|t| t.vpn.label)
-        .any(|l| (start..=end).contains(&l))
-    {
-        return Err(garde::Error::new("the srgb covers a vpn label"));
-    }
-    for (i, p) in s.prefix_sids.iter().enumerate() {
-        if p.prefix.prefix_len() != p.prefix.max_prefix_len() {
-            return Err(garde::Error::new(
-                "a prefix-sid prefix must be a /32 or a /128",
-            ));
-        }
-        if p.index >= range {
-            return Err(garde::Error::new(
-                "a prefix-sid index must be inside the srgb",
-            ));
-        }
-        if p.explicit_null && !p.no_php {
-            return Err(garde::Error::new("explicit-null needs no-php"));
-        }
-        if s.prefix_sids[..i]
-            .iter()
-            .any(|o| o.prefix == p.prefix || o.index == p.index)
-        {
-            return Err(garde::Error::new(
-                "prefix-sid prefixes and indexes must be unique",
-            ));
-        }
-    }
-    Ok(())
+        .map(|p| SidView {
+            host: p.prefix.prefix_len() == p.prefix.max_prefix_len(),
+            key: match p.prefix.addr() {
+                std::net::IpAddr::V4(a) => u128::from(a.to_ipv6_mapped()),
+                std::net::IpAddr::V6(a) => u128::from(a),
+            },
+            index: p.index,
+            no_php: p.no_php,
+            explicit_null: p.explicit_null,
+            flex_sids: &p.flex_sids,
+        })
+        .collect();
+    valid_sr_parts(s.srgb(), &sids, &s.flex_algorithms, cfg, "/32 or a /128")
 }
 
 fn valid_net_unique(net: &str, ctx: &Config) -> garde::Result {
@@ -637,6 +632,7 @@ mod tests {
             index,
             no_php: false,
             explicit_null: false,
+            flex_sids: vec![],
         };
         let cfg = Config::default();
         let check = |sids: Vec<IsisPrefixSid>, start: Option<u32>| {
@@ -646,6 +642,10 @@ mod tests {
                     srgb_start: start,
                     srgb_range: None,
                     prefix_sids: sids,
+                    flex_algorithms: vec![FlexAlgorithm {
+                        id: 128,
+                        ..Default::default()
+                    }],
                 },
                 &cfg,
             )
@@ -665,9 +665,25 @@ mod tests {
         assert!(!check(vec![], Some(1_048_574)), "past the label space");
         let mut en = sid("10.0.0.1/32", 1);
         en.explicit_null = true;
-        assert!(!check(vec![en], None), "explicit-null without no-php");
+        assert!(
+            !check(vec![en.clone()], None),
+            "explicit-null without no-php"
+        );
         en.no_php = true;
         assert!(check(vec![en], None));
+        // Flex SIDs share the SRGB with every other SID, of both families.
+        let flex = |algorithm, index| {
+            let mut p = sid("10.0.0.1/32", 1);
+            p.flex_sids = vec![OspfFlexSid {
+                algorithm,
+                index,
+                ..Default::default()
+            }];
+            vec![p, sid("::a00:1/128", 2)]
+        };
+        assert!(check(flex(128, 3), None));
+        assert!(!check(flex(128, 2), None), "index of the IPv6 SID");
+        assert!(!check(flex(129, 3), None), "not a configured algorithm");
         let mut vpn = Config::default();
         vpn.routing_tables.push(crate::schema::RoutingTable {
             name: "t".into(),
@@ -676,5 +692,17 @@ mod tests {
         vpn.routing_tables[0].vpn.label = Some(16_005);
         assert!(valid_isis_segment_routing(&IsisSegmentRouting::default(), &vpn).is_err());
         assert_eq!(IsisSegmentRouting::default().srgb(), (16_000, 8_000));
+        let mut i = IsisInstance {
+            name: "i".into(),
+            net: "49.0001.0000.0000.0001.00".into(),
+            ti_lfa: Some(TiLfaMode::Link),
+            ..Default::default()
+        };
+        assert!(
+            i.validate_with(&cfg).is_err(),
+            "ti-lfa needs segment-routing"
+        );
+        i.segment_routing.enabled = true;
+        assert!(i.validate_with(&cfg).is_ok());
     }
 }

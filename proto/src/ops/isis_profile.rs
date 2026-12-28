@@ -102,6 +102,24 @@ pub enum IsisProfileOp {
         /// `true` (the default) keeps the circuit in MT 2.
         enabled: bool,
     },
+    /// Replaces the flexible-algorithm link attributes (RFC 8919 ASLA, #2060).
+    SetFlexLinkAttributes {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// Admin groups, 0 to 31.
+        admin_groups: Vec<u32>,
+        /// Static TE metric.
+        te_metric: Option<u32>,
+        /// Static link delay in microseconds.
+        delay: Option<u32>,
+    },
+    /// Replaces the shared risk link groups (#2060).
+    SetSrlg {
+        /// Name of the IS-IS profile this op targets.
+        name: String,
+        /// The group numbers.
+        srlg: Vec<u32>,
+    },
 }
 
 fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisProfile, OpError> {
@@ -186,6 +204,18 @@ impl IsisProfileOp {
                     IsisCircuitMt::Disabled
                 };
             }
+            Self::SetFlexLinkAttributes {
+                name,
+                admin_groups,
+                te_metric,
+                delay,
+            } => {
+                let p = find_mut(config, name)?;
+                p.admin_groups.clone_from(admin_groups);
+                p.te_metric = *te_metric;
+                p.delay = *delay;
+            }
+            Self::SetSrlg { name, srlg } => find_mut(config, name)?.srlg.clone_from(srlg),
         }
         Ok(())
     }
@@ -253,10 +283,22 @@ mod tests {
                 name: n(),
                 enabled: false,
             },
+            IsisProfileOp::SetFlexLinkAttributes {
+                name: n(),
+                admin_groups: vec![1],
+                te_metric: Some(2),
+                delay: Some(3),
+            },
+            IsisProfileOp::SetSrlg {
+                name: n(),
+                srlg: vec![4],
+            },
         ] {
             op.apply(&mut c).unwrap();
         }
         let p = &c.isis_profiles[0];
+        assert_eq!((p.te_metric, p.delay), (Some(2), Some(3)));
+        assert_eq!((&p.admin_groups[..], &p.srlg[..]), (&[1][..], &[4][..]));
         assert_eq!(p.circuit_type, IsisType::Level1);
         assert_eq!(p.network_type, IsisNetworkType::PointToPoint);
         assert_eq!((p.metric_level_1, p.metric_level_2), (20, 30));

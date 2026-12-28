@@ -7,8 +7,10 @@
 //! an edge with `usable == false` is skipped (maximum-metric links).
 //!
 //! [`lfa`] adds RFC 5286 loop-free alternates and RFC 7490 remote LFA,
-//! [`ti_lfa`] the TI-LFA repair stack.
+//! [`ti_lfa`] the TI-LFA repair stack (RFC 9855), [`flex`] the RFC 9350
+//! flexible algorithm rules.
 
+pub mod flex;
 pub mod lfa;
 pub mod ti_lfa;
 
@@ -190,6 +192,28 @@ pub fn compute(graph: &Graph, root: usize) -> Spf {
     }
 }
 
+/// Shortest distance from `root` to every vertex: [`compute`] without the first
+/// hops.
+fn distances(graph: &Graph, root: usize) -> Vec<Option<u64>> {
+    let mut dist: Vec<Option<u64>> = vec![None; graph.len()];
+    let mut heap = BinaryHeap::new();
+    dist[root] = Some(0);
+    heap.push(Reverse((0u64, root)));
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if dist[u] != Some(d) || (u != root && !graph.vertices[u].transit_allowed) {
+            continue;
+        }
+        for e in graph.edges[u].iter().filter(|e| e.usable) {
+            let nd = d + u64::from(e.metric);
+            if dist[e.to].is_none_or(|old| nd < old) {
+                dist[e.to] = Some(nd);
+                heap.push(Reverse((nd, e.to)));
+            }
+        }
+    }
+    dist
+}
+
 /// Distance from every vertex to `target` (Dijkstra on the reversed graph);
 /// `None` where `target` is unreachable. A non-transit vertex other than
 /// `target` is never an intermediate hop of a counted path.
@@ -198,7 +222,7 @@ pub fn compute(graph: &Graph, root: usize) -> Spf {
 /// When `target` is not a vertex of `graph`.
 #[must_use]
 pub fn reverse_distances(graph: &Graph, target: usize) -> Vec<Option<u64>> {
-    compute(&graph.reversed(), target).dist
+    distances(&graph.reversed(), target)
 }
 
 #[cfg(test)]

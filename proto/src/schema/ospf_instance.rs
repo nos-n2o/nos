@@ -194,12 +194,12 @@ pub struct OspfInstance {
     #[cli(topic = OspfInstanceRemoteLfa, words = "remote-lfa")]
     pub remote_lfa: bool,
 
-    /// TI-LFA (draft-bashandy-rtgwg-segment-routing-ti-lfa): a backup that
+    /// TI-LFA (RFC 9855): a backup that
     /// follows the post-convergence path as an SR label stack, for the routes
     /// that have a Prefix-SID. Takes precedence over LFA and remote LFA, which
     /// stay the fallback. Needs `segment-routing`; off by default.
     #[serde(default)]
-    #[garde(custom(|t: &Option<TiLfaMode>, _ctx: &Config| valid_ti_lfa(*t, &self.segment_routing)))]
+    #[garde(custom(|t: &Option<TiLfaMode>, _ctx: &Config| valid_ti_lfa(*t, self.segment_routing.enabled)))]
     #[cli(topic = OspfInstanceTiLfa, words = "ti-lfa")]
     pub ti_lfa: Option<TiLfaMode>,
 
@@ -211,8 +211,8 @@ pub struct OspfInstance {
     pub spf_throttle: SpfThrottle,
 }
 
-fn valid_ti_lfa(t: Option<TiLfaMode>, sr: &SegmentRouting) -> garde::Result {
-    if t.is_some() && !sr.enabled {
+pub(crate) fn valid_ti_lfa(t: Option<TiLfaMode>, sr_enabled: bool) -> garde::Result {
+    if t.is_some() && !sr_enabled {
         return Err(garde::Error::new("ti-lfa needs segment-routing enabled"));
     }
     Ok(())
@@ -244,12 +244,12 @@ pub enum TiLfaMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
 #[serde(rename_all = "lowercase")]
 pub enum FlexMetricType {
-    /// The OSPF cost.
+    /// The IGP metric (OSPF cost, IS-IS metric).
     #[default]
     Igp,
-    /// The minimum unidirectional link delay (RFC 7471).
+    /// The minimum unidirectional link delay (RFC 7471, RFC 8570).
     Delay,
-    /// The TE metric (RFC 3630).
+    /// The TE metric (RFC 3630, RFC 5305).
     Te,
 }
 
@@ -438,7 +438,7 @@ fn valid_segment_routing(s: &SegmentRouting, cfg: &Config) -> garde::Result {
 
 /// SRGB inside the label space and clear of every `vpn.label`; Prefix-SIDs
 /// host routes, in range, no repeated prefix or index, `explicit-null` with
-/// `no-php`; flexible algorithms and their SIDs (shared with `OSPFv3`).
+/// `no-php`; flexible algorithms and their SIDs (shared by the three IGPs).
 pub(crate) fn valid_sr_parts(
     (start, range): (u32, u32),
     sids: &[SidView<'_>],

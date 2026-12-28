@@ -329,6 +329,7 @@ mod tests {
                         admin_groups: Vec::new(),
                         te_metric: None,
                         delay: None,
+                        srlg: Vec::new(),
                     }],
                     ..Default::default()
                 }],

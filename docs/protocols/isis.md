@@ -10,7 +10,9 @@ IS-IS (ISO 10589, RFC 1195) is a link-state routing protocol. NOS forms IS-IS ad
 - [Graceful restart](#graceful-restart)
 - [IPv6 multi-topology](#ipv6-multi-topology)
 - [Segment routing](#segment-routing)
+- [Flexible algorithms](#flexible-algorithms)
 - [Loop-free alternates](#loop-free-alternates)
+- [TI-LFA](#ti-lfa)
 - [Configuration reference](#configuration-reference)
 - [Show commands and REST](#show-commands-and-rest)
 - [Verification notes](#verification-notes)
@@ -145,14 +147,37 @@ set isis instance core segment-routing prefix-sid 10.255.0.1/32 index 1
 commit
 ```
 
-- NOS advertises its SRGB and the SR algorithm 0 in the Router Capability TLV (242), a Prefix-SID (N flag) on each configured /32 or /128 that it advertises (put the loopback in IS-IS), and an Adj-SID per adjacency (two per neighbour: IPv4 and IPv6, dynamic labels from 24000; one LAN-Adj-SID per LAN neighbour).
+- NOS advertises its SRGB, the SR algorithm 0 and the [flexible algorithms](#flexible-algorithms) it takes part in, in the Router Capability TLV (242), a Prefix-SID (N flag) on each configured /32 or /128 that it advertises (put the loopback in IS-IS), and an Adj-SID per adjacency (two per neighbour: IPv4 and IPv6, dynamic labels from 24000; one LAN-Adj-SID per LAN neighbour).
 - `no-php` sets the P flag (the previous hop keeps the label); `explicit-null` (with `no-php`) asks for explicit null.
 - NOS pushes the label of the destination's Prefix-SID in each next hop's SRGB, installs the MPLS entries of every SID and of its Adj-SIDs, and removes them when segment routing is off.
 - When two routers claim one prefix with different SIDs, or one SID for two prefixes, the lowest system ID wins (`isis prefix-sid conflict`).
 - Give OSPF and IS-IS different SRGB ranges: one label has one owner, the first wins.
-- Limits: the first SRGB range only, algorithm 0 only, no SR Local Block, no mapping server, no Flex-Algo. SRv6 is [separate](srv6.md): a locator is advertised, but no SRv6 Capabilities sub-TLV, no End SID sub-TLV and no SRv6 SPF.
-- `GET /v1/isis/segment-routing` lists every SRGB, Prefix-SID and Adj-SID. `labels` in `GET /v1/isis/routes` shows the stack per next hop (`implicit-null` for PHP).
+- Limits: the first SRGB range only, no SR Local Block, no mapping server. SRv6 is [separate](srv6.md): a locator is advertised, but no SRv6 Capabilities sub-TLV, no End SID sub-TLV and no SRv6 SPF.
+- `show isis segment-routing` and `GET /v1/isis/segment-routing` list every SRGB, Prefix-SID and Adj-SID, the algorithms of each router, the flexible algorithm definitions and their Prefix-SIDs, per level. `labels` in `GET /v1/isis/routes` shows the stack per next hop (`implicit-null` for PHP).
 - FRR: `segment-routing on`, `segment-routing global-block 16000 23999`, `segment-routing prefix <lo>/32 index <n> [no-php-flag]`.
+
+## Flexible algorithms
+
+A flexible algorithm (RFC 9350) computes its own paths over a pruned topology, for traffic that must avoid some links or follow another metric. Every router that takes part configures the algorithm number (128 to 255), at least one advertises its definition, and each destination has a Prefix-SID of the algorithm.
+
+```
+set isis instance core segment-routing flex-algorithm 128 advertise-definition
+set isis instance core segment-routing flex-algorithm 128 exclude-admin-groups 1
+set isis instance core segment-routing prefix-sid 10.255.0.1/32 flex-sid 128 index 101
+set isis profile p2p admin-groups 1
+commit
+```
+
+- **Definition.** `metric-type igp|delay|te` (default `igp`), `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31). It goes in the Router Capability TLV, level scope: a definition counts in the levels it is flooded in, and NOS does not copy it from level 2 to level 1.
+- **Which definition wins.** Per level, among the routers reachable in algorithm 0: the highest priority, then the highest system ID. The router that defines the algorithm does not have to take part in it.
+- **No valid definition.** A router takes part, and advertises the algorithm, only in a level with a winning definition it supports. A calculation type other than 0, an SRLG exclusion, any flag or an unknown sub-TLV is not supported. Logs: `isis flex-algo participating` (`level`, `algorithm`, `fad_router`) and `isis flex-algo stopped` (`reason` `no-fad`, `unsupported-fad` or `removed`).
+- **Link attributes.** On the profile: `admin-groups` (bits 0 to 31), `te-metric` (0 to 16777215) and `delay` (microseconds). They go in an Application-Specific Link Attributes sub-TLV (RFC 8919) for the flexible algorithms only; a change does not restart the circuit. Only the end that sends into the link counts (RFC 9917 section 3), so a group on one end affects one direction. A link without the metric the definition asks for is not used.
+- **Links at the maximum metric** (16777215) are not used by an algorithm with metric type `igp` (RFC 5305 section 3). With `te` or `delay` the IS-IS metric has no effect. So a maximum metric alone does not move the traffic of a `te` or `delay` algorithm away from a router: also remove `te-metric` or `delay` from the profiles of its links. A router that is reachable only over links at the maximum metric is not reachable in algorithm 0: its definition and its Prefix-SIDs do not count.
+- LAN circuits are part of the topology. The overload bit keeps its meaning: no transit. IPv6 uses MT 2 when [multi-topology](#ipv6-multi-topology) is on.
+- **Forwarding.** A flexible route is an MPLS entry only, no IP route. Steer traffic into the label yourself (an `encap mpls` route).
+- **Prefix-SIDs.** Indexes are unique across all algorithms: one SRGB serves all. A flexible Prefix-SID is not copied between levels.
+- Not supported: per-algorithm prefix metrics (the M flag), SRLG exclusion, a backup for an algorithm other than 0, delay measurement (the delay is a configured constant).
+- FRR: `flex-algo 128` under `router isis` (`advertise-definition`, `affinity exclude-any <name>`, `priority`, `dataplane sr-mpls`), `segment-routing prefix <lo>/32 algorithm 128 index <n>`, `affinity-map <name> bit-position <n>` and `link-params` with `affinity <name>` on the interface. FRR 10.7.1 runs flexible algorithms in level 1 only (in level 2 it never finds a definition), and it advertises the `te` and `delay` metric types but disables an algorithm that uses them.
 
 ## Loop-free alternates
 
@@ -164,6 +189,28 @@ commit
   - With `segment-routing enabled`: the backup pushes the PQ node's Prefix-SID label, no IP-in-IP. Every router of the level needs segment routing. A PQ node without a Prefix-SID gives no backup (`isis remote lfa: pq node has no prefix-sid`).
 - `backup` in `GET /v1/isis/routes`: `<address> dev <interface>`, with `labels <n>` for an SR tunnel, or `tunnel <pq-node>`.
 - An MPLS transit entry has no backup (the kernel has one route per label). A broadcast backup is proven by unit tests only.
+
+## TI-LFA
+
+TI-LFA (RFC 9855) gives a route a backup along the path the network takes after a failure, as a stack of up to 6 segment routing labels, so it also covers rings where no loop-free alternate and no PQ node exists. It needs segment routing on every router of the level, not `lfa`.
+
+```
+set isis instance core ti-lfa link
+commit
+```
+
+- `link` protects the link to the next hop. `node` also avoids the neighbour router where a path does, and protects the link where none does.
+- A TI-LFA backup replaces the loop-free alternate and the remote LFA of its route; where TI-LFA finds none, those stay.
+- Protected routes: every IPv4 and IPv6 route with one next hop, with or without a Prefix-SID. The labels are the IPv4 SIDs for IPv4 and the IPv6 SIDs for IPv6 (of MT 2 with multi-topology), with no fallback to the other family, so give each router a Prefix-SID for each family that you want to protect.
+- On a broadcast circuit the repair first avoids the whole LAN; where no path does, it avoids only this router's interface to it.
+- `srlg <number>` on a profile (a list) puts its circuits in a shared risk link group. A repair avoids the other local circuits that share a group with the primary; where no path does, it protects the link alone. The list is local, it is not advertised.
+- `backup` in `GET /v1/isis/routes`: `<address> dev <interface> labels <n>/<n>`.
+- Limits:
+  - One route computation searches repairs for about 0.3 s at most, all levels and topologies together (about 2000 routers). Past that, the remaining routes keep their loop-free alternate or have no backup; the log says `isis ti-lfa search limit reached` once, and `isis ti-lfa searches all routes again` when it ends.
+  - A prefix that several routers of the level advertise gets no TI-LFA backup; it keeps the plain loop-free alternate.
+  - A repair never crosses a level.
+  - A Prefix-SID with the P or E flag is not used as a repair segment.
+  - A labelled packet in transit is not protected, and there is no backup for a flexible algorithm and no microloop avoidance.
 
 ## Configuration reference
 
@@ -189,13 +236,16 @@ commit
 | `isis instance <name> area-authentication`, `domain-authentication` | Level-1 / level-2 LSP and SNP keys: `key <id> algorithm <alg> key <admin-key> [current]`, `send-only` |
 | `isis instance <name> graceful-restart` | `mode helper|restarter|off`, `t1`, `t2`, `hold-time` |
 | `isis instance <name> multi-topology ipv6` | IPv6 in MT 2 |
-| `isis instance <name> segment-routing` | `enabled`, `srgb start`, `srgb range`, `prefix-sid <prefix> index <n> [no-php] [explicit-null]` |
+| `isis instance <name> segment-routing` | `enabled`, `srgb start`, `srgb range`, `prefix-sid <prefix> index <n> [no-php] [explicit-null]`, `prefix-sid <prefix> flex-sid <algorithm> index <n>`, `flex-algorithm <128-255> [metric-type igp\|delay\|te] [priority <n>] [advertise-definition] [exclude-admin-groups <g>] [include-any-admin-groups <g>] [include-all-admin-groups <g>]` |
 | `isis instance <name> lfa`, `remote-lfa` | Loop-free alternates, remote LFA |
+| `isis instance <name> ti-lfa` | `link` or `node`; off by default; needs `segment-routing enabled` |
+| `isis profile <name> admin-groups`, `te-metric`, `delay` | Link attributes of the flexible algorithms |
+| `isis profile <name> srlg` | Shared risk link groups for TI-LFA (local) |
 | `isis profile <name> hello-authentication` | Hello keys, same form as `area-authentication` |
 | `isis profile <name> bfd-profile` | BFD for the circuit's adjacencies |
 | `isis profile <name> multi-topology-ipv6` | `enabled` (default) or `disabled` |
 
-`nos-provision` takes the same settings as `--isis-instance`, `--isis-net`, `--isis-type`, `--isis-hostname`, `--isis-overload`, `--isis-profile`, `--isis-circuit-type`, `--isis-network-type`, `--isis-metric`, `--isis-hello-interval`, `--isis-hello-multiplier`, `--isis-priority`, `--isis-passive`, `--isis-no-padding`, `--isis-leak-l2-into-l1`, `--isis-loopback` (the profile also joins the table's loopback), `--redistribute-to-isis`, `--distance-isis`, `--isis-lsp-key <alg>:<admin-key>` (area and domain, key id 1), `--isis-hello-key <alg>:<admin-key>`, `--isis-bfd-profile`, `--isis-graceful-restart <mode>`, `--isis-multi-topology`, `--isis-srgb <start>:<range>`, `--isis-prefix-sid <prefix>=<index>`, `--isis-lfa` and `--isis-remote-lfa`.
+`nos-provision` takes the same settings as `--isis-instance`, `--isis-net`, `--isis-type`, `--isis-hostname`, `--isis-overload`, `--isis-profile`, `--isis-circuit-type`, `--isis-network-type`, `--isis-metric`, `--isis-hello-interval`, `--isis-hello-multiplier`, `--isis-priority`, `--isis-passive`, `--isis-no-padding`, `--isis-leak-l2-into-l1`, `--isis-loopback` (the profile also joins the table's loopback), `--redistribute-to-isis`, `--distance-isis`, `--isis-lsp-key <alg>:<admin-key>` (area and domain, key id 1), `--isis-hello-key <alg>:<admin-key>`, `--isis-bfd-profile`, `--isis-graceful-restart <mode>`, `--isis-multi-topology`, `--isis-srgb <start>:<range>`, `--isis-prefix-sid <prefix>=<index>`, `--isis-lfa`, `--isis-remote-lfa`, `--isis-ti-lfa link|node|off`, `--isis-flex-algorithm 128,igp|delay|te,priority=N,advertise,exclude=G+G,include-any=G+G,include-all=G+G`, `--isis-flex-sid <prefix>=<algorithm>:<index>`, `--isis-admin-groups G+G`, `--isis-te-metric`, `--isis-delay` and `--isis-srlg N+N`.
 
 ## Show commands and REST
 
@@ -203,7 +253,8 @@ commit
 |---|---|
 | `show isis neighbor` | `GET /v1/isis/neighbors` |
 | `show isis interface` | `GET /v1/isis/interfaces` |
-| (REST only) | `GET /v1/isis/database`, `GET /v1/isis/routes`, `GET /v1/isis/status`, `GET /v1/isis/segment-routing` |
+| `show isis segment-routing` | `GET /v1/isis/segment-routing` |
+| (REST only) | `GET /v1/isis/database`, `GET /v1/isis/routes`, `GET /v1/isis/status` |
 
 A database row has the LSP ID, level, sequence number, checksum and remaining lifetime. A route row has the prefix, level, metric and next hops. `show route` lists the installed routes with source `isis`.
 
@@ -211,4 +262,4 @@ A neighbour row has the system ID, hostname, interface, level, state (`Down`, `I
 
 ## Verification notes
 
-`nos-e2e` group `isis-ext` proves against FRR 10.7.1: MD5 authentication and key rollover, BFD teardown for IPv4 and IPv6, graceful restart of NOS (restarter side), multi-topology, and segment routing at level 2 (Prefix-SIDs, Adj-SIDs, labelled forwarding, the lowest-system-ID conflict rule, SR off). It proves LFA, remote LFA by IP-in-IP and remote LFA by SR tunnel on rings of NOS routers. FRR has no HMAC-SHA, sends no BFD-Enabled TLV and has no IS-IS graceful restart, so HMAC-SHA, the RFC 6213 gate and the helper side are covered by unit tests only. The SR phase runs level 2 only: FRR mishandles its own Prefix-SID when NOS re-advertises it from level 1 into level 2. Group `isis` runs FRR `isisd` against NOS on a docker network and on a veth: all level combinations, DIS in both directions, area mismatch, padding, the three-way handshake and the hold timer. `isis-frr-routes` and `isis-frr-lsp` prove the routes and the LSP handling against FRR: ECMP over a LAN and a veth, IPv4 and IPv6, levels, FRR's narrow metrics, the distance, redistribution, the overload bit and FRR's restart. Route leaking, the attached bit and the transit rule of the overload bit are covered by unit tests only: one FRR is one system. The multicast groups `01:80:C2:00:00:14`, `01:80:C2:00:00:15` and `09:00:2B:00:00:05` are the ones FRR uses; a Linux bridge forwards them. See [e2e phases](../e2e-phases.md).
+`nos-e2e` group `isis-ext` proves against FRR 10.7.1: MD5 authentication and key rollover, BFD teardown for IPv4 and IPv6, graceful restart of NOS (restarter side), multi-topology, and segment routing at level 2 (Prefix-SIDs, Adj-SIDs, labelled forwarding, the lowest-system-ID conflict rule, SR off). It proves LFA, remote LFA by IP-in-IP, remote LFA by SR tunnel and TI-LFA (IPv4 and IPv6 in MT 2, a broadcast and a point-to-point primary) on rings of NOS routers. In group `isis`, `isis-flex-algo-frr` proves a flexible algorithm with FRR as one of four routers, in level 1: the same definition wins and both compute the same paths. The `te` and `delay` metrics, node protection and SRLG are covered by unit tests only. FRR has no HMAC-SHA, sends no BFD-Enabled TLV and has no IS-IS graceful restart, so HMAC-SHA, the RFC 6213 gate and the helper side are covered by unit tests only. The SR phase runs level 2 only: FRR mishandles its own Prefix-SID when NOS re-advertises it from level 1 into level 2. Group `isis` runs FRR `isisd` against NOS on a docker network and on a veth: all level combinations, DIS in both directions, area mismatch, padding, the three-way handshake and the hold timer. `isis-frr-routes` and `isis-frr-lsp` prove the routes and the LSP handling against FRR: ECMP over a LAN and a veth, IPv4 and IPv6, levels, FRR's narrow metrics, the distance, redistribution, the overload bit and FRR's restart. Route leaking, the attached bit and the transit rule of the overload bit are covered by unit tests only: one FRR is one system. The multicast groups `01:80:C2:00:00:14`, `01:80:C2:00:00:15` and `09:00:2B:00:00:05` are the ones FRR uses; a Linux bridge forwards them. See [e2e phases](../e2e-phases.md).

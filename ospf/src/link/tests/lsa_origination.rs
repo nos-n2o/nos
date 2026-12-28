@@ -2676,6 +2676,8 @@ async fn flex_algorithm_is_advertised_and_withdrawn_with_its_definition() {
     }
     manager.originate_router_lsas(rid).await;
     assert_eq!(labels(manager.ilm_routes(&[]).await), [16001]);
+    // #2060: nor is it announced (RFC 9350 §5.3).
+    assert_eq!(manager.sr_summary().await.algorithms[0].algorithms, vec![0]);
 }
 
 /// #1439: `instance_summary` of a fresh manager, then with two areas (one an

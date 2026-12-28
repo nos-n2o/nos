@@ -3,7 +3,9 @@
 //! conflict rule, the per-hop label rule of section 2.1.1.3, the dynamic
 //! Adj-SID labels and the ILM `nos-ribd` installs.
 //!
-//! `ponytail:` algorithm 0 only; first SRGB range only (ceiling: an index
+//! The flexible algorithms (RFC 9350) add their Prefix-SIDs and definitions.
+//!
+//! `ponytail:` first SRGB range only (ceiling: an index
 //! past the first range has no label); no explicit-null egress entries
 //! (labels 0/2 in the ILM; ceiling: a neighbour that pushes explicit null
 //! toward our SID); no SR Local Block, SRMS or TLV 149/150.
@@ -13,10 +15,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use ipnet::IpNet;
-use nos_proto::schema::IsisPrefixSid;
+use nos_proto::schema::{FlexAlgorithm, FlexMetricType, IsisPrefixSid};
 use nos_proto::{
-    IlmRoute, IsisAdjSidSummary, IsisLevel, IsisPrefixSidSummary, IsisSrSummary, IsisSrgb, NextHop,
+    IlmRoute, IsisAdjSidSummary, IsisFlexDefinition, IsisFlexSid, IsisLevel, IsisPrefixSidSummary,
+    IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop,
 };
+use nos_spf::flex::{self, Fad};
 use tracing::debug;
 
 use crate::lsdb::Lsdb;
@@ -39,12 +43,22 @@ const MAX_LABEL: u32 = 1_048_574;
 pub struct SrDb {
     /// Each router's first SRGB range `(first label, size)`.
     pub srgb: BTreeMap<SystemId, (u32, u32)>,
-    /// Every algorithm-0 Prefix-SID: `(topology, prefix)` to its advertisers.
+    /// Every Prefix-SID: `(topology, prefix, algorithm)` to its advertisers.
     /// Topology 0 is TLVs 135 and 236, [`MT_IPV6`] is TLV 237.
-    pub prefix_sids: BTreeMap<(u16, IpNet), Vec<(SystemId, PrefixSid)>>,
-    /// Every Adj-SID and LAN-Adj-SID: advertiser, TLV 22/222 neighbour, SID.
-    pub adj_sids: Vec<(SystemId, LanId, AdjSid)>,
+    pub prefix_sids: BTreeMap<(u16, IpNet, u8), Vec<(SystemId, PrefixSid)>>,
+    /// Each router's Adj-SIDs and LAN-Adj-SIDs: topology (TLV 22 or 222),
+    /// neighbour, SID.
+    pub adj_sids: BTreeMap<SystemId, Vec<(u16, LanId, AdjSid)>>,
+    /// The SR-Algorithms each router announces.
+    pub algorithms: BTreeMap<SystemId, Vec<u8>>,
+    /// The flexible algorithm definitions each router advertises, one per
+    /// algorithm.
+    pub fads: BTreeMap<SystemId, Vec<Fad>>,
 }
+
+/// The Prefix-SIDs that hold: `(prefix, algorithm)` to the winning
+/// advertiser and its SID.
+pub type Sids = BTreeMap<(IpNet, u8), (SystemId, PrefixSid)>;
 
 /// Two advertisements that cannot both hold (RFC 8667 section 2.1: the
 /// lowest system ID wins, the other is ignored).
@@ -91,6 +105,16 @@ impl SrDb {
                         {
                             out.srgb.entry(from).or_insert(range);
                         }
+                        if let Some(a) = c.sr_algorithms() {
+                            out.algorithms.entry(from).or_insert(a);
+                        }
+                        let own = out.fads.entry(from).or_default();
+                        for f in c.fads() {
+                            match own.iter_mut().find(|o| o.algorithm == f.algorithm) {
+                                Some(o) => packet::merge_fad(o, f),
+                                None => own.push(f),
+                            }
+                        }
                     }
                     Tlv::ExtendedIpReach(r) => {
                         for x in r {
@@ -107,18 +131,24 @@ impl SrDb {
                             out.add(MT_IPV6, IpNet::V6(x.prefix), from, &x.sub_tlvs);
                         }
                     }
-                    Tlv::ExtendedIsReach(r) | Tlv::MtIsReach(MT_IPV6, r) => {
-                        out.adj_sids.extend(r.iter().flat_map(|x| {
-                            packet::adj_sids(&x.sub_tlvs)
-                                .into_iter()
-                                .map(move |s| (from, x.neighbor, s))
-                        }));
-                    }
+                    Tlv::ExtendedIsReach(r) => out.add_adj(0, from, r),
+                    Tlv::MtIsReach(MT_IPV6, r) => out.add_adj(MT_IPV6, from, r),
                     _ => {}
                 }
             }
         }
+        out.fads.retain(|_, f| !f.is_empty());
         out
+    }
+
+    fn add_adj(&mut self, mt: u16, from: SystemId, reach: &[packet::IsReach]) {
+        for x in reach {
+            let sids = packet::adj_sids(&x.sub_tlvs);
+            if !sids.is_empty() {
+                let own = self.adj_sids.entry(from).or_default();
+                own.extend(sids.into_iter().map(|s| (mt, x.neighbor, s)));
+            }
+        }
     }
 
     fn add(&mut self, mt: u16, prefix: IpNet, from: SystemId, sub: &[u8]) {
@@ -130,12 +160,12 @@ impl SrDb {
             debug!(%prefix, advertiser = %from, "isis prefix-sid ignored: bad V/L flags or length");
         }
         for s in sids {
-            if s.algorithm != 0 {
+            if (1..128).contains(&s.algorithm) {
                 debug!(%prefix, advertiser = %from, algorithm = s.algorithm, "isis prefix-sid ignored: unknown algorithm");
                 continue;
             }
             self.prefix_sids
-                .entry((mt, prefix))
+                .entry((mt, prefix, s.algorithm))
                 .or_default()
                 .push((from, s));
         }
@@ -183,17 +213,18 @@ impl SrDb {
     /// The Prefix-SIDs of topology `mt` for the families `(v4, v6)` that
     /// hold, from `reachable` advertisers only. Same prefix, different SIDs:
     /// the lowest system ID wins; same SID, different prefixes: the lowest
-    /// system ID (then the lowest prefix) wins. The losers are returned.
+    /// system ID (then the lowest prefix, then the lowest algorithm) wins:
+    /// all algorithms share one SRGB. The losers are returned.
     #[must_use]
     pub fn resolve(
         &self,
         mt: u16,
         families: (bool, bool),
         reachable: impl Fn(SystemId) -> bool,
-    ) -> (BTreeMap<IpNet, (SystemId, PrefixSid)>, Vec<Conflict>) {
+    ) -> (Sids, Vec<Conflict>) {
         let mut conflicts = Vec::new();
-        let mut by_prefix: BTreeMap<IpNet, (SystemId, PrefixSid)> = BTreeMap::new();
-        for ((m, p), ads) in &self.prefix_sids {
+        let mut by_prefix = Sids::new();
+        for ((m, p, algorithm), ads) in &self.prefix_sids {
             let fam = if p.addr().is_ipv4() {
                 families.0
             } else {
@@ -219,9 +250,9 @@ impl SrDb {
                     });
                 }
             }
-            by_prefix.insert(*p, (w, ws));
+            by_prefix.insert((*p, *algorithm), (w, ws));
         }
-        let mut order: Vec<(SystemId, IpNet)> =
+        let mut order: Vec<(SystemId, (IpNet, u8))> =
             by_prefix.iter().map(|(p, (s, _))| (*s, *p)).collect();
         order.sort();
         let mut owner: BTreeMap<(bool, u32), (SystemId, IpNet)> = BTreeMap::new();
@@ -231,7 +262,7 @@ impl SrDb {
                 Some(&(ws, wp)) => {
                     by_prefix.remove(&p);
                     conflicts.push(Conflict {
-                        prefix: p,
+                        prefix: p.0,
                         value: key.1,
                         loser: s,
                         winner: ws,
@@ -239,7 +270,7 @@ impl SrDb {
                     });
                 }
                 None => {
-                    owner.insert(key, (s, p));
+                    owner.insert(key, (s, p.0));
                 }
             }
         }
@@ -247,20 +278,50 @@ impl SrDb {
     }
 }
 
-/// The RFC 8667 flags of a Prefix-SID we originate.
+/// The Prefix-SIDs we originate for one configured prefix: algorithm 0, then
+/// each flexible algorithm.
 #[must_use]
-pub fn own_prefix_sid(c: &IsisPrefixSid) -> PrefixSid {
-    let mut flags = sr::PREFIX_N;
-    if c.no_php {
-        flags |= sr::PREFIX_P;
-    }
-    if c.explicit_null {
-        flags |= sr::PREFIX_E;
-    }
-    PrefixSid {
-        flags,
-        algorithm: 0,
-        sid: SidLabel::Index(c.index),
+pub fn own_prefix_sids(c: &IsisPrefixSid) -> Vec<PrefixSid> {
+    let mk = |algorithm, index, no_php, explicit_null| {
+        let mut flags = sr::PREFIX_N;
+        if no_php {
+            flags |= sr::PREFIX_P;
+        }
+        if explicit_null {
+            flags |= sr::PREFIX_E;
+        }
+        PrefixSid {
+            flags,
+            algorithm,
+            sid: SidLabel::Index(index),
+        }
+    };
+    std::iter::once(mk(0, c.index, c.no_php, c.explicit_null))
+        .chain(
+            c.flex_sids
+                .iter()
+                .map(|f| mk(f.algorithm, f.index, f.no_php, f.explicit_null)),
+        )
+        .collect()
+}
+
+/// The FAD (RFC 9350 section 5.1) of one configured flexible algorithm.
+#[must_use]
+pub fn own_fad(a: &FlexAlgorithm) -> Fad {
+    Fad {
+        algorithm: a.id,
+        metric_type: match a.metric_type {
+            FlexMetricType::Igp => flex::FAD_METRIC_IGP,
+            FlexMetricType::Delay => flex::FAD_METRIC_DELAY,
+            FlexMetricType::Te => flex::FAD_METRIC_TE,
+        },
+        calc_type: 0,
+        priority: a.priority(),
+        exclude: flex::groups_to_words(&a.exclude_admin_groups),
+        include_any: flex::groups_to_words(&a.include_any_admin_groups),
+        include_all: flex::groups_to_words(&a.include_all_admin_groups),
+        flags: Vec::new(),
+        unsupported: false,
     }
 }
 
@@ -297,7 +358,8 @@ impl AdjLabels {
 /// One Adj-SID pop entry: label, the neighbour's address and ifindex.
 pub type AdjPop = (u32, IpAddr, u32);
 
-/// The ILM (RFC 8660): an egress entry (pop, then IP) per own SID, a swap
+/// The ILM (RFC 8660): an egress entry (pop, then IP) per own SID of
+/// algorithm 0 and of the flexible algorithms in `active`, a swap
 /// or PHP pop per labelled route (`incoming = our SRGB base + index`, the
 /// route's per-hop stacks out, the first route of a label wins) and a pop
 /// toward the neighbour per Adj-SID.
@@ -305,6 +367,7 @@ pub type AdjPop = (u32, IpAddr, u32);
 pub fn ilm(
     srgb: (u32, u32),
     own: &[IsisPrefixSid],
+    active: &[u8],
     routes: &[crate::spf::Route],
     adjs: &[AdjPop],
 ) -> Vec<IlmRoute> {
@@ -314,8 +377,11 @@ pub fn ilm(
         SidLabel::Index(i) => (i < size).then(|| base + i),
     };
     let mut out: BTreeMap<u32, Vec<NextHop>> = BTreeMap::new();
-    for s in own {
-        if let Some(l) = in_label(SidLabel::Index(s.index)) {
+    for s in own.iter().flat_map(own_prefix_sids) {
+        if s.algorithm != 0 && !active.contains(&s.algorithm) {
+            continue;
+        }
+        if let Some(l) = in_label(s.sid) {
             out.insert(l, Vec::new());
         }
     }
@@ -360,11 +426,38 @@ fn letters(flags: u8, names: &[(u8, char)]) -> String {
 }
 
 /// `GET /v1/isis/segment-routing`: every router's SRGB, Prefix-SID and
-/// Adj-SID of both levels (ours included: our LSPs are in the LSDB).
+/// Adj-SID of both levels (ours included: our LSPs are in the LSDB), the
+/// algorithms each announces and the flexible algorithm definitions;
+/// `winners` is the originator of the winning one per algorithm and level.
 #[must_use]
-pub fn summary(dbs: &[SrDb; 2]) -> IsisSrSummary {
+#[allow(clippy::too_many_lines, reason = "one linear pass over the state")]
+pub fn summary(dbs: &[SrDb; 2], winners: &[BTreeMap<u8, SystemId>; 2]) -> IsisSrSummary {
     let mut out = IsisSrSummary::default();
-    for (db, level) in dbs.iter().zip([IsisLevel::L1, IsisLevel::L2]) {
+    for ((db, level), winners) in dbs.iter().zip([IsisLevel::L1, IsisLevel::L2]).zip(winners) {
+        for (s, a) in &db.algorithms {
+            out.algorithms.push(IsisSrAlgorithms {
+                system_id: s.to_string(),
+                level,
+                algorithms: a.clone(),
+            });
+        }
+        for (s, f) in db
+            .fads
+            .iter()
+            .flat_map(|(s, f)| f.iter().map(move |f| (s, f)))
+        {
+            out.flex_definitions.push(IsisFlexDefinition {
+                system_id: s.to_string(),
+                level,
+                algorithm: f.algorithm,
+                metric_type: f.metric_type,
+                priority: f.priority,
+                exclude_admin_groups: flex::words_to_groups(&f.exclude),
+                include_any_admin_groups: flex::words_to_groups(&f.include_any),
+                include_all_admin_groups: flex::words_to_groups(&f.include_all),
+                winning: winners.get(&f.algorithm) == Some(s),
+            });
+        }
         for (s, &(base, size)) in &db.srgb {
             out.srgb.push(IsisSrgb {
                 system_id: s.to_string(),
@@ -374,12 +467,24 @@ pub fn summary(dbs: &[SrDb; 2]) -> IsisSrSummary {
             });
         }
         let mut seen = BTreeSet::new();
-        for ((_, p), ads) in &db.prefix_sids {
+        for ((_, p, algorithm), ads) in &db.prefix_sids {
             for (s, sid) in ads {
-                if !seen.insert((*p, *s, sid_key(sid.sid))) {
+                if !seen.insert((*p, *algorithm, *s, sid_key(sid.sid))) {
                     continue;
                 }
                 let (absolute, value) = sid_key(sid.sid);
+                if *algorithm != 0 {
+                    out.flex_sids.push(IsisFlexSid {
+                        system_id: s.to_string(),
+                        level,
+                        algorithm: *algorithm,
+                        prefix: p.to_string(),
+                        value,
+                        absolute,
+                        label: db.label_in(*s, sid.sid),
+                    });
+                    continue;
+                }
                 out.prefix_sids.push(IsisPrefixSidSummary {
                     system_id: s.to_string(),
                     level,
@@ -401,7 +506,11 @@ pub fn summary(dbs: &[SrDb; 2]) -> IsisSrSummary {
                 });
             }
         }
-        for (s, n, a) in &db.adj_sids {
+        for (s, (_, n, a)) in db
+            .adj_sids
+            .iter()
+            .flat_map(|(s, v)| v.iter().map(move |x| (s, x)))
+        {
             out.adj_sids.push(IsisAdjSidSummary {
                 system_id: s.to_string(),
                 level,
@@ -494,7 +603,7 @@ mod tests {
     #[test]
     fn the_lsdb_gives_srgbs_prefix_sids_and_adj_sids() {
         let unknown_algo = PrefixSid {
-            algorithm: 128,
+            algorithm: 1,
             ..psid(sr::PREFIX_N, 9)
         };
         let mut bad_vl = psid(sr::PREFIX_N, 9).encode();
@@ -551,24 +660,24 @@ mod tests {
         ]);
         let sr = SrDb::from_lsdb(&db);
         assert_eq!(sr.srgb, BTreeMap::from([(sid(2), (16000, 8000))]));
-        let keys: Vec<(u16, String)> = sr
+        let keys: Vec<(u16, String, u8)> = sr
             .prefix_sids
             .keys()
-            .map(|(m, p)| (*m, p.to_string()))
+            .map(|(m, p, a)| (*m, p.to_string(), *a))
             .collect();
         assert_eq!(
             keys,
             vec![
-                (0, "10.0.0.2/32".into()),
-                (0, "2001:db8::2/128".into()),
-                (MT_IPV6, "2001:db8::22/128".into()),
+                (0, "10.0.0.2/32".into(), 0),
+                (0, "2001:db8::2/128".into(), 0),
+                (MT_IPV6, "2001:db8::22/128".into(), 0),
             ]
         );
         // The IPv6 SID decodes as an index.
-        let v6 = &sr.prefix_sids[&(0, "2001:db8::2/128".parse().unwrap())];
+        let v6 = &sr.prefix_sids[&(0, "2001:db8::2/128".parse().unwrap(), 0)];
         assert_eq!(v6, &vec![(sid(2), psid(sr::PREFIX_N, 12))]);
         assert_eq!(sr.adj_sids.len(), 1);
-        assert_eq!(sr.adj_sids[0].2.sid, SidLabel::Label(24000));
+        assert_eq!(sr.adj_sids[&sid(2)][0].2.sid, SidLabel::Label(24000));
         assert_eq!(sr.label_in(sid(2), SidLabel::Index(5)), Some(16005));
         assert_eq!(sr.label_in(sid(2), SidLabel::Index(8000)), None);
         assert_eq!(sr.label_in(sid(3), SidLabel::Index(5)), None);
@@ -579,7 +688,7 @@ mod tests {
         let mut db = SrDb::default();
         for (p, s, x) in ads {
             db.prefix_sids
-                .entry((0, p.parse().unwrap()))
+                .entry((0, p.parse().unwrap(), x.algorithm))
                 .or_default()
                 .push((sid(*s), *x));
         }
@@ -605,7 +714,7 @@ mod tests {
         let (sids, conflicts) = db.resolve(0, (true, false), |s| s != sid(9));
         let got: Vec<(String, u8, SidLabel)> = sids
             .iter()
-            .map(|(p, (s, x))| (p.to_string(), s.0[5], x.sid))
+            .map(|((p, _), (s, x))| (p.to_string(), s.0[5], x.sid))
             .collect();
         assert_eq!(
             got,
@@ -637,6 +746,35 @@ mod tests {
         // Another topology or family sees nothing.
         assert!(db.resolve(MT_IPV6, (true, true), |_| true).0.is_empty());
         assert_eq!(db.resolve(0, (false, true), |_| true).0.len(), 1);
+    }
+
+    /// One SRGB for every algorithm: a flexible SID with the index of an SPF
+    /// SID is a conflict too, but two algorithms of one prefix are not.
+    #[test]
+    fn a_conflict_crosses_the_algorithms() {
+        let n = sr::PREFIX_N;
+        let flex = |index| PrefixSid {
+            algorithm: 128,
+            ..psid(n, index)
+        };
+        let db = with(&[
+            ("10.0.0.1/32", 1, psid(n, 1)),
+            ("10.0.0.1/32", 1, flex(101)),
+            ("10.0.0.2/32", 2, psid(n, 2)),
+            ("10.0.0.2/32", 2, flex(1)),
+        ]);
+        let (sids, conflicts) = db.resolve(0, (true, false), |_| true);
+        let got: Vec<_> = sids.keys().map(|(p, a)| (p.to_string(), *a)).collect();
+        assert_eq!(
+            got,
+            [
+                ("10.0.0.1/32".to_string(), 0),
+                ("10.0.0.1/32".into(), 128),
+                ("10.0.0.2/32".into(), 0)
+            ]
+        );
+        assert_eq!((conflicts.len(), conflicts[0].value), (1, 1));
+        assert_eq!((conflicts[0].loser, conflicts[0].winner), (sid(2), sid(1)));
     }
 
     #[test]
@@ -679,15 +817,16 @@ mod tests {
             index: 4,
             no_php: true,
             explicit_null: true,
+            flex_sids: vec![],
         };
-        let own = own_prefix_sid(&c);
+        let own = own_prefix_sids(&c)[0];
         assert_eq!(own.flags, sr::PREFIX_N | sr::PREFIX_P | sr::PREFIX_E);
         assert_eq!(own.sid, SidLabel::Index(4));
-        let plain = own_prefix_sid(&IsisPrefixSid {
+        let plain = own_prefix_sids(&IsisPrefixSid {
             no_php: false,
             explicit_null: false,
             ..c
-        });
+        })[0];
         assert_eq!(plain.flags, sr::PREFIX_N);
         let all = sr::PREFIX_R | sr::PREFIX_N | sr::PREFIX_P;
         assert_eq!(leaked_prefix_sid(own).flags, all);
@@ -736,6 +875,7 @@ mod tests {
             index: 1,
             no_php: false,
             explicit_null: false,
+            flex_sids: vec![],
         }];
         let routes = [
             // ECMP swap.
@@ -772,7 +912,7 @@ mod tests {
             labels,
         };
         assert_eq!(
-            ilm((16000, 100), &own, &routes, &adjs),
+            ilm((16000, 100), &own, &[], &routes, &adjs),
             vec![
                 IlmRoute {
                     label: 16001,
@@ -805,20 +945,23 @@ mod tests {
     fn the_summary_lists_both_levels() {
         let mut db = with(&[("10.0.0.2/32", 2, psid(sr::PREFIX_N | sr::PREFIX_P, 2))]);
         db.srgb.insert(sid(2), (16000, 8000));
-        db.adj_sids.push((
+        db.adj_sids.insert(
             sid(2),
-            LanId {
-                system_id: sid(1),
-                pseudonode: 7,
-            },
-            AdjSid {
-                flags: sr::ADJ_F | sr::ADJ_V | sr::ADJ_L,
-                weight: 0,
-                neighbor: Some(sid(3)),
-                sid: SidLabel::Label(24001),
-            },
-        ));
-        let s = summary(&[SrDb::default(), db]);
+            vec![(
+                0,
+                LanId {
+                    system_id: sid(1),
+                    pseudonode: 7,
+                },
+                AdjSid {
+                    flags: sr::ADJ_F | sr::ADJ_V | sr::ADJ_L,
+                    weight: 0,
+                    neighbor: Some(sid(3)),
+                    sid: SidLabel::Label(24001),
+                },
+            )],
+        );
+        let s = summary(&[SrDb::default(), db], &Default::default());
         assert_eq!(
             s.srgb,
             vec![IsisSrgb {

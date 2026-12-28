@@ -52,8 +52,8 @@ cls_u32 bfd,bgp-bfd,bfd-unsolicited,bfd-echo,bfd-echo-unaffiliated,micro-bfd,osp
 act_sample acl,sflow
 psample acl,sflow
 macsec macsec
-mpls_router vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,mpls-ilm,ospf-sr,isis-sr-frr,isis-remote-lfa-sr
-mpls_iptunnel vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,ospf-sr,isis-sr-frr,isis-remote-lfa-sr
+mpls_router vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,mpls-ilm,ospf-sr,isis-sr-frr,isis-remote-lfa-sr,isis-ti-lfa,isis-flex-algo-frr,ospfv3-ti-lfa
+mpls_iptunnel vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,ospf-sr,isis-sr-frr,isis-remote-lfa-sr,isis-ti-lfa,isis-flex-algo-frr,ospfv3-ti-lfa
 '
 # NOS_E2E_PREFLIGHT_ASSUME_MISSING="m1 m2" pretends those are absent (tests).
 mods=$(echo "$table" | awk 'NF { print $1 }')

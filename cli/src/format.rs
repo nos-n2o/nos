@@ -2620,6 +2620,92 @@ pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSum
     sanitize(&lines.join("\n")).into_owned()
 }
 
+/// `show isis segment-routing` (#2060): the lines of
+/// `render_ospf_segment_routing`, by system ID and level.
+pub fn render_isis_segment_routing(instance: &str, sr: &nos_proto::IsisSrSummary) -> String {
+    let dash = |l: Option<u32>| l.map_or_else(|| "-".to_string(), |l| l.to_string());
+    let kind = |absolute: bool| if absolute { "label" } else { "index" };
+    let list = |g: &[u32]| g.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let mut lines = vec![format!("isis instance {instance}:")];
+    for s in &sr.srgb {
+        lines.push(format!(
+            "  srgb {} system {} range {}-{}",
+            s.level,
+            s.system_id,
+            s.base,
+            s.base + s.size.saturating_sub(1)
+        ));
+    }
+    for p in &sr.prefix_sids {
+        lines.push(format!(
+            "  prefix-sid {} system {} prefix {} {} {} label {}",
+            p.level,
+            p.system_id,
+            p.prefix,
+            kind(p.absolute),
+            p.value,
+            dash(p.label),
+        ));
+    }
+    for a in &sr.algorithms {
+        let algorithms: Vec<u32> = a.algorithms.iter().map(|a| u32::from(*a)).collect();
+        lines.push(format!(
+            "  algorithms {} system {}: {}",
+            a.level,
+            a.system_id,
+            list(&algorithms)
+        ));
+    }
+    for f in &sr.flex_definitions {
+        let metric = match f.metric_type {
+            0 => "igp",
+            1 => "delay",
+            2 => "te",
+            _ => "unknown",
+        };
+        lines.push(format!(
+            "  flex-algo {} {} system {} metric {metric} priority {} exclude [{}] include-any [{}] include-all [{}]{}",
+            f.algorithm,
+            f.level,
+            f.system_id,
+            f.priority,
+            list(&f.exclude_admin_groups),
+            list(&f.include_any_admin_groups),
+            list(&f.include_all_admin_groups),
+            if f.winning { " winning" } else { "" },
+        ));
+    }
+    for p in &sr.flex_sids {
+        lines.push(format!(
+            "  flex-sid algorithm {} {} system {} prefix {} {} {} label {}",
+            p.algorithm,
+            p.level,
+            p.system_id,
+            p.prefix,
+            kind(p.absolute),
+            p.value,
+            dash(p.label),
+        ));
+    }
+    for a in &sr.adj_sids {
+        lines.push(format!(
+            "  adj-sid {} system {} neighbor {} lan-neighbor {} label {}",
+            a.level,
+            a.system_id,
+            a.neighbor,
+            a.lan_neighbor.as_deref().unwrap_or("-"),
+            a.label
+        ));
+    }
+    if lines.len() == 1 {
+        lines[0] = none(
+            Some(&format!("isis instance {instance}")),
+            "segment routing state",
+        );
+    }
+    sanitize(&lines.join("\n")).into_owned()
+}
+
 /// `show ospf segment-routing` (#1382): one line per SRGB, Prefix-SID and
 /// Adj-SID.
 pub fn render_ospf_segment_routing(instance: &str, sr: &nos_proto::SrSummary) -> String {
@@ -4104,6 +4190,79 @@ mod tests {
         }
         assert!(
             render_ospfv3_segment_routing("o1", &nos_proto::Ospfv3SrSummary::default())
+                .contains("no segment routing")
+        );
+    }
+
+    #[test]
+    fn isis_segment_routing_lines() {
+        let system_id = || "0000.0000.0001".to_string();
+        let level = nos_proto::IsisLevel::L2;
+        let sr = nos_proto::IsisSrSummary {
+            srgb: vec![nos_proto::IsisSrgb {
+                system_id: system_id(),
+                level,
+                base: 16000,
+                size: 8000,
+            }],
+            prefix_sids: vec![nos_proto::IsisPrefixSidSummary {
+                system_id: system_id(),
+                level,
+                prefix: "10.0.0.1/32".into(),
+                value: 1,
+                absolute: false,
+                flags: "N".into(),
+                label: Some(16001),
+            }],
+            adj_sids: vec![nos_proto::IsisAdjSidSummary {
+                system_id: system_id(),
+                level,
+                neighbor: "0000.0000.0002.00".into(),
+                lan_neighbor: None,
+                label: 24000,
+                flags: "VL".into(),
+            }],
+            algorithms: vec![nos_proto::IsisSrAlgorithms {
+                system_id: system_id(),
+                level,
+                algorithms: vec![0, 128],
+            }],
+            flex_definitions: vec![nos_proto::IsisFlexDefinition {
+                system_id: system_id(),
+                level,
+                algorithm: 128,
+                metric_type: 2,
+                priority: 7,
+                exclude_admin_groups: vec![1, 3],
+                include_any_admin_groups: vec![],
+                include_all_admin_groups: vec![],
+                winning: true,
+            }],
+            flex_sids: vec![nos_proto::IsisFlexSid {
+                system_id: system_id(),
+                level,
+                algorithm: 128,
+                prefix: "2001:db8::1/128".into(),
+                value: 101,
+                absolute: true,
+                label: None,
+            }],
+        };
+        let l = level.to_string();
+        let out = render_isis_segment_routing("i1", &sr);
+        for want in [
+            "isis instance i1:".to_string(),
+            format!("srgb {l} system 0000.0000.0001 range 16000-23999"),
+            format!("prefix-sid {l} system 0000.0000.0001 prefix 10.0.0.1/32 index 1 label 16001"),
+            format!("algorithms {l} system 0000.0000.0001: 0,128"),
+            format!("flex-algo 128 {l} system 0000.0000.0001 metric te priority 7 exclude [1,3] include-any [] include-all [] winning"),
+            format!("flex-sid algorithm 128 {l} system 0000.0000.0001 prefix 2001:db8::1/128 label 101 label -"),
+            format!("adj-sid {l} system 0000.0000.0001 neighbor 0000.0000.0002.00 lan-neighbor - label 24000"),
+        ] {
+            assert!(out.contains(&want), "{want}: {out}");
+        }
+        assert!(
+            render_isis_segment_routing("i1", &nos_proto::IsisSrSummary::default())
                 .contains("no segment routing")
         );
     }

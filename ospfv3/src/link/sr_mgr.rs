@@ -49,6 +49,22 @@ impl LinkManager {
             && self.sr.lock().unwrap().enabled()
     }
 
+    /// The shared risk link groups of our links, by interface id, for TI-LFA.
+    pub(super) async fn srlg_by_interface(&self, settings: &SrSettings) -> Vec<(u32, Vec<u32>)> {
+        if settings.srlg.is_empty() {
+            return Vec::new();
+        }
+        self.links
+            .lock()
+            .await
+            .values()
+            .filter_map(|e| {
+                let groups = settings.srlg.get(&e.config.attach_point)?;
+                Some((e.config.interface_id, groups.clone()))
+            })
+            .collect()
+    }
+
     /// The Informational Capabilities this router's RI LSA carries.
     pub(super) fn ri_capabilities(&self) -> u32 {
         let mut caps = RI_CAP_GR_HELPER | RI_CAP_STUB_ROUTER;
@@ -133,12 +149,13 @@ impl LinkManager {
         for (area_id, store) in stores {
             let lsas = self.area_lsas(area_id, &store).await;
             let db = SrDb::from_lsas(&lsas);
+            let near = crate::spf::reachable_routers(root, &lsas);
             for algo in &algos {
-                match db.select_fad(*algo) {
+                match db.select_fad(&near, *algo) {
                     Ok((fad_router, fad)) => {
                         state.insert(*algo, Some(fad_router));
                         result.participating.insert(*algo);
-                        let mut routes = sr::compute_flex(root, &lsas, &db, *algo, &fad);
+                        let mut routes = sr::compute_flex(root, &lsas, &db, &fad);
                         for r in &mut routes {
                             r.area = area_id;
                         }
@@ -185,13 +202,15 @@ impl LinkManager {
     /// every area's LSDB, ours included (we hold our own LSAs).
     pub async fn sr_summary(&self) -> nos_proto::Ospfv3SrSummary {
         let stores: Vec<Arc<Mutex<Lsdb>>> = self.lsdbs.lock().await.values().cloned().collect();
+        let root = *self.router_id.lock().await;
         let mut dbs = Vec::new();
         for store in stores {
             // The AS-scope store's externals carry SIDs too; the one store is
             // folded into every area's view and the summary dedups.
             let mut lsas = store.lock().await.all();
+            let near = root.map_or_else(HashSet::new, |r| crate::spf::reachable_routers(r, &lsas));
             lsas.extend(self.as_lsdb.lock().await.all());
-            dbs.push(SrDb::from_lsas(&lsas));
+            dbs.push((SrDb::from_lsas(&lsas), near));
         }
         sr::summary(&dbs)
     }

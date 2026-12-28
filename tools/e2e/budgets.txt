@@ -103,6 +103,7 @@ ospfv3-vlan-nexthop-move 90
 ospf-forged-lsa 110
 ospf-remote-lfa 160
 ospf-ti-lfa 110
+ospfv3-ti-lfa 150
 ospf-flex-algo 100
 ospfv3-sr 100
 pki 110
@@ -121,6 +122,7 @@ isis-frr-p2p 90
 isis-frr-holdtimer 90
 isis-frr-routes 120
 isis-frr-lsp 120
+isis-flex-algo-frr 150
 isis-auth-frr 120
 isis-bfd-frr 180
 isis-gr-frr 90
@@ -128,6 +130,7 @@ isis-sr-frr 150
 isis-lfa 130
 isis-remote-lfa 120
 isis-remote-lfa-sr 160
+isis-ti-lfa 150
 vrrp 80
 mroute 150
 pim-ssm 90

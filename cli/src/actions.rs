@@ -463,6 +463,7 @@ async fn handle_text_action(
         | Resolved::ShowOspfv3SegmentRouting
         | Resolved::ShowIsisNeigh
         | Resolved::ShowIsisInterface
+        | Resolved::ShowIsisSegmentRouting
         | Resolved::ShowOspfv3Database { .. }
         | Resolved::ClearBgpSoftIn { .. }
         | Resolved::ClearBgpPeer { .. }
@@ -761,11 +762,26 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
             Outcome::Continue(mode)
         }
         Resolved::ShowIsisNeigh => {
-            show_isis(socket, watchdog_socket, true).await;
+            show_isis(
+                socket,
+                watchdog_socket,
+                &nos_proto::IsisRequest::GetNeighbors,
+            )
+            .await;
             Outcome::Continue(mode)
         }
         Resolved::ShowIsisInterface => {
-            show_isis(socket, watchdog_socket, false).await;
+            show_isis(
+                socket,
+                watchdog_socket,
+                &nos_proto::IsisRequest::GetInterfaces,
+            )
+            .await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowIsisSegmentRouting => {
+            let what = nos_proto::IsisRequest::GetSegmentRouting;
+            show_isis(socket, watchdog_socket, &what).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowOspfInstance => {
@@ -2776,9 +2792,9 @@ async fn show_ospf_interface(config_socket: &Path, watchdog_socket: &Path) {
     }
 }
 
-/// `show isis neighbor` / `show isis interface`: per instance, the adjacencies
-/// or the circuits.
-async fn show_isis(config_socket: &Path, watchdog_socket: &Path, neighbors: bool) {
+/// `show isis neighbor`, `interface` and `segment-routing`: per instance, what
+/// `what` asks for.
+async fn show_isis(config_socket: &Path, watchdog_socket: &Path, what: &nos_proto::IsisRequest) {
     let cfg = match client::fetch_running_config(config_socket).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -2798,15 +2814,26 @@ async fn show_isis(config_socket: &Path, watchdog_socket: &Path, neighbors: bool
         .await
         {
             Ok(Some(sock)) => {
-                println!("isis instance {}:", instance.name);
-                let r = if neighbors {
-                    isis_client::get_neighbors(&sock)
-                        .await
-                        .map(|n| emit(&n, &format::none(None, "isis neighbors")))
-                } else {
-                    isis_client::get_interfaces(&sock)
-                        .await
-                        .map(|i| emit(&i, &format::none(None, "isis interfaces running")))
+                let head = || println!("isis instance {}:", instance.name);
+                let r = match what {
+                    nos_proto::IsisRequest::GetSegmentRouting => {
+                        isis_client::get_segment_routing(&sock).await.map(|s| {
+                            let text = format::render_isis_segment_routing(&instance.name, &s);
+                            println!("{text}");
+                        })
+                    }
+                    nos_proto::IsisRequest::GetNeighbors => {
+                        head();
+                        isis_client::get_neighbors(&sock)
+                            .await
+                            .map(|n| emit(&n, &format::none(None, "isis neighbors")))
+                    }
+                    _ => {
+                        head();
+                        isis_client::get_interfaces(&sock)
+                            .await
+                            .map(|i| emit(&i, &format::none(None, "isis interfaces running")))
+                    }
                 };
                 if let Err(e) = r {
                     eprintln!("error: {}", format::sanitize(&e.to_string()));

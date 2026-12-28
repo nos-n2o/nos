@@ -711,7 +711,6 @@ impl LinkManager {
         let ext_prefixes = self.extended_prefixes.lock().unwrap().clone();
         let srgb = *self.srgb.lock().unwrap();
         let flex = self.flex_algos.lock().unwrap().clone();
-        let flex_ids: Vec<u8> = flex.iter().map(|a| a.id).collect();
         let fads: Vec<lsa::Fad> = flex
             .iter()
             .filter(|a| a.advertise_definition)
@@ -828,6 +827,7 @@ impl LinkManager {
                     links: router_links,
                 }),
             );
+            let flex_ids = announced_algorithms(local_router_id, &lsdb, &flex, &fads);
             // RFC 7770 Router Information, area scope (type 10) so it reaches
             // stub areas and NSSAs too. Helper is always on (RFC 3623).
             install_self_originated(
@@ -1198,6 +1198,8 @@ impl LinkManager {
                     virtual_links: &virtual_hops,
                     remote_lfa: false,
                     ti_lfa: None,
+                    budget: None,
+                    srlg: &[],
                     active_ranges: &[],
                     abr: false,
                 };
@@ -1443,6 +1445,30 @@ struct SourceView {
     own_asbrs: HashSet<Ipv4Addr>,
 }
 
+/// The configured flexible algorithms this router announces in one area: those
+/// whose winning definition it supports (RFC 9350 §5.3: without one it must
+/// not take part). Its own definitions `fads` count before they are in the
+/// LSDB.
+fn announced_algorithms(
+    root: Ipv4Addr,
+    lsdb: &Lsdb,
+    flex: &[nos_proto::FlexAlgorithm],
+    fads: &[lsa::Fad],
+) -> Vec<u8> {
+    if flex.is_empty() {
+        return Vec::new();
+    }
+    let lsas = lsdb.all();
+    let mut db = spf::SrDb::from_lsas(&lsas);
+    db.fads.insert(root, fads.to_vec());
+    let mut near = spf::reachable_routers(root, &lsas);
+    near.insert(root);
+    flex.iter()
+        .map(|a| a.id)
+        .filter(|&a| spf::select_fad(&db, &near, a).is_ok())
+        .collect()
+}
+
 /// The FAD (RFC 9350 §5.1) of one configured flexible algorithm.
 fn flex_fad(a: &nos_proto::FlexAlgorithm) -> lsa::Fad {
     lsa::Fad {
@@ -1458,6 +1484,6 @@ fn flex_fad(a: &nos_proto::FlexAlgorithm) -> lsa::Fad {
         include_any: lsa::groups_to_words(&a.include_any_admin_groups),
         include_all: lsa::groups_to_words(&a.include_all_admin_groups),
         flags: Vec::new(),
-        srlg: false,
+        unsupported: false,
     }
 }
