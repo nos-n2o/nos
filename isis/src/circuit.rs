@@ -22,7 +22,7 @@ use tokio::sync::watch;
 use tokio::time::sleep_until;
 use tracing::{debug, info, warn};
 
-use crate::adjacency::{Adjacencies, CircuitConfig, Event, Outcome, BFD_DOWN};
+use crate::adjacency::{p2p_hello_level, Adjacencies, CircuitConfig, Event, Outcome, BFD_DOWN};
 use crate::auth::{KeySet, LogLimit};
 use crate::engine::CircuitView;
 use crate::instance::EngineHandle;
@@ -492,7 +492,8 @@ impl Task {
             IsisNetworkType::PointToPoint => {
                 if now >= self.next_hello[0] {
                     self.send_hello(None);
-                    let secs = u64::from(self.spec.hello_interval[0]);
+                    let level = p2p_hello_level(self.spec.circuit_type);
+                    let secs = u64::from(self.spec.hello_interval[level_index(level)]);
                     self.next_hello[0] = self.pace(now, Duration::from_secs(secs));
                 }
             }
@@ -881,6 +882,31 @@ mod tests {
             gr_own: Own::Normal,
             ra_seen: false,
             t1: Duration::from_secs(3),
+        }
+    }
+
+    /// A point-to-point circuit sends at the interval its holding time is
+    /// computed from: level 2's on a level-2-only circuit.
+    #[test]
+    fn p2p_hellos_go_out_at_the_interval_the_holding_time_announces() {
+        for (circuit_type, secs) in [
+            (IsisType::Level2, 1),
+            (IsisType::Level1, 10),
+            (IsisType::Level1And2, 10),
+        ] {
+            let mut sp = spec(IsisNetworkType::PointToPoint);
+            sp.circuit_type = circuit_type;
+            sp.hello_interval = [10, 1];
+            let mut t = lan_task(sp);
+            let now = t.next_hello[0];
+            t.hello_due(now);
+            assert_eq!(t.next_hello[0], now + Duration::from_secs(secs));
+            let hold = t
+                .with_adj(|c| c.adj.as_ref()?.build_p2p_iih())
+                .flatten()
+                .unwrap()
+                .holding_time;
+            assert_eq!(u64::from(hold), 3 * secs);
         }
     }
 
