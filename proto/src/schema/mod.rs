@@ -79,6 +79,8 @@ pub mod sbfd;
 /// sFlow v5 agent settings (`SflowSettings`, #1800).
 pub mod sflow;
 pub mod spanning_tree;
+/// SR policies of a routing table (`TableSegmentRouting`, #2059).
+pub mod sr_policy;
 /// One static route (`StaticRoute`) of a static routing instance.
 pub mod static_route;
 /// A named set of static routes (`StaticRoutingInstance`) bound to a routing table.
@@ -196,6 +198,10 @@ pub use sflow::{
     SFLOW_RATE_DEFAULT, SFLOW_RATE_MAX,
 };
 pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, StpRegion};
+pub use sr_policy::{
+    SrCandidatePath, SrOnDemand, SrPolicy, SrSegment, SrSegmentList, SrWeightedList,
+    TableSegmentRouting,
+};
 pub use static_route::{StaticNextHop, StaticRoute};
 pub use static_routing_instance::StaticRoutingInstance;
 pub use stp_port_profile::{EdgePort, LinkType, StpPortMstInstance, StpPortProfile};

@@ -404,6 +404,15 @@ pub enum EventKind {
         /// The changes, oldest first.
         changes: Vec<RouteChange>,
     },
+    /// An SR policy of `nos-ribd` changed its active candidate path.
+    SrPolicyChanged {
+        /// The routing table.
+        table: String,
+        /// The policy name.
+        policy: String,
+        /// The preference of the active path; `None`: no valid path.
+        active_preference: Option<u32>,
+    },
 }
 
 /// One kernel route change inside a `RouteChangedBatch` (the fields of `RouteChanged`).

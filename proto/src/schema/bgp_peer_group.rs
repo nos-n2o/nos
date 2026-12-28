@@ -767,6 +767,14 @@ pub struct BgpPeerGroup {
     #[cli(topic = BgpPeerGroupSoftReconfigurationInbound)]
     pub soft_reconfiguration_inbound: bool,
 
+    /// Let the Color extended communities of this group's eBGP peers steer
+    /// their routes onto SR policies (#2059). iBGP and confederation peers
+    /// always do, and a colour set by our own import policy always counts.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupColorSteering)]
+    pub color_steering: bool,
+
     /// RFC 8326 sender side: tag every route exchanged with this group's
     /// eBGP peers with `GRACEFUL_SHUTDOWN` (65535:0) and demote what they send
     /// to `LOCAL_PREF` 0, so traffic drains before a `shutdown`. eBGP only
@@ -1399,6 +1407,7 @@ mod tests {
             maximum_prefix: crate::schema::BgpMaximumPrefix::default(),
             announce_rpki_state: false,
             soft_reconfiguration_inbound: false,
+            color_steering: false,
             graceful_shutdown: false,
             graceful_shutdown_receive_disabled: false,
             blackhole: None,

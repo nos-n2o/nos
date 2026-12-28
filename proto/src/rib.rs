@@ -182,8 +182,8 @@ pub struct NextHop {
 }
 
 /// First entry of a `NextHop.labels` that carries an `SRv6` SID instead of an
-/// MPLS stack: no 20-bit label can equal it. The four 32-bit words of the SID
-/// follow.
+/// MPLS stack: no 20-bit label can equal it. The four 32-bit words of each
+/// segment follow, the outer destination address first.
 // ponytail: the SID rides in `labels` so every hop key, group form and diff
 // of nos-ribd carries it for free; a real field when a hop needs both.
 pub const SRV6_LABEL_MARK: u32 = u32::MAX;
@@ -193,16 +193,10 @@ impl NextHop {
     /// segment, no SRH) over `gateway`.
     #[must_use]
     pub fn srv6(gateway: IpAddr, interface_id: Option<u32>, sid: std::net::Ipv6Addr) -> Self {
-        let w = sid.octets();
-        let mut labels = vec![SRV6_LABEL_MARK];
-        labels.extend(
-            w.chunks(4)
-                .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])),
-        );
         Self {
             gateway,
             interface_id,
-            labels,
+            labels: srv6_labels(&[sid]),
             weight: None,
         }
     }
@@ -214,30 +208,47 @@ impl NextHop {
     }
 }
 
-/// The `NextHop.labels` carrying `sid`.
+/// The `NextHop.labels` carrying `segments`: the first is the IPv6
+/// destination, the others are the SRH (H.Encaps.Red).
 #[must_use]
-pub fn srv6_labels(sid: std::net::Ipv6Addr) -> Vec<u32> {
+pub fn srv6_labels(segments: &[std::net::Ipv6Addr]) -> Vec<u32> {
     let mut labels = vec![SRV6_LABEL_MARK];
-    labels.extend(
-        sid.octets()
-            .chunks(4)
-            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])),
-    );
+    for sid in segments {
+        labels.extend(
+            sid.octets()
+                .chunks(4)
+                .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]])),
+        );
+    }
     labels
 }
 
-/// The SID in `labels` when it starts with [`SRV6_LABEL_MARK`].
+/// The first `SRv6` segment in `labels` (the outer destination address) when
+/// they start with [`SRV6_LABEL_MARK`].
 #[must_use]
 pub fn srv6_sid_of(labels: &[u32]) -> Option<std::net::Ipv6Addr> {
+    srv6_segments_of(labels)?.first().copied()
+}
+
+/// Every `SRv6` segment in `labels` when they start with
+/// [`SRV6_LABEL_MARK`]; the inverse of [`srv6_labels`].
+#[must_use]
+pub fn srv6_segments_of(labels: &[u32]) -> Option<Vec<std::net::Ipv6Addr>> {
     let [SRV6_LABEL_MARK, words @ ..] = labels else {
         return None;
     };
-    let words: [u32; 4] = words.try_into().ok()?;
-    let mut octets = [0u8; 16];
-    for (chunk, word) in octets.chunks_mut(4).zip(words) {
-        chunk.copy_from_slice(&word.to_be_bytes());
+    if words.is_empty() || words.len() % 4 != 0 {
+        return None;
     }
-    Some(std::net::Ipv6Addr::from(octets))
+    Some(
+        words
+            .chunks(4)
+            .map(|w| {
+                let v = w.iter().fold(0u128, |v, w| v << 32 | u128::from(*w));
+                std::net::Ipv6Addr::from(v)
+            })
+            .collect(),
+    )
 }
 
 impl From<(IpAddr, Option<u32>)> for NextHop {
@@ -346,6 +357,10 @@ pub struct RouteEntry {
     /// The routing table a `Leak` candidate was imported from (#1762).
     #[serde(default)]
     pub leaked_from: Option<String>,
+    /// The SR policies the route is steered onto (#2059), by name, or
+    /// `on-demand <colour>`; empty: the IGP path.
+    #[serde(default)]
+    pub sr_policy: Vec<String>,
 }
 
 /// One prefix's full candidate list, ordered best (winner) to worst by
@@ -417,6 +432,17 @@ pub struct BgpRoute {
     /// `maximum-paths N weighted` (#1783, link bandwidth); empty: equal cost.
     #[serde(default)]
     pub next_hop_weights: Vec<u32>,
+    /// The colours that may steer each of `next_hops` (same order) onto an SR
+    /// policy (#2059); empty or shorter: none.
+    #[serde(default)]
+    pub next_hop_colors: Vec<Vec<crate::SrColor>>,
+}
+
+impl BgpRoute {
+    /// Frame budget weight: 1, plus one for every 256 colours.
+    fn weight(&self) -> usize {
+        1 + self.next_hop_colors.iter().map(Vec::len).sum::<usize>() / 256
+    }
 }
 
 /// Sent by the owning `nos-bgpd` instance to `nos-ribd` over a persistent,
@@ -448,8 +474,11 @@ impl BgpRouteUpdate {
     /// Routes this update carries, for frame budgeting (at least 1).
     fn weight(&self) -> usize {
         match self {
-            Self::Full(r) | Self::FullPart(r) => r.len().max(1),
-            Self::Add(_) | Self::Remove(_) => 1,
+            Self::Full(r) | Self::FullPart(r) => {
+                r.iter().map(BgpRoute::weight).sum::<usize>().max(1)
+            }
+            Self::Add(r) => r.weight(),
+            Self::Remove(_) => 1,
         }
     }
 
@@ -462,8 +491,9 @@ impl BgpRouteUpdate {
         let mut split = Vec::with_capacity(updates.len());
         for u in updates {
             match u {
-                Self::Full(routes) if routes.len() > BGP_PUSH_CHUNK => {
-                    let (parts, last) = crate::chunk::split_full(routes, BGP_PUSH_CHUNK, |_| 1);
+                Self::Full(routes) => {
+                    let (parts, last) =
+                        crate::chunk::split_full(routes, BGP_PUSH_CHUNK, BgpRoute::weight);
                     split.extend(parts.into_iter().map(Self::FullPart));
                     split.push(Self::Full(last));
                 }
@@ -557,7 +587,7 @@ pub struct OspfRoute {
 /// `label` becomes (segment routing, #1165). Each hop is a next hop with
 /// the stack it is sent with: a non-empty stack is a swap, an empty one a
 /// pop (PHP, or a transit pop). No hop is a pop followed by an IP lookup in
-/// this table. Pushed by the OSPF daemons with `RibRequest::PushMplsRoutes`.
+/// this table. Pushed by the IGP daemons with `RibRequest::PushMplsRoutes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IlmRoute {
     /// The incoming label; must be 16..=1048574 (RFC 3032 reserved range).
@@ -565,6 +595,23 @@ pub struct IlmRoute {
     /// Where it goes, several are one ECMP route. `interface_id` is the
     /// egress ifindex when the pusher knows it; else `nos-ribd` resolves it.
     pub hops: Vec<NextHop>,
+    /// The Prefix-SID the label stands for, when it is one: SR policies
+    /// resolve a prefix segment with it (#2059).
+    pub sid: Option<IlmSid>,
+}
+
+/// The Prefix-SID behind an [`IlmRoute`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct IlmSid {
+    /// The prefix.
+    pub prefix: IpNet,
+    /// The algorithm: 0, or 128-255.
+    pub algorithm: u8,
+    /// The SID index.
+    pub index: u32,
+    /// First label and size of the SRGB of the router that owns the prefix:
+    /// how that router reads the segment after this one.
+    pub srgb: (u32, u32),
 }
 
 /// Sent by the owning `nos-ospfd` instance to `nos-ribd` over a persistent,
@@ -775,14 +822,11 @@ pub struct VpnPath {
     pub pe_next_hop: IpAddr,
     /// `asn:nn` or `a.b.c.d:nn`.
     pub rd: String,
-    /// The PE's gateway in the underlay table.
-    pub gateway: IpAddr,
-    /// The ifindex `gateway` leaves over, when known.
-    pub interface_id: Option<u32>,
-    /// The received label stack, outermost first.
-    pub labels: Vec<u32>,
-    /// The received `SRv6` service SID (RFC 9252, #1862): the route is steered
-    /// with an `SRv6` encapsulation to it, and `gateway` is its underlay hop.
+    /// One underlay hop toward the PE, with everything it pushes: the
+    /// transport labels (IGP or SR policy) above the received ones, or the
+    /// `SRv6` segments ending in the service SID.
+    pub hop: NextHop,
+    /// The received `SRv6` service SID (RFC 9252, #1862).
     pub srv6_sid: Option<std::net::Ipv6Addr>,
 }
 
@@ -793,8 +837,16 @@ pub struct VpnPath {
 pub struct VpnRoute {
     /// The customer prefix.
     pub prefix: IpNet,
-    /// One next hop each, never empty, sorted by PE then labels.
+    /// One next hop each, sorted by PE then labels; empty only with
+    /// `discard`.
     pub paths: Vec<VpnPath>,
+    /// Takes over when `paths` are withdrawn: the next candidate path of the
+    /// SR policy, or the IGP path (#2059).
+    pub backup: Option<NextHop>,
+    /// Every path's SR policy is down with `drop-upon-invalid`.
+    pub discard: bool,
+    /// The SR policies the paths are steered onto, by name.
+    pub sr_policy: Vec<String>,
 }
 
 /// `PushVpnRoutes`' payload: `Full` on connect, then `Add`/`Remove`, like
@@ -821,9 +873,11 @@ pub enum VpnRouteUpdate {
 pub const VPN_PUSH_CHUNK: usize = 32768;
 
 impl VpnRoute {
-    /// Frame budget weight: one per path, plus one for the route itself.
+    /// Frame budget weight: one per path and 32 labels, plus one for the
+    /// route itself.
     fn weight(&self) -> usize {
-        self.paths.len() + 1
+        let path = |p: &VpnPath| 1 + p.hop.labels.len() / 32;
+        1 + self.paths.iter().map(path).sum::<usize>()
     }
 }
 
@@ -869,16 +923,51 @@ impl VpnRouteUpdate {
 /// address through its non-BGP routes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedNextHop {
-    /// The covering route's gateway, or the address itself when it is on a
-    /// directly connected prefix (on-link).
-    pub gateway: IpAddr,
-    /// The ifindex the gateway is reached over, when the covering route
-    /// knows it. Always `None` for a `Connected` route (`nos-ribd` has no
-    /// ifindex for connected prefixes): the kernel MPLS install (#581) must
-    /// find the device with its own route lookup in the underlay table.
-    pub interface_id: Option<u32>,
+    /// The hops of the SR policy, or of the covering route; the address
+    /// itself when it is on a directly connected prefix (on-link). `labels`
+    /// is the transport stack: MPLS labels to push above the service label,
+    /// or, for a query with a `srv6_sid`, every `SRv6` segment, that SID
+    /// included. `interface_id` is `None` when the table does not know it
+    /// (always for a `Connected` route): the kernel MPLS install (#581) must
+    /// then find the device with its own route lookup in the underlay table.
+    /// Empty only with `discard`.
+    pub hops: Vec<NextHop>,
+    /// The hop that takes over: the next candidate path of the policy, else
+    /// the covering route. `None` without a policy.
+    pub backup: Option<NextHop>,
+    /// The policy is down and has `drop-upon-invalid`.
+    pub discard: bool,
+    /// The SR policy the next hop is steered onto (#2059).
+    pub sr_policy: Option<String>,
     /// The covering route's source.
     pub source: RouteSourceKind,
+}
+
+/// One question of `RibRequest::ResolveNextHop`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NextHopQuery {
+    /// What to reach: the BGP next hop, or the `SRv6` service SID.
+    pub address: IpAddr,
+    /// The colours of the path, which steer it onto an SR policy (#2059).
+    pub colors: Vec<crate::SrColor>,
+    /// The `SRv6` service SID of the path: the hops then lead to it, and a
+    /// policy may also name its locator as the endpoint.
+    pub srv6_sid: Option<std::net::Ipv6Addr>,
+    /// The BGP next hop when `address` is a SID and the path has a colour: a
+    /// policy may name it as the endpoint too.
+    pub next_hop: Option<IpAddr>,
+}
+
+impl From<IpAddr> for NextHopQuery {
+    /// Without a colour or a service SID.
+    fn from(address: IpAddr) -> Self {
+        Self {
+            address,
+            colors: Vec::new(),
+            srv6_sid: None,
+            next_hop: None,
+        }
+    }
 }
 
 /// Messages sent from a client to a `nos-ribd` instance's IPC socket.
@@ -961,8 +1050,8 @@ pub enum RibRequest {
     /// `IgpCosts`), answered by `RibEvent::NextHops` in the same order.
     /// `nos-bgpd` asks its own (underlay) table for its VPN PE next hops.
     ResolveNextHop {
-        /// The addresses to resolve.
-        addrs: Vec<IpAddr>,
+        /// The next hops to resolve.
+        queries: Vec<NextHopQuery>,
     },
     /// One-shot: this table's VPN label (`show route`'s header), the
     /// explicit `vpn.label` or the one allocated; `None` without `vpn`.
@@ -1022,10 +1111,14 @@ pub enum RibRequest {
     /// frames then `RibEvent::BestDelta`s. The subscriber never writes
     /// again. Appended (postcard indexes by position).
     SubscribeBest,
-    /// Push subscription (`nos-mrouted` only, #1827): `RibEvent::RoutesChanged`
-    /// after every change of this table's winning routes, so RPF lookups are
-    /// redone. The subscriber never writes again. Appended.
+    /// Push subscription (`nos-mrouted`, #1827, and `nos-bgpd`, #2059):
+    /// `RibEvent::RoutesChanged` after every change of this table's winning
+    /// routes or SR policies, so RPF lookups and VPN next hops are redone. The subscriber never writes again. Appended.
     SubscribeRouteChanges,
+    /// One-shot: the state of this table's SR policies, answered by
+    /// `RibEvent::SrPolicies` (#2059). Appended (postcard indexes by
+    /// position).
+    GetSrPolicies,
 }
 
 /// One best route a table offers for leaking (`RibRequest::SubscribeBest`).
@@ -1128,6 +1221,8 @@ pub enum RibEvent {
     /// winning route changed; empty (at once after subscribing, after a full
     /// apply, or after a lag) means anything may have changed. Appended.
     RoutesChanged(Vec<IpNet>),
+    /// Reply to `GetSrPolicies`. Appended.
+    SrPolicies(crate::SrPolicies),
 }
 
 #[cfg(test)]
@@ -1168,6 +1263,7 @@ mod tests {
     fn route(i: u32) -> BgpRoute {
         BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             tag: None,
             ibgp: false,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
@@ -1198,6 +1294,31 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn srv6_segments_round_trip_through_the_labels() {
+        let a: Ipv6Addr = "fcbb:bb00:2:3::".parse().unwrap();
+        let b: Ipv6Addr = "fc00:0:4:e064::".parse().unwrap();
+        for segments in [vec![a], vec![a, b]] {
+            let labels = srv6_labels(&segments);
+            assert_eq!(labels.len(), 1 + 4 * segments.len());
+            assert_eq!(srv6_sid_of(&labels), Some(a));
+            assert_eq!(srv6_segments_of(&labels), Some(segments));
+        }
+        for bad in [&[16001][..], &[SRV6_LABEL_MARK], &[SRV6_LABEL_MARK, 1, 2]] {
+            assert_eq!(srv6_segments_of(bad), None);
+        }
+    }
+
+    #[test]
+    fn colours_weigh_in_a_push_frame() {
+        let mut r = route(1);
+        assert_eq!(r.weight(), 1);
+        r.next_hop_colors = vec![vec![crate::SrColor { color: 1, co: 0 }; 512]];
+        assert_eq!(r.weight(), 3);
+        let f = BgpRouteUpdate::frames(vec![BgpRouteUpdate::Full(vec![r; 1000])]);
+        assert_eq!(shape(&f), [vec![('P', 682)], vec![('F', 318)]]);
     }
 
     #[test]
@@ -1263,6 +1384,13 @@ mod tests {
             discard: false,
             metric: Some(u32::MAX),
             interfaces: std::collections::BTreeMap::new(),
+            next_hop_colors: vec![
+                vec![crate::SrColor {
+                    color: u32::MAX,
+                    co: 3
+                }];
+                255
+            ],
             next_hop_labels: Vec::new(),
         };
         let frame =
@@ -1279,6 +1407,7 @@ mod tests {
     fn route_entry_attributes_round_trip_and_default_in_json() {
         let e = RouteEntry {
             leaked_from: None,
+            sr_policy: Vec::new(),
             weights: Vec::new(),
             gateways: vec![IpAddr::from([10, 0, 0, 1])],
             source: RouteSourceKind::Ospf,
@@ -1323,13 +1452,19 @@ mod tests {
             srv6_sid: None,
             pe_next_hop: IpAddr::from([192, 0, 2, 1]),
             rd: "65001:1".into(),
-            gateway: IpAddr::from([10, 0, 0, 1]),
-            interface_id: Some(3),
-            labels: vec![100],
+            hop: NextHop {
+                gateway: IpAddr::from([10, 0, 0, 1]),
+                interface_id: Some(3),
+                labels: vec![100],
+                weight: None,
+            },
         };
         VpnRoute {
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
             paths: vec![path; paths],
+            backup: None,
+            discard: false,
+            sr_policy: Vec::new(),
         }
     }
 
@@ -1402,14 +1537,20 @@ mod tests {
             srv6_sid: None,
             pe_next_hop: v6(1),
             rd: "4294967295:65535".into(),
-            gateway: v6(2),
-            interface_id: Some(u32::MAX),
-            labels: vec![0x000F_FFFF; 28],
+            hop: NextHop {
+                gateway: v6(2),
+                interface_id: Some(u32::MAX),
+                labels: vec![0x000F_FFFF; 31],
+                weight: Some(u32::MAX),
+            },
         };
         // One route of VPN_PUSH_CHUNK - 1 paths weighs exactly the budget.
         let worst = VpnRoute {
             prefix: IpNet::new(v6(3), 128).unwrap(),
             paths: vec![path; VPN_PUSH_CHUNK - 1],
+            backup: None,
+            discard: false,
+            sr_policy: Vec::new(),
         };
         let f = VpnRouteUpdate::frames(vec![VpnRouteUpdate::Full(vec![worst])]);
         assert_eq!(f.len(), 1);
@@ -1564,10 +1705,12 @@ mod tests {
                 IlmRoute {
                     label: 16001,
                     hops: vec![hop(vec![16002])],
+                    sid: None,
                 },
                 IlmRoute {
                     label: 16002,
                     hops: vec![],
+                    sid: None,
                 },
             ],
         };

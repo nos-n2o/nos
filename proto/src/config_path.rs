@@ -29,7 +29,8 @@ use thiserror::Error;
 /// `address` precedes `tag` only by virtue of `InterfaceAddress` having no `tag`;
 /// `to` precedes `tag` because a `Redistribute` has both (#1559), and
 /// `from` (after `to`, which a `Redistribute` also has) precedes `tag` for a
-/// `RouteImport` (#1762).
+/// `RouteImport` (#1762); `seq`, `preference` and `color` precede the fields an
+/// SR segment, candidate path and on-demand colour also have (#2059).
 pub const ELEMENT_KEYS: &[&str] = &[
     "name",
     "area_id",
@@ -45,6 +46,9 @@ pub const ELEMENT_KEYS: &[&str] = &[
     "to",
     "from",
     "tag",
+    "seq",
+    "preference",
+    "color",
     "prefix",
     "id",
     "label",

@@ -2014,6 +2014,7 @@ mod tests {
             Config {
                 bgp_instances: vec![instance("r1", 65000)],
                 routing_tables: vec![nos_proto::RoutingTable {
+                    segment_routing: nos_proto::schema::TableSegmentRouting::default(),
                     srv6_locators: Vec::new(),
                     import_routes: Vec::new(),
                     multicast_routing: nos_proto::MulticastRouting::default(),

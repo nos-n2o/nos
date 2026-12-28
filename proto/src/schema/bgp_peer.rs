@@ -138,6 +138,7 @@ mod tests {
             maximum_prefix: crate::schema::BgpMaximumPrefix::default(),
             announce_rpki_state: false,
             soft_reconfiguration_inbound: false,
+            color_steering: false,
             graceful_shutdown: false,
             graceful_shutdown_receive_disabled: false,
             blackhole: None,

@@ -1377,6 +1377,48 @@ InterfaceL3Urpf,
     RoutingTableGnmiApi,
     /// `srlg` of `OspfProfile`, `Ospfv3Profile` and `IsisProfile` (#2060). Appended.
     IgpProfileSrlg,
+    /// `RoutingTable.segment_routing` (#2059). Appended.
+    RoutingTableSegmentRouting,
+    /// `TableSegmentRouting.segment_lists`
+    SrSegmentList,
+    /// `SrSegmentList.segments`
+    SrSegment,
+    /// `SrSegmentList.usid_block_length`
+    SrUsidBlockLength,
+    /// `SrSegment.prefix`
+    SrSegmentPrefix,
+    /// `SrSegment.algorithm`
+    SrSegmentAlgorithm,
+    /// `SrSegment.label`
+    SrSegmentLabel,
+    /// `SrSegment.sid`
+    SrSegmentSid,
+    /// `SrSegment.usid`
+    SrSegmentUsid,
+    /// `TableSegmentRouting.policies`
+    SrPolicy,
+    /// `SrPolicy.color`
+    SrPolicyColor,
+    /// `SrPolicy.endpoint`
+    SrPolicyEndpoint,
+    /// `SrPolicy.binding_sid`
+    SrPolicyBindingSid,
+    /// `SrPolicy.drop_upon_invalid`
+    SrPolicyDropUponInvalid,
+    /// `SrPolicy.candidate_paths`
+    SrCandidatePath,
+    /// `SrCandidatePath.segment_lists`
+    SrCandidatePathList,
+    /// `SrWeightedList.weight`
+    SrCandidatePathWeight,
+    /// `SrCandidatePath.algorithm`
+    SrCandidatePathAlgorithm,
+    /// `TableSegmentRouting.on_demand`
+    SrOnDemand,
+    /// `SrOnDemand.algorithm`
+    SrOnDemandAlgorithm,
+    /// `BgpPeerGroup.color_steering`
+    BgpPeerGroupColorSteering,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

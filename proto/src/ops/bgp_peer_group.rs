@@ -318,6 +318,15 @@ pub enum BgpPeerGroupOp {
         /// `true` turns the feature on, `false` turns it off.
         enabled: bool,
     },
+    /// `color_steering` on/off.
+    SetColorSteering {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `true` turns the feature on, `false` turns it off.
+        enabled: bool,
+    },
     /// `graceful_shutdown` (RFC 8326 sender) on/off.
     SetGracefulShutdown {
         /// Name of the BGP instance owning the target.
@@ -640,6 +649,14 @@ impl BgpPeerGroupOp {
                 find_group_mut(config, instance, name)?.soft_reconfiguration_inbound = *enabled;
                 Ok(())
             }
+            BgpPeerGroupOp::SetColorSteering {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.color_steering = *enabled;
+                Ok(())
+            }
             BgpPeerGroupOp::Ensure { .. }
             | BgpPeerGroupOp::SetMaximumPrefix { .. }
             | BgpPeerGroupOp::ClearMaximumPrefix { .. }
@@ -777,6 +794,7 @@ impl BgpPeerGroupOp {
                         maximum_prefix: crate::schema::BgpMaximumPrefix::default(),
                         announce_rpki_state: false,
                         soft_reconfiguration_inbound: false,
+                        color_steering: false,
                         graceful_shutdown: false,
                         graceful_shutdown_receive_disabled: false,
                         blackhole: None,
@@ -1371,6 +1389,7 @@ mod tests {
             maximum_prefix: crate::schema::BgpMaximumPrefix::default(),
             announce_rpki_state: false,
             soft_reconfiguration_inbound: false,
+            color_steering: false,
             graceful_shutdown: false,
             graceful_shutdown_receive_disabled: false,
             blackhole: None,
@@ -1432,6 +1451,21 @@ mod tests {
                 cfg.bgp_instances[0].peer_groups[0].soft_reconfiguration_inbound,
                 enabled
             );
+        }
+    }
+
+    #[test]
+    fn set_color_steering_toggles_the_flag() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        for enabled in [true, false] {
+            BgpPeerGroupOp::SetColorSteering {
+                instance: "r1".to_string(),
+                name: "pg1".to_string(),
+                enabled,
+            }
+            .apply(&mut cfg)
+            .unwrap();
+            assert_eq!(cfg.bgp_instances[0].peer_groups[0].color_steering, enabled);
         }
     }
 

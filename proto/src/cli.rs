@@ -172,6 +172,7 @@ leaf! {
     u64 => Kind::Uint(u64::MAX),
     std::net::Ipv4Addr => Kind::Ipv4,
     std::net::IpAddr => Kind::IpAddr,
+    std::net::Ipv6Addr => Kind::IpAddr,
     ipnet::IpNet => Kind::IpNet,
     ipnet::Ipv4Net => Kind::IpNet,
     ipnet::Ipv6Net => Kind::IpNet,

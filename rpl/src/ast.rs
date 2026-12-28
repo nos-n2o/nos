@@ -58,6 +58,8 @@ pub enum ExtKind {
     Soo,
     /// `rd(..)`: a Route Distinguisher (RFC 4364 section 4.2).
     Rd,
+    /// `color(..)`: a Color extended community (RFC 9012 section 4.3).
+    Color,
 }
 
 /// Expression shape.
