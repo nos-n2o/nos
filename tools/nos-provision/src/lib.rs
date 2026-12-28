@@ -919,6 +919,19 @@ pub struct Args {
     #[arg(long, value_enum)]
     pub bmp_monitor_out: Option<BmpMonitorOutArg>,
 
+    /// Also monitor the Loc-RIB (RFC 9069) on every `--bmp-station`.
+    #[arg(long)]
+    pub bmp_monitor_loc_rib: bool,
+
+    /// Prefix ORF receive (RFC 5291) on `--peer-group`: accept the peers' filter.
+    #[arg(long)]
+    pub orf_receive: bool,
+
+    /// Prefix ORF send (RFC 5291) on `--peer-group`: the prefix-list sent to
+    /// the peers as their outbound route filter.
+    #[arg(long)]
+    pub orf_send: Option<String>,
+
     /// Seconds between Statistics Reports on every `--bmp-station`.
     #[arg(long)]
     pub bmp_statistics_interval: Option<u32>,
@@ -4576,6 +4589,20 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             enabled: false,
         }));
     }
+    if args.orf_receive {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetOrfReceive {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            enabled: true,
+        }));
+    }
+    if let Some(list) = &args.orf_send {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetOrfSend {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            prefix_list: Some(list.clone()),
+        }));
+    }
     if args.announce_rpki_state {
         ops.push(ConfigOp::BgpPeerGroup(
             BgpPeerGroupOp::SetAnnounceRpkiState {
@@ -4700,6 +4727,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 monitor_out: args
                     .bmp_monitor_out
                     .map_or_else(Default::default, Into::into),
+                monitor_loc_rib: args.bmp_monitor_loc_rib,
             },
         }));
     }
@@ -7283,6 +7311,33 @@ mod tests {
             monitors(&["--bmp-monitor", "pre-policy"]),
             [nos_proto::BmpMonitor::PrePolicy]
         );
+    }
+
+    #[test]
+    fn loc_rib_and_orf_flags_become_ops() {
+        let all = ops(&[
+            "--bmp-station",
+            "192.0.2.5:5000",
+            "--bmp-monitor-loc-rib",
+            "--orf-receive",
+            "--orf-send",
+            "pl",
+        ])
+        .unwrap();
+        assert!(all.iter().any(|o| matches!(
+            o,
+            ConfigOp::BgpInstance(BgpInstanceOp::SetBmpStation { station, .. })
+                if station.monitor_loc_rib
+        )));
+        assert!(all.iter().any(|o| matches!(
+            o,
+            ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetOrfReceive { enabled: true, .. })
+        )));
+        assert!(all.iter().any(|o| matches!(
+            o,
+            ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetOrfSend { prefix_list: Some(l), .. })
+                if l == "pl"
+        )));
     }
 
     #[test]

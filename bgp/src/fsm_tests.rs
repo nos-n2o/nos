@@ -74,6 +74,9 @@ fn rpeer() -> ResolvedPeer {
         remove_private_as: None,
         default_originate_ipv4: None,
         default_originate_ipv6: None,
+        orf_receive: false,
+        orf_send: false,
+        orf_list: std::sync::Arc::default(),
         add_path: None,
         add_path_send_count: None,
         role: None,
@@ -178,6 +181,8 @@ fn remote(enhanced: bool, route_refresh: bool) -> RemoteInfo {
         negotiated_labeled: [false; 2],
         negotiated_flowspec_vpn: [false; 2],
         negotiated_rtc: false,
+        orf_recv: [false; 2],
+        orf_send: [false; 2],
         add_path: [AddPathDir::default(); 6],
         four_octet_as: true,
         extended_message: false,
@@ -246,6 +251,8 @@ fn a_cross_family_unicast_needs_the_peers_extended_next_hop() {
         role: None,
         strict_mode: false,
         own_ibgp_id: None,
+        orf_receive: false,
+        orf_send: false,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     open.capabilities.extend([
@@ -290,6 +297,8 @@ fn rtc_is_negotiated_only_when_configured_and_advertised() {
         role: None,
         strict_mode: false,
         own_ibgp_id: None,
+        orf_receive: false,
+        orf_send: false,
     };
     let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
     let both = vec![AddressFamily::Vpnv4Unicast, AddressFamily::RtConstraint];
@@ -331,6 +340,7 @@ async fn route_refresh_requests_cover_rtc_when_negotiated() {
         &State::Established(rem),
         &peer,
         &PeerCounters::default(),
+        &[],
     )
     .await;
     let m = within("refresh", r.next()).await.unwrap().unwrap();
@@ -369,6 +379,8 @@ fn a_malformed_message_in_any_state_sends_its_notification_and_closes() {
             role: None,
             strict_mode: false,
             own_ibgp_id: None,
+            orf_receive: false,
+            orf_send: false,
         },
     );
     assert_eq!(next, None);
@@ -1098,7 +1110,7 @@ async fn route_refresh_requests_follow_the_negotiated_capability() {
     let (mut w, mut r) = script_pair().await;
 
     // Not established, then established without the capability: silent.
-    send_route_refresh(&mut w, &State::OpenSent, &peer, &PeerCounters::default()).await;
+    send_route_refresh(&mut w, &State::OpenSent, &peer, &PeerCounters::default(), &[]).await;
     let mut no_cap = remote(true, false);
     no_cap.negotiated_ipv6_unicast = false;
     send_route_refresh(
@@ -1106,6 +1118,7 @@ async fn route_refresh_requests_follow_the_negotiated_capability() {
         &State::Established(no_cap),
         &peer,
         &PeerCounters::default(),
+        &[],
     )
     .await;
     let nothing = tokio::time::timeout(Duration::from_millis(150), r.next()).await;
@@ -1117,6 +1130,7 @@ async fn route_refresh_requests_follow_the_negotiated_capability() {
         &State::Established(remote(true, true)),
         &peer,
         &PeerCounters::default(),
+        &[],
     )
     .await;
     for afi in [AFI_IPV4, AFI_IPV6] {
@@ -1147,6 +1161,7 @@ async fn route_refresh_requests_cover_evpn_and_flowspec_when_negotiated() {
         &State::Established(rem),
         &peer,
         &PeerCounters::default(),
+        &[],
     )
     .await;
     for (afi, safi) in [

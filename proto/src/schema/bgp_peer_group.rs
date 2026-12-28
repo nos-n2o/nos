@@ -840,6 +840,32 @@ pub struct BgpPeerGroup {
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupDefaultOriginate)]
     pub default_originate_ipv6: Option<BgpDefaultOriginate>,
+
+    /// RFC 5291/5292 prefix ORF, receive side (#2063): accept a prefix list
+    /// from these peers and send them only the routes it permits (IPv4 and
+    /// IPv6 unicast). A change restarts the sessions (it is in the OPEN).
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupOrfReceive, words = "orf-receive")]
+    pub orf_receive: bool,
+
+    /// RFC 5291/5292 prefix ORF, send side (#2063): the name of a
+    /// `PrefixList` sent to these peers as their outbound route filter
+    /// (IPv4 and IPv6 unicast). Changing the list re-sends it in place; adding
+    /// or removing the setting restarts the sessions.
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| orf_list_valid(p.as_ref(), ctx)))]
+    #[cli(topic = BgpPeerGroupOrfSend, words = "orf-send")]
+    pub orf_send: Option<String>,
+}
+
+fn orf_list_valid(name: Option<&String>, ctx: &Config) -> garde::Result {
+    match name {
+        Some(n) if !ctx.prefix_lists.iter().any(|p| &p.name == n) => {
+            Err(garde::Error::new("referenced prefix-list does not exist"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Which ASNs a peer-group accepts in the OPEN when `remote_as` is 0.
@@ -1383,6 +1409,8 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

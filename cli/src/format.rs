@@ -2372,12 +2372,13 @@ fn render_bgp_bmp_raw(instance: &str, stations: &[nos_proto::BmpStationStatus]) 
             )),
         ));
         lines.push(format!(
-            "    sent: initiation {} peer-up {} peer-down {} route-monitoring pre {} post {} end-of-rib {} stats {} termination {}",
+            "    sent: initiation {} peer-up {} peer-down {} route-monitoring pre {} post {} loc-rib {} end-of-rib {} stats {} termination {}",
             f.initiation,
             f.peer_up,
             f.peer_down,
             f.route_monitoring_pre,
             f.route_monitoring_post,
+            f.route_monitoring_loc_rib,
             f.end_of_rib,
             f.stats,
             f.termination,

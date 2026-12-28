@@ -498,6 +498,12 @@ pub(super) fn build_advertisement_with(
 ) -> Option<AdvertisedRoute> {
     let family = flow.map_or_else(|| family_of(prefix), |(f, ..)| f);
     let reflecting = eligibility(family, best, peer, outbox, source_is_rr_client)?;
+    // Prefix ORF (RFC 5291, #2063): the peer's own filter, unicast only,
+    // ANDed with the export policy below.
+    if flow.is_none() && !outbox.orf.permits(prefix) {
+        tracing::debug!(%peer, %prefix, evt = "advertisement-suppressed-by-orf", "advertisement suppressed by the peer's ORF");
+        return None;
+    }
     let llgr_demote = llgr_export(&best.communities, outbox)?;
     // RFC 1997, on the stored (post-import-policy) route and before the
     // export policy, so only an import policy can lift it.

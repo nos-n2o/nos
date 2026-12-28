@@ -64,6 +64,9 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         remove_private_as: None,
         default_originate_ipv4: None,
         default_originate_ipv6: None,
+        orf_receive: false,
+        orf_send: false,
+        orf_list: std::sync::Arc::default(),
         add_path: None,
         add_path_send_count: None,
         role: None,
@@ -766,6 +769,7 @@ fn station(port: u16) -> nos_proto::BmpStation {
         monitor: nos_proto::BmpMonitor::Both,
         statistics_interval: None,
         monitor_out: nos_proto::BmpMonitorOut::None,
+        monitor_loc_rib: false,
     }
 }
 
@@ -854,6 +858,7 @@ async fn bmp_queue_overflow_resyncs_the_station() {
         monitor: nos_proto::BmpMonitor::Both,
         statistics_interval: None,
         monitor_out: nos_proto::BmpMonitorOut::None,
+        monitor_loc_rib: false,
     }])
     .await;
     let (mut c, _) = collector.accept().await.unwrap();
@@ -870,6 +875,7 @@ async fn bmp_queue_overflow_resyncs_the_station() {
         recv_open: bytes::Bytes::new(),
         time: Duration::ZERO,
         add_path_afis: std::collections::HashSet::default(),
+        loc_rib: None,
     };
     // No await between pushes: the station task cannot drain meanwhile.
     for n in 0..QUEUE_CAPACITY + 10 {
@@ -1264,6 +1270,7 @@ async fn bmp_adj_rib_out_dump_increments_and_mode_change() {
     use nos_proto::BmpMonitorOut::{Both, PostPolicy};
     let station_out = |port, out| nos_proto::BmpStation {
         monitor_out: out,
+        monitor_loc_rib: false,
         ..station(port)
     };
     let collector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

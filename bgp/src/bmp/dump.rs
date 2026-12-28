@@ -35,6 +35,13 @@ pub(super) async fn run(
 ) -> Option<Ended> {
     let rib = hub.rib()?;
     for info in peers {
+        if info.loc_rib.is_some() {
+            let ended = loc_dump(hub, &rib, (cfg, shared, scope), wr, info).await;
+            if ended.is_some() {
+                return ended;
+            }
+            continue;
+        }
         for post in [false, true] {
             if cfg.wants(post) {
                 let ended = one_stream(hub, &rib, (cfg, shared, scope), wr, info, post).await;
@@ -133,6 +140,49 @@ async fn out_dump(
         }
     }
     info!(peer = %info.peer, pre = pre_n, post = post_n, station = %cfg.name, evt = "bmp-adj-rib-out-dump-sent", "bmp adj-rib-out dump sent");
+    None
+}
+
+/// The Loc-RIB dump (RFC 9069 section 5.4): every best path as Route
+/// Monitoring, chunked like `one_stream`, then one End-of-RIB per family of
+/// the fabricated OPEN. Nothing while a selection deferral runs: its end
+/// resynchronises the stations.
+async fn loc_dump(
+    hub: &Hub,
+    rib: &SharedRib,
+    (cfg, shared, scope): (&StationCfg, &Shared, &Scope),
+    wr: &mut OwnedWriteHalf,
+    info: &PeerUpInfo,
+) -> Option<Ended> {
+    let keys = rib.lock().await.bmp_loc_keys()?;
+    let mut routes = 0usize;
+    for chunk in keys.chunks(DUMP_CHUNK) {
+        if !hub.session_alive(info) {
+            return None;
+        }
+        let updates = rib.lock().await.bmp_loc_updates(chunk);
+        for update in &updates {
+            for f in route_monitoring(scope, info, false, update, now()) {
+                if !send(wr, shared, &f).await {
+                    return Some(Ended::Lost);
+                }
+                routes += 1;
+            }
+        }
+        if let Some(ended) = drain(wr, cfg, shared).await {
+            return Some(ended);
+        }
+        tokio::task::yield_now().await;
+    }
+    if !hub.session_alive(info) {
+        return None;
+    }
+    for (afi, safi) in hub.loc_families() {
+        if !send_as(wr, shared, &end_of_rib(scope, info, false, afi, safi), true).await {
+            return Some(Ended::Lost);
+        }
+    }
+    info!(routes, station = %cfg.name, evt = "bmp-loc-rib-dump-sent", "bmp loc-rib dump sent");
     None
 }
 

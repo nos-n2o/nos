@@ -113,6 +113,11 @@ pub struct NegotiatedSummary {
     /// (only families with a direction).
     #[view(text)]
     pub add_path: Vec<String>,
+    /// RFC 5291 prefix ORF direction per family, as `<ipv4|ipv6> <receive|send>`:
+    /// `receive` = the peer sends us its filter, `send` = we send ours.
+    #[serde(default)]
+    #[view(text)]
+    pub orf: Vec<String>,
 }
 
 /// BGP messages by type, one direction (RFC 4271 section 4, RFC 2918). An
@@ -379,6 +384,13 @@ pub struct PeerSummary {
     #[serde(default)]
     #[view(text)]
     pub remote_role: Option<crate::BgpRole>,
+    /// Families switched off for this session after a malformed `MP_REACH_NLRI`
+    /// or `MP_UNREACH_NLRI` (RFC 7606 section 7.11, RFC 4760 section 7), by
+    /// their config name. Their routes are gone and stay ignored until the
+    /// session ends; `clear bgp` repairs nothing by itself.
+    #[serde(default)]
+    #[view(text)]
+    pub disabled_families: Vec<String>,
 }
 
 /// A peer's RFC 4724 / RFC 8538 graceful restart capability.
@@ -1318,6 +1330,10 @@ pub struct BmpFrameCounts {
     /// Route Monitoring, post-policy.
     #[view(unit = count)]
     pub route_monitoring_post: u64,
+    /// Route Monitoring of the Loc-RIB (RFC 9069, peer type 3).
+    #[serde(default)]
+    #[view(unit = count)]
+    pub route_monitoring_loc_rib: u64,
     /// End-of-RIB markers (a Route Monitoring message with no routes), either
     /// stream; not counted in the two fields above.
     #[view(unit = count)]

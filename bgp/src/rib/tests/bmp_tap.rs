@@ -49,6 +49,7 @@ async fn setup() -> (BgpRib, Arc<Hub>, TcpStream) {
         monitor: nos_proto::BmpMonitor::PostPolicy,
         statistics_interval: None,
         monitor_out: nos_proto::BmpMonitorOut::None,
+        monitor_loc_rib: false,
     }])
     .await;
     let (mut c, _) = listener.accept().await.unwrap();
@@ -65,6 +66,7 @@ async fn setup() -> (BgpRib, Arc<Hub>, TcpStream) {
         recv_open: bytes::Bytes::new(),
         time: Duration::ZERO,
         add_path_afis: HashSet::new(),
+        loc_rib: None,
     });
     assert_eq!(frame(&mut c).await.0, 3, "Peer Up");
     let mut rib = new_rib(65000);

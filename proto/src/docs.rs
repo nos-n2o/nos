@@ -955,6 +955,12 @@ InterfaceL3Urpf,
     BgpPeerGroupGracefulShutdownReceiveDisabled,
     /// `BgpPeerGroup.blackhole`
     BgpPeerGroupBlackhole,
+    /// `BgpPeerGroup.orf_receive`
+    BgpPeerGroupOrfReceive,
+    /// `BgpPeerGroup.orf_send`
+    BgpPeerGroupOrfSend,
+    /// `BmpStation.monitor_loc_rib`
+    BgpInstanceBmpStationMonitorLocRib,
     /// `BmpStation.monitor`
     BgpInstanceBmpStationMonitor,
     /// `BmpStation.statistics_interval`

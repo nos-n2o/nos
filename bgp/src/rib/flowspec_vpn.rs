@@ -330,6 +330,7 @@ impl BgpRib {
             Some(n) => self.vpn_flow_loc.insert(k.clone(), n),
             None => self.vpn_flow_loc.remove(k),
         };
+        self.loc_tap_vpn_flow(k);
         if self.deferring() {
             return; // the deferral's end sends the initial update
         }

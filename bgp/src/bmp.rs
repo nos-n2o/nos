@@ -55,6 +55,17 @@ const TYPE_INITIATION: u8 = 4;
 const TYPE_TERMINATION: u8 = 5;
 
 const TLV_STRING: u16 = 0;
+/// Peer Up / Peer Down information TLV of a Loc-RIB peer: the table name
+/// (RFC 9069 section 5.2.1).
+const TLV_TABLE_NAME: u16 = 3;
+/// The address that keys the Loc-RIB's emulated peer in the registry (RFC 9069
+/// zero-fills the peer address).
+pub const LOC_RIB_PEER: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
+/// RFC 9069 per-peer header: peer type 3, distinguisher 0.
+const LOC_SCOPE: Scope = Scope {
+    peer_type: 3,
+    distinguisher: [0; 8],
+};
 const TLV_SYS_DESCR: u16 = 1;
 const TLV_SYS_NAME: u16 = 2;
 const TLV_TERM_REASON: u16 = 1;
@@ -113,6 +124,9 @@ pub enum DownReason {
     RemoteNotification(Bytes),
     /// 4: the peer closed (or the transport failed) without a NOTIFICATION.
     RemoteClosed,
+    /// 6: the Loc-RIB peer is closed, no NOTIFICATION; the table-name TLV
+    /// follows (RFC 9069 section 5.3).
+    LocRibClosed,
 }
 
 impl DownReason {
@@ -122,6 +136,7 @@ impl DownReason {
             DownReason::LocalFsm(_) => 2,
             DownReason::RemoteNotification(_) => 3,
             DownReason::RemoteClosed => 4,
+            DownReason::LocRibClosed => 6,
         }
     }
 }
@@ -172,6 +187,51 @@ pub struct PeerUpInfo {
     pub time: Duration,
     /// (AFI, SAFI) pairs for which received NLRI carry ADD-PATH identifiers.
     pub add_path_afis: HashSet<(u16, u8)>,
+    /// `Some(table name)` for the emulated Loc-RIB peer (RFC 9069, peer type
+    /// 3, `peer` is [`LOC_RIB_PEER`]), `None` for a real session.
+    pub loc_rib: Option<String>,
+}
+
+/// What the emulated Loc-RIB peer of RFC 9069 is made of: a change of any of
+/// it is a Peer Down and a new Peer Up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocRibCfg {
+    /// The routing table name (the TLV of Peer Up and Peer Down).
+    pub table: String,
+    /// Our own AS.
+    pub asn: u32,
+    /// Our router id.
+    pub router_id: Ipv4Addr,
+    /// The (AFI, SAFI) pairs the instance can hold, in the fabricated OPENs.
+    pub families: Vec<(u16, u8)>,
+}
+
+impl LocRibCfg {
+    /// The registry entry: two identical fabricated OPENs with 4-octet AS and
+    /// the families, zero addresses and ports (RFC 9069 section 5.2).
+    fn info(&self) -> PeerUpInfo {
+        let mut open = crate::message::build_open(self.asn, self.router_id, 0);
+        open.capabilities.extend(
+            self.families
+                .iter()
+                .map(|&(afi, safi)| crate::message::Capability::MultiProtocol { afi, safi }),
+        );
+        let pdu = bgp_pdu(BgpMessage::Open(open));
+        PeerUpInfo {
+            peer: LOC_RIB_PEER,
+            asn: self.asn,
+            bgp_id: self.router_id,
+            two_octet_as: false,
+            local: LOC_RIB_PEER,
+            local_port: 0,
+            remote_port: 0,
+            sent_open: pdu.clone(),
+            recv_open: pdu,
+            time: now(),
+            add_path_afis: HashSet::new(),
+            loc_rib: Some(self.table.clone()),
+        }
+    }
 }
 
 /// The current time as a BMP timestamp source.
@@ -222,6 +282,12 @@ impl PeerUpInfo {
     /// `post`: L flag, `out`: O flag (Adj-RIB-Out, Route Monitoring only).
     fn put_header(&self, b: &mut BytesMut, scope: &Scope, time: Duration, fl: (bool, bool, bool)) {
         let (a, post, out) = fl;
+        // RFC 9069: the Loc-RIB peer is type 3 with distinguisher 0 whatever
+        // the station's scope, and only its F flag exists (NOS filters
+        // nothing): 4-octet AS, never post-policy, never Adj-RIB-Out.
+        let loc = self.loc_rib.is_some();
+        let scope = if loc { &LOC_SCOPE } else { scope };
+        let (a, post, out) = (a && !loc, post && !loc, out && !loc);
         b.put_u8(scope.peer_type);
         b.put_u8(
             Flags {
@@ -268,6 +334,9 @@ pub fn peer_up(scope: &Scope, p: &PeerUpInfo) -> Bytes {
     b.put_u16(p.remote_port);
     b.put_slice(&p.sent_open);
     b.put_slice(&p.recv_open);
+    if let Some(table) = &p.loc_rib {
+        put_tlv(&mut b, TLV_TABLE_NAME, table.as_bytes());
+    }
     frame(TYPE_PEER_UP, &b)
 }
 
@@ -282,6 +351,11 @@ pub fn peer_down(scope: &Scope, p: &PeerUpInfo, reason: &DownReason, time: Durat
         }
         DownReason::LocalFsm(event) => b.put_u16(*event),
         DownReason::RemoteClosed => {}
+        DownReason::LocRibClosed => {
+            if let Some(table) = &p.loc_rib {
+                put_tlv(&mut b, TLV_TABLE_NAME, table.as_bytes());
+            }
+        }
     }
     frame(TYPE_PEER_DOWN, &b)
 }
@@ -326,9 +400,17 @@ pub struct StationCfg {
     pub statistics_interval: Option<u32>,
     /// Which Adj-RIB-Out views this station gets (RFC 8671).
     pub monitor_out: BmpMonitorOut,
+    /// Whether this station also gets the Loc-RIB (RFC 9069).
+    pub monitor_loc_rib: bool,
 }
 
 impl StationCfg {
+    /// Whether this station is sent the registry peer: a real session
+    /// (always) or the Loc-RIB peer (only with `monitor_loc_rib`).
+    pub(crate) fn takes(&self, loc_rib_peer: bool) -> bool {
+        !loc_rib_peer || self.monitor_loc_rib
+    }
+
     /// Whether this station wants the post-policy (`true`) or pre-policy view.
     pub fn wants(&self, post: bool) -> bool {
         match self.monitor {
@@ -386,6 +468,9 @@ impl Shared {
         let n = &mut c.frames;
         match f.get(5) {
             Some(&TYPE_ROUTE_MONITORING) if eor => n.end_of_rib += 1,
+            Some(&TYPE_ROUTE_MONITORING) if f.get(6) == Some(&LOC_SCOPE.peer_type) => {
+                n.route_monitoring_loc_rib += 1;
+            }
             Some(&TYPE_ROUTE_MONITORING) if f.get(7).is_some_and(|b| b & FLAG_L != 0) => {
                 n.route_monitoring_post += 1;
             }
@@ -472,6 +557,10 @@ pub struct Hub {
     /// Same for the Adj-RIB-Out streams (RFC 8671).
     out_pre_on: AtomicBool,
     out_post_on: AtomicBool,
+    /// Some station wants the Loc-RIB (RFC 9069): the tap's one atomic check.
+    loc_on: AtomicBool,
+    /// The Loc-RIB peer as last configured, to tell a change from a repeat.
+    loc_cfg: Mutex<Option<LocRibCfg>>,
     rib: Mutex<Weak<SharedRib>>,
 }
 
@@ -487,8 +576,9 @@ impl Hub {
         let mut st = lock(&self.state);
         let f = peer_up(&st.scope, &info);
         let peer = info.peer;
+        let loc = info.loc_rib.is_some();
         st.registry.insert(peer, info);
-        for s in st.stations.values() {
+        for s in st.stations.values().filter(|s| s.cfg.takes(loc)) {
             s.shared.push(f.clone(), Kind::Up(peer));
         }
     }
@@ -501,8 +591,79 @@ impl Hub {
             return;
         };
         let f = peer_down(&st.scope, &info, reason, now());
-        for s in st.stations.values() {
+        for s in st
+            .stations
+            .values()
+            .filter(|s| s.cfg.takes(info.loc_rib.is_some()))
+        {
             s.shared.push(f.clone(), Kind::Down(peer, reason.code()));
+        }
+    }
+
+    /// Some station wants the Loc-RIB (the RIB tap's cheap gate).
+    pub fn loc_enabled(&self) -> bool {
+        self.loc_on.load(Ordering::Relaxed)
+    }
+
+    /// Brings the emulated Loc-RIB peer to `want` (`None`: no station wants
+    /// it): a change of table name, AS, router id or families is a Peer Down
+    /// and a new Peer Up; a repeat does nothing. Returns whether a new peer
+    /// came up, so a connected station needs its dump.
+    pub fn set_loc_rib(&self, want: Option<LocRibCfg>) -> bool {
+        let mut have = lock(&self.loc_cfg);
+        if *have == want {
+            return false;
+        }
+        if have.is_some() {
+            self.peer_down(LOC_RIB_PEER, &DownReason::LocRibClosed);
+        }
+        let up = want.as_ref().map(LocRibCfg::info);
+        *have = want;
+        drop(have);
+        match up {
+            Some(info) => {
+                self.peer_up(info);
+                self.resync_loc();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The families of the Loc-RIB peer's OPEN.
+    pub(crate) fn loc_families(&self) -> Vec<(u16, u8)> {
+        lock(&self.loc_cfg)
+            .as_ref()
+            .map_or_else(Vec::new, |c| c.families.clone())
+    }
+
+    /// Makes every station that takes the Loc-RIB reconnect and dump it
+    /// again: after a new Peer Up on a live connection, or when a selection
+    /// deferral ends (nothing was sent meanwhile).
+    pub fn resync_loc(&self) {
+        let st = lock(&self.state);
+        if !st.registry.contains_key(&LOC_RIB_PEER) {
+            return;
+        }
+        for s in st.stations.values().filter(|s| s.cfg.monitor_loc_rib) {
+            lock(&s.shared.q).resync = true;
+            s.shared.wake.notify_one();
+        }
+    }
+
+    /// Queues the Loc-RIB Route Monitoring frames of the update `mk` builds
+    /// on every station that takes the Loc-RIB. Called from the RIB under its
+    /// lock, only while [`Hub::loc_enabled`].
+    pub fn loc_route(&self, mk: impl FnOnce() -> UpdateMessage) {
+        let st = lock(&self.state);
+        let Some(info) = st.registry.get(&LOC_RIB_PEER) else {
+            return;
+        };
+        let frames = monitor::route_monitoring(&st.scope, info, false, &mk(), now());
+        for s in st.stations.values().filter(|s| s.cfg.monitor_loc_rib) {
+            for f in &frames {
+                s.shared.push(f.clone(), Kind::Route);
+            }
         }
     }
 
@@ -690,6 +851,8 @@ impl Hub {
                 want.iter().any(|c| c.monitor_out.wants(true)),
                 Ordering::Relaxed,
             );
+            self.loc_on
+                .store(want.iter().any(|c| c.monitor_loc_rib), Ordering::Relaxed);
             let names: Vec<_> = want.iter().map(|c| c.name.clone()).collect();
             let stale: Vec<_> = st
                 .stations
@@ -741,7 +904,10 @@ impl Hub {
                     connected_since: c.since,
                     monitor: s.cfg.monitor,
                     statistics_interval: s.cfg.statistics_interval,
-                    peers_monitored: u32::try_from(st.registry.len()).unwrap_or(u32::MAX),
+                    peers_monitored: u32::try_from(
+                        st.registry.values().filter(|i| i.loc_rib.is_none()).count(),
+                    )
+                    .unwrap_or(u32::MAX),
                     frames_sent: c.frames,
                     overflows: c.overflows,
                     reconnects: c.dials.saturating_sub(1),
@@ -890,7 +1056,14 @@ async fn session(
         q.resync = false;
         q.dropped = 0;
         q.connected = true;
-        (st.registry.values().cloned().collect::<Vec<_>>(), st.scope)
+        (
+            st.registry
+                .values()
+                .filter(|p| cfg.takes(p.loc_rib.is_some()))
+                .cloned()
+                .collect::<Vec<_>>(),
+            st.scope,
+        )
     };
     let descr = format!("nos-bgpd {}", nos_proto::version::VERSION);
     let vrf_text = cfg.table.as_ref().map(|t| format!("vrf={t}"));
@@ -1015,6 +1188,7 @@ mod tests {
             recv_open: Bytes::from_static(b"RECV"),
             time: Duration::new(7, 9000),
             add_path_afis: HashSet::new(),
+            loc_rib: None,
         }
     }
 
@@ -1259,6 +1433,7 @@ mod tests {
             monitor: BmpMonitor::default(),
             statistics_interval: None,
             monitor_out: BmpMonitorOut::default(),
+            monitor_loc_rib: false,
         };
         hub.set_stations(vec![cfg]).await;
         let mut err = None;

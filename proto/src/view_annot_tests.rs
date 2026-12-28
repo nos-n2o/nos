@@ -141,6 +141,7 @@ fn bmp_station_status() {
                 peer_down: 3,
                 route_monitoring_pre: 4,
                 route_monitoring_post: 5,
+                route_monitoring_loc_rib: 0,
                 end_of_rib: 6,
                 stats: 7,
                 termination: 8,

@@ -64,6 +64,9 @@ pub enum FsmCommand {
     /// `clear bgp <instance> <peer> soft-in` — ask this peer to resend its
     /// Adj-RIB-Out to us, for every address family this session negotiated.
     SendRouteRefresh,
+    /// RFC 5291: send the peer-group's prefix-list again as our ORF
+    /// (REMOVE-ALL, then the entries), after it changed.
+    SendOrf,
     /// Send a Cease NOTIFICATION with this subcode and data (already
     /// encoded by the caller, e.g. an RFC 9003 shutdown communication or the
     /// RFC 4486 §4 maximum-prefix AFI/SAFI/limit) and close.
@@ -187,6 +190,8 @@ pub struct PeerSlot {
     export: std::sync::Mutex<ExportPolicies>,
     /// `peer.soft_reconfiguration_inbound`, replaceable for the same reason.
     soft_reconfig: std::sync::atomic::AtomicBool,
+    /// The ORF entries to send (`peer.orf_list`), replaceable in place (#2063).
+    orf_list: std::sync::Mutex<Arc<Vec<crate::orf::PrefixOrf>>>,
     /// What the established session negotiated: bit 0 RFC 2918 Route Refresh,
     /// bit 1 RFC 7313 Enhanced Route Refresh; 0 outside `Established`.
     refresh_caps: std::sync::atomic::AtomicU8,
@@ -242,6 +247,7 @@ impl PeerSlot {
                 peer.evpn_export_policy.clone(),
             )),
             soft_reconfig: std::sync::atomic::AtomicBool::new(peer.soft_reconfiguration_inbound),
+            orf_list: std::sync::Mutex::new(peer.orf_list.clone()),
             refresh_caps: std::sync::atomic::AtomicU8::new(0),
             reeval: std::sync::Mutex::new(ReevalState::default()),
             counters: crate::counters::PeerCounters::default(),
@@ -347,6 +353,21 @@ impl PeerSlot {
             .import_policy
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = policy;
+    }
+
+    /// The ORF entries to send now.
+    pub fn orf_list(&self) -> Arc<Vec<crate::orf::PrefixOrf>> {
+        self.orf_list
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_orf_list(&self, list: Arc<Vec<crate::orf::PrefixOrf>>) {
+        *self
+            .orf_list
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = list;
     }
 
     pub fn soft_reconfig(&self) -> bool {
@@ -824,6 +845,9 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: false,
+            orf_list: std::sync::Arc::default(),
             add_path: None,
             add_path_send_count: None,
             role: None,

@@ -396,6 +396,12 @@ pub struct BmpStation {
     #[serde(default)]
     #[cli(topic = BgpInstanceBmpStationMonitorOut, words = "monitor-out")]
     pub monitor_out: BmpMonitorOut,
+    /// Also monitor the Loc-RIB (RFC 9069, #2063): the routes this instance
+    /// selected, sent as an emulated peer of type 3. Off by default. Appended
+    /// last: postcard is positional.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceBmpStationMonitorLocRib, words = "monitor-loc-rib")]
+    pub monitor_loc_rib: bool,
 }
 
 /// The Adj-RIB-Out views a `bmp-station` monitors (RFC 8671). Variant order
@@ -1141,6 +1147,8 @@ mod tests {
                 remove_private_as: None,
                 default_originate_ipv4: None,
                 default_originate_ipv6: None,
+                orf_receive: false,
+                orf_send: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1186,6 +1194,8 @@ mod tests {
                 remove_private_as: None,
                 default_originate_ipv4: None,
                 default_originate_ipv6: None,
+                orf_receive: false,
+                orf_send: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1243,6 +1253,8 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

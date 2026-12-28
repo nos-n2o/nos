@@ -55,6 +55,10 @@ pub(super) struct Labeled {
     pub(super) wanted: BTreeSet<IpNet>,
     /// The first ILM push waits for this (#2071).
     pub(super) hold: IlmHold,
+    /// Per peer, the prefixes kept across a graceful restart and not
+    /// re-announced since (RFC 4724, RFC 9494): a new announcement or a
+    /// withdrawal clears the mark.
+    pub(super) stale: HashMap<IpAddr, HashSet<IpNet>>,
 }
 
 /// How long a (re)started instance keeps `nos-ribd`'s previous ILM set at
@@ -160,6 +164,9 @@ impl BgpRib {
                     if table.remove(&n.prefix).is_some() {
                         info!(peer = %from, family = %family, prefix = %n.prefix, "labeled route withdrawn");
                     }
+                    if let Some(set) = self.labeled.stale.get_mut(&from) {
+                        set.remove(&n.prefix);
+                    }
                     warn!(peer = %from, family = %family, prefix = %n.prefix, "labeled route rejected by import policy");
                     continue;
                 };
@@ -177,6 +184,9 @@ impl BgpRib {
                     label: n.label,
                     route,
                 };
+                if let Some(set) = self.labeled.stale.get_mut(&from) {
+                    set.remove(&n.prefix);
+                }
                 if table.insert(n.prefix, new.clone()) != Some(new) {
                     info!(peer = %from, family = %family, prefix = %n.prefix, labels = ?[n.label], next_hop = %mp.next_hop, "labeled route learned");
                 }
@@ -190,6 +200,9 @@ impl BgpRib {
     /// Removes `prefix` from `peer`'s labeled Adj-RIB-In (logged) and
     /// re-selects it.
     pub(super) fn drop_labeled(&mut self, peer: IpAddr, prefix: IpNet) {
+        if let Some(set) = self.labeled.stale.get_mut(&peer) {
+            set.remove(&prefix);
+        }
         let removed = self
             .labeled
             .adj_in
@@ -228,17 +241,117 @@ impl BgpRib {
         }
     }
 
-    /// A session ended: its labeled paths and what it was sent go.
-    // ponytail: no graceful restart for SAFI 4, its paths go at once.
-    pub(super) fn labeled_peer_down(&mut self, peer: IpAddr) {
+    /// A session ended: what it was sent goes, and so do its labeled paths
+    /// except the ones of `retained` families, which stay as stale
+    /// (graceful restart, RFC 4724 §4.2).
+    pub(super) fn labeled_peer_down(&mut self, peer: IpAddr, retained: &[AddressFamily]) {
         self.labeled.out.remove(&peer);
-        let Some(table) = self.labeled.adj_in.remove(&peer) else {
+        let Some(table) = self.labeled.adj_in.get(&peer) else {
+            self.labeled.stale.remove(&peer);
             return;
         };
-        for prefix in table.into_keys() {
+        let (keep, drop): (Vec<IpNet>, Vec<IpNet>) = table
+            .keys()
+            .copied()
+            .partition(|p| retained.contains(&labeled_family(*p)));
+        if keep.is_empty() {
+            self.labeled.adj_in.remove(&peer);
+            self.labeled.stale.remove(&peer);
+        } else {
+            self.labeled.stale.insert(peer, keep.into_iter().collect());
+            if let Some(t) = self.labeled.adj_in.get_mut(&peer) {
+                for p in &drop {
+                    t.remove(p);
+                }
+            }
+        }
+        for prefix in drop {
             info!(peer = %peer, family = %labeled_family(prefix), prefix = %prefix, "labeled route withdrawn");
             self.select_labeled(prefix);
         }
+    }
+
+    /// RFC 7313 BoRR: every labeled route of `family` held from `peer`
+    /// becomes stale until re-announced.
+    pub(super) fn mark_labeled_stale(&mut self, peer: IpAddr, family: AddressFamily) {
+        if let Some(t) = self.labeled.adj_in.get(&peer) {
+            self.labeled
+                .stale
+                .entry(peer)
+                .or_default()
+                .extend(t.keys().filter(|p| labeled_family(**p) == family));
+        }
+    }
+
+    /// Withdraws `peer`'s stale labeled routes of `family`; how many.
+    pub(super) fn purge_stale_labeled(&mut self, peer: IpAddr, family: AddressFamily) -> usize {
+        let Some(set) = self.labeled.stale.get_mut(&peer) else {
+            return 0;
+        };
+        let purge: Vec<IpNet> = set
+            .iter()
+            .copied()
+            .filter(|p| labeled_family(*p) == family)
+            .collect();
+        set.retain(|p| labeled_family(*p) != family);
+        let mut count = 0;
+        for prefix in purge {
+            let gone = self
+                .labeled
+                .adj_in
+                .get_mut(&peer)
+                .and_then(|t| t.remove(&prefix))
+                .is_some();
+            if gone {
+                count += 1;
+                info!(peer = %peer, family = %family, %prefix, evt_key = "*", evt = "purged-stale-route", "bgp: purged stale route");
+                self.select_labeled(prefix);
+            }
+        }
+        count
+    }
+
+    /// RFC 9494 §4.3 for `peer`'s stale labeled routes of `family`: one
+    /// carrying `NO_LLGR` is withdrawn, any other gets `LLGR_STALE`.
+    pub(super) fn llgr_mark_labeled(&mut self, peer: IpAddr, family: AddressFamily) {
+        use crate::message::{COMMUNITY_LLGR_STALE as LLGR_STALE, COMMUNITY_NO_LLGR as NO_LLGR};
+        let keys: Vec<IpNet> = self
+            .labeled
+            .stale
+            .get(&peer)
+            .into_iter()
+            .flatten()
+            .filter(|p| labeled_family(**p) == family)
+            .copied()
+            .collect();
+        for prefix in keys {
+            let Some(path) = self
+                .labeled
+                .adj_in
+                .get_mut(&peer)
+                .and_then(|t| t.get_mut(&prefix))
+            else {
+                continue;
+            };
+            if path.route.communities.contains(&NO_LLGR) {
+                if let Some(set) = self.labeled.stale.get_mut(&peer) {
+                    set.remove(&prefix);
+                }
+                self.drop_labeled(peer, prefix);
+            } else if !path.route.communities.contains(&LLGR_STALE) {
+                path.route.communities.push(LLGR_STALE);
+                self.select_labeled(prefix);
+            }
+        }
+    }
+
+    /// How many labeled routes of `peer` are stale, of `family` or any.
+    pub(super) fn stale_labeled(&self, peer: IpAddr, family: Option<AddressFamily>) -> usize {
+        self.labeled.stale.get(&peer).map_or(0, |s| {
+            s.iter()
+                .filter(|p| family.is_none_or(|f| labeled_family(**p) == f))
+                .count()
+        })
     }
 
     /// Re-decides `prefix`'s labeled best path (every peer's path with a
@@ -275,6 +388,7 @@ impl BgpRib {
             };
             // `push_entry` reads it.
             self.unicast_changes.mark(prefix);
+            self.loc_tap_labeled(prefix);
         }
         if self.deferring() {
             return;
@@ -446,6 +560,11 @@ impl BgpRib {
 
     /// Whether the ILM set may be pushed (`IlmHold`).
     pub fn ilm_ready(&mut self, now: std::time::Instant) -> bool {
+        // A selection deferral (graceful restart) picks nothing yet: the set
+        // would be partial (the same gate as the `nos-ribd` push).
+        if self.deferring() {
+            return false;
+        }
         let h = &mut self.labeled.hold;
         if !h.on {
             return true;

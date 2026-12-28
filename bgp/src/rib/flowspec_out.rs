@@ -253,6 +253,7 @@ impl BgpRib {
             Some(n) => self.flowspec_loc.insert(k.clone(), n),
             None => self.flowspec_loc.remove(k),
         };
+        self.loc_tap_flow(k);
         if self.deferring() {
             return; // the deferral's end sends the initial update
         }

@@ -49,6 +49,7 @@ fn base(addr: &str) -> PeerSummary {
         last_notification_received: None,
         last_reset_reason: None,
         flap_count: 0,
+        disabled_families: vec![],
         received_prefixes: None,
         advertised_prefixes: None,
         negotiated: None,
@@ -122,6 +123,7 @@ fn established() -> PeerSummary {
         graceful_restart: false,
         families: vec!["ipv4-unicast".into(), "l2vpn-evpn".into()],
         add_path: vec!["ipv4-unicast both".into()],
+        orf: vec![],
     });
     p.local_address = Some("10.0.0.1".parse().unwrap());
     p.local_port = Some(41234);

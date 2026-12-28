@@ -477,6 +477,10 @@ struct RemoteInfo {
     /// Our RFC 9234 role toward the peer, when both sides announced a legal
     /// pair (`negotiate_role`).
     role: Option<nos_proto::BgpRole>,
+    /// RFC 5291 prefix ORF, `[ipv4, ipv6]`: the peer may send us entries
+    /// (our Receive, its Send) and we may send it ours (`negotiate_orf`).
+    orf_recv: [bool; 2],
+    orf_send: [bool; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,6 +539,8 @@ enum Action {
         enhanced_refresh: bool,
         gr: Option<PeerGr>,
         role: Option<nos_proto::BgpRole>,
+        orf_recv: [bool; 2],
+        orf_send: [bool; 2],
     },
     Close,
 }
@@ -556,6 +562,9 @@ struct NegotiationContext {
     /// RFC 6286 §2.1: our BGP Identifier on an iBGP session, which the peer's
     /// OPEN must not repeat; `None` on an eBGP session.
     own_ibgp_id: Option<Ipv4Addr>,
+    /// RFC 5291 prefix ORF: what this session offers, receive and send (#2063).
+    orf_receive: bool,
+    orf_send: bool,
 }
 
 /// RFC 9234 §4.2: the peer's Role must be our role's counterpart (Table 2).
@@ -588,6 +597,37 @@ fn negotiate_role(
     }
 }
 
+/// RFC 5291 prefix ORF per `[ipv4, ipv6]` unicast family: `(recv, send)`,
+/// where we may receive the peer's entries (our Receive, its Send) and send
+/// ours (our Send, its Receive). Needs the unicast family negotiated.
+fn negotiate_orf(
+    open: &OpenMessage,
+    ctx: &NegotiationContext,
+    unicast: [bool; 2],
+) -> ([bool; 2], [bool; 2]) {
+    let mode = |afi: u16| {
+        open.capabilities
+            .iter()
+            .filter_map(|c| match c {
+                message::Capability::Orf(o) if (o.afi, o.safi) == (afi, 1) => {
+                    Some(o.prefix_mode())
+                }
+                _ => None,
+            })
+            .fold(0, |a, m| a | m)
+    };
+    let per = |afi: u16, i: usize| {
+        let m = mode(afi);
+        (
+            unicast[i] && ctx.orf_receive && m & crate::orf::SEND != 0,
+            unicast[i] && ctx.orf_send && m & crate::orf::RECEIVE != 0,
+        )
+    };
+    let (r4, s4) = per(AFI_IPV4, 0);
+    let (r6, s6) = per(AFI_IPV6, 1);
+    ([r4, r6], [s4, s6])
+}
+
 /// Pure state transition core — the unit-test surface for this module.
 fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>, Vec<Action>) {
     match (state, event) {
@@ -613,6 +653,8 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
                 enhanced_refresh: remote.enhanced_refresh,
                 gr: remote.gr,
                 role: remote.role,
+                orf_recv: remote.orf_recv,
+                orf_send: remote.orf_send,
             }],
         ),
         (State::Established(remote), Event::KeepaliveReceived) => {
@@ -747,7 +789,14 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
         actions.insert(0, Action::RoleMismatch { received });
         return (state, actions);
     };
+    let (orf_recv, orf_send) = negotiate_orf(
+        open,
+        ctx,
+        [negotiated_ipv4_unicast, negotiated_ipv6_unicast],
+    );
     let remote = RemoteInfo {
+        orf_recv,
+        orf_send,
         role,
         asn: remote_asn,
         bgp_id: open.bgp_identifier,
@@ -904,6 +953,9 @@ async fn classify_inbound(
                 // BMP pre-policy: the UPDATE as received, before the RIB lock.
                 bgp_rib.bmp().route_pre(peer.remote_address, &update);
                 let mut rib = bgp_rib.lock().await;
+                if let Some(wire) = disable_malformed_families(&update, remote, peer, &mut rib) {
+                    return Some(Event::MalformedMessage(wire));
+                }
                 rib.handle_update(
                     peer.remote_address,
                     remote_is_ibgp,
@@ -929,6 +981,19 @@ async fn classify_inbound(
             resend_loc_rib(rr, state, peer, bgp_rib, refresh, slot.counters()).await;
             None
         }
+        BgpMessage::OrfRefresh(r) => {
+            if !matches!(state, State::Established(_)) {
+                return Some(Event::UnexpectedUpdate);
+            }
+            // The limiter delays what is put in force, never the entries.
+            let allow = gr::family_of(r.afi, r.safi)
+                .is_none_or(|f| slot.counters().refresh_allow(f));
+            bgp_rib
+                .lock()
+                .await
+                .orf_refresh(peer.remote_address, &r, allow);
+            None
+        }
         BgpMessage::EndOfRib { afi, safi } => {
             if !matches!(state, State::Established(_)) {
                 return Some(Event::UnexpectedUpdate);
@@ -945,6 +1010,39 @@ async fn classify_inbound(
             None
         }
     }
+}
+
+/// RFC 7606 section 7.11 / RFC 4760 section 7 for the MP attributes of
+/// `update` that did not decode but named their family: a negotiated family
+/// is switched off for the session and its routes withdrawn; the session
+/// resets instead (`Some(error)`) when the family is not negotiated here or is
+/// the only one, as an empty session would hide the fault.
+fn disable_malformed_families(
+    update: &message::UpdateMessage,
+    remote: &RemoteInfo,
+    peer: &PeerContext,
+    rib: &mut crate::rib::RibGuard<'_>,
+) -> Option<WireError> {
+    let wire = negotiated_wire_families(remote);
+    for f in &update.disabled {
+        let hex: String = f.attr.iter().map(|b| format!("{b:02x}")).collect();
+        let family = gr::family_of(f.afi, f.safi).filter(|_| wire.contains(&(f.afi, f.safi)));
+        let Some(family) = family.filter(|_| wire.len() > 1) else {
+            warn!(
+                peer = %peer.remote_address, afi = f.afi, safi = f.safi, reach = f.reach, attribute = %hex,
+                evt = "malformed-mp-attribute-resetting-session",
+                "bgp: malformed MP attribute of a family that cannot be disabled, resetting the session"
+            );
+            return Some(WireError::MalformedMpAttribute);
+        };
+        let removed = rib.disable_family(peer.remote_address, family);
+        warn!(
+            peer = %peer.remote_address, family = %family, reach = f.reach, removed, attribute = %hex,
+            evt = "family-disabled-after-malformed-mp-attribute",
+            "bgp: malformed MP attribute, family disabled for this session (RFC 7606 section 7.11); `clear bgp` to retry"
+        );
+    }
+    None
 }
 
 /// Per-session route-refresh state: RFC 7313 stale deadlines and the
@@ -995,6 +1093,9 @@ async fn resend_loc_rib(
     let mut rib = bgp_rib.lock().await;
     match rr.subtype {
         message::REFRESH_REQUEST => {
+            // ORF entries a DEFER (or the limiter) held come into force
+            // first: entries are never delayed (RFC 5291 section 4).
+            rib.orf_plain_refresh(peer.remote_address, family);
             // One limiter per family (#629): a policy change asks for every
             // negotiated family at once, which one shared burst of 2 would cut off.
             if counters.refresh_allow(family) {
@@ -1124,6 +1225,7 @@ async fn send_route_refresh(
     state: &State,
     peer: &PeerContext,
     counters: &PeerCounters,
+    disabled: &[(u16, u8)],
 ) {
     let State::Established(remote) = state else {
         return;
@@ -1134,7 +1236,10 @@ async fn send_route_refresh(
         );
         return;
     }
-    let families = negotiated_wire_families(remote);
+    // A family switched off after a malformed MP attribute is not asked for.
+    let families = negotiated_wire_families(remote)
+        .into_iter()
+        .filter(|f| !disabled.contains(f));
     for (afi, safi) in families {
         let _ = send_counted(
             counters,
@@ -1418,6 +1523,23 @@ async fn build_open_message(
     open.capabilities
         .push(message::Capability::EnhancedRouteRefresh);
     open.capabilities.push(message::Capability::ExtendedMessage);
+    if ctx.orf_receive || ctx.orf_send {
+        let sr = u8::from(ctx.orf_receive) * crate::orf::RECEIVE
+            | u8::from(ctx.orf_send) * crate::orf::SEND;
+        for (family, afi) in [
+            (AddressFamily::Ipv4Unicast, AFI_IPV4),
+            (AddressFamily::Ipv6Unicast, AFI_IPV6),
+        ] {
+            if peer.address_families.contains(&family) {
+                open.capabilities
+                    .push(message::Capability::Orf(crate::orf::OrfCap {
+                        afi,
+                        safi: 1,
+                        types: vec![(crate::orf::TYPE_PREFIX, sr)],
+                    }));
+            }
+        }
+    }
     if let Some(mode) = ctx.add_path {
         // Only when configured (a route-server client defaults to
         // `Both`): unlike the other capabilities, it changes the NLRI
@@ -1585,8 +1707,22 @@ async fn handle_command(
     };
     match cmd {
         FsmCommand::UpdateAo(_) => unreachable!("handled above"),
+        FsmCommand::SendOrf => {
+            if let State::Established(remote) = state {
+                let entries = cx.slot.orf_list();
+                for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
+                    if remote.orf_send[i] {
+                        let msg = BgpMessage::OrfRefresh(crate::orf::refresh_for(afi, &entries));
+                        let _ = send_counted(cx.slot.counters(), writer, msg).await;
+                        info!(peer = %peer.remote_address, afi, entries = entries.len(), evt = "orf-resent", "bgp: prefix ORF changed, sent again in place");
+                    }
+                }
+            }
+            None
+        }
         FsmCommand::SendRouteRefresh => {
-            send_route_refresh(writer, state, peer, cx.slot.counters()).await;
+            let disabled = cx.bgp_rib.lock().await.disabled_wire(peer.remote_address);
+            send_route_refresh(writer, state, peer, cx.slot.counters(), &disabled).await;
             None
         }
         FsmCommand::Cease { .. } | FsmCommand::BfdDown { .. } => {
@@ -1701,6 +1837,8 @@ async fn report_established(
         enhanced_refresh,
         gr: remote_gr,
         role: negotiated_role,
+        orf_recv,
+        orf_send,
     } = action
     else {
         unreachable!("called for ReportEstablished only")
@@ -1810,6 +1948,11 @@ async fn report_established(
     writer.encoder_mut().two_octet_as = !*four_octet_as;
     reader.decoder_mut().extended = *extended_message;
     writer.encoder_mut().extended = *extended_message;
+    reader.decoder_mut().orf_afis = [(AFI_IPV4, orf_recv[0]), (AFI_IPV6, orf_recv[1])]
+        .into_iter()
+        .filter(|(_, on)| *on)
+        .map(|(afi, _)| (afi, 1))
+        .collect();
     info!(
         extended_message = *extended_message,
         evt = "extended-message-negotiated",
@@ -1828,6 +1971,7 @@ async fn report_established(
     // restarting process's selection deferral.
     let mut rib = bgp_rib.lock().await;
     rib.set_peer_gr(peer.remote_address, gr_negotiated);
+    rib.set_peer_orf_recv(peer.remote_address, *orf_recv);
     rib.set_peer_damping(peer.remote_address, peer.damping);
     rib.set_peer_soft_reconfig(peer.remote_address, slot.soft_reconfig());
     slot.set_refresh_caps(*route_refresh, *enhanced_refresh);
@@ -1900,6 +2044,24 @@ async fn report_established(
         slot.export_policies().0,
         outbox_tx.clone(),
     );
+    // RFC 5291: our own prefix filter, as a ROUTE-REFRESH with IMMEDIATE.
+    let orf_entries = slot.orf_list();
+    for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
+        if orf_send[i] {
+            let msg = BgpMessage::OrfRefresh(crate::orf::refresh_for(afi, &orf_entries));
+            let _ = send_counted(slot.counters(), writer, msg).await;
+            info!(peer = %peer.remote_address, afi, entries = orf_entries.len(), evt = "orf-sent", "bgp: prefix ORF sent");
+        }
+    }
+    let summary_orf: Vec<String> = [("ipv4", 0), ("ipv6", 1)]
+        .into_iter()
+        .flat_map(|(n, i)| {
+            [(orf_recv[i], "receive"), (orf_send[i], "send")]
+                .into_iter()
+                .filter(|(on, _)| *on)
+                .map(move |(_, d)| format!("{n} {d}"))
+        })
+        .collect();
     slot.status.send_modify(|s| {
         s.state = PeerState::Established;
         s.remote_asn = Some(*remote_asn);
@@ -1918,6 +2080,7 @@ async fn report_established(
             graceful_restart: gr_negotiated.is_some(),
             families: summary_families.clone(),
             add_path: summary_add_path.clone(),
+            orf: summary_orf.clone(),
         });
     });
     info!(
@@ -2069,6 +2232,8 @@ pub async fn run(
         role: slot.peer.role,
         strict_mode: slot.peer.strict_mode,
         own_ibgp_id: remote_is_ibgp.then_some(local.router_id),
+        orf_receive: slot.peer.orf_receive,
+        orf_send: slot.peer.orf_send,
     };
 
     let mut state = State::OpenSent;
@@ -2254,6 +2419,7 @@ pub async fn run(
                     recv_open: crate::bmp::bgp_pdu(BgpMessage::Open(recv)),
                     time: crate::bmp::now(),
                     add_path_afis: reader.decoder_mut().add_path_afis.clone(),
+                    loc_rib: None,
                 });
                 if bgp_rib.bmp().out_enabled(false) {
                     // The initial update ran before the hub knew the peer.
@@ -2822,6 +2988,8 @@ mod tests {
             role: None,
             strict_mode: false,
             own_ibgp_id: None,
+            orf_receive: false,
+            orf_send: false,
         }
     }
 
@@ -2841,6 +3009,8 @@ mod tests {
             role: None,
             strict_mode: false,
             own_ibgp_id: None,
+            orf_receive: false,
+            orf_send: false,
         }
     }
 
@@ -3439,6 +3609,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,
@@ -3472,6 +3644,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,
@@ -3508,6 +3682,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,
@@ -3579,6 +3755,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,
@@ -3610,6 +3788,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,
@@ -3641,6 +3821,8 @@ mod tests {
             negotiated_labeled: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
+            orf_recv: [false; 2],
+            orf_send: [false; 2],
             add_path: [AddPathDir::default(); 6],
             role: None,
             four_octet_as: true,

@@ -333,6 +333,9 @@ fn resolve_one(
             .default_originate_ipv6
             .as_ref()
             .map(|d| d.policy.as_deref().map(|n| policy_cache.resolve(Some(n)))),
+        orf_receive: group.orf_receive,
+        orf_send: group.orf_send.is_some(),
+        orf_list: Arc::new(orf_list(cfg, group.orf_send.as_deref())),
         enforce_first_as: group.enforce_first_as.unwrap_or(true),
         flowspec_validation: group.flowspec_validation,
         add_path: group.effective_add_path(),
@@ -546,6 +549,7 @@ async fn resync(
             watchdog_socket,
         )
         .await;
+    sessions.set_bmp_loc_rib(own, own.routing_table.clone());
     // After `reconcile`, which sets the local ASN/router-id the AGGREGATOR
     // attribute carries.
     sessions.set_aggregates(own.aggregates.clone()).await;
@@ -553,6 +557,19 @@ async fn resync(
     sessions.set_rtc_membership(rtc_membership).await;
     config::applied(version);
     pending
+}
+
+/// The ORF entries of the prefix-list `name` (#2063): each entry a permit
+/// entry, numbered in list order; an unknown name gives none (commit
+/// validation refuses it, a stale snapshot only meets it here).
+fn orf_list(cfg: &nos_proto::Config, name: Option<&str>) -> Vec<crate::orf::PrefixOrf> {
+    cfg.prefix_lists
+        .iter()
+        .filter(|l| Some(l.name.as_str()) == name)
+        .flat_map(|l| &l.entries)
+        .zip(1u32..)
+        .map(|(e, seq)| crate::orf::from_prefix_list(seq, e.cidr, e.range))
+        .collect()
 }
 
 /// The BFD sessions `own`'s peers want: a non-shut peer whose peer-group
