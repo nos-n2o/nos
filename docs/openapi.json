@@ -2121,7 +2121,7 @@
             "type": "integer"
           },
           "route_monitoring_loc_rib": {
-            "description": "Route Monitoring of the Loc-RIB (RFC 9069, peer type 3).",
+            "description": "Route Monitoring of the Loc-RIB (RFC 9069, peer type 3). Appended last:\npostcard is positional.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"

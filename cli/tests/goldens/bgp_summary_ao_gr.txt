@@ -72,6 +72,7 @@ Negotiated
   Graceful-Restart        no
   Families                ipv4-unicast, l2vpn-evpn
   Add-Path                ipv4-unicast both
+  Orf                     
 Local-Address             10.0.0.1
 Local-Port                41234
 Bfd-State                 Up
@@ -86,3 +87,4 @@ Default-Originate         -
 Refresh-Tokens            -
 Local-Role                -
 Remote-Role               -
+Disabled-Families         

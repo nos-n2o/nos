@@ -3751,7 +3751,7 @@ mod tests {
         };
         let out = render_bgp_bmp("r1", &[s]);
         assert!(out.contains("c1 192.0.2.9:11019 backoff monitor both statistics 60s peers 2 overflows 1 reconnects 3 last-error \"refused\""));
-        assert!(out.contains("route-monitoring pre 4 post 0 end-of-rib 0"));
+        assert!(out.contains("route-monitoring pre 4 post 0 loc-rib 0 end-of-rib 0"));
     }
 
     #[test]

@@ -888,3 +888,54 @@ mod tests {
         assert_eq!(f[0][7], 0x10 | 0x40 | 0x20);
     }
 }
+
+#[cfg(test)]
+mod loc_rib_builders {
+    use super::*;
+    use crate::message::{SAFI_LABELED, SAFI_RTC};
+    use tokio_util::codec::Decoder;
+
+    fn back(u: &UpdateMessage) -> UpdateMessage {
+        let mut buf = BytesMut::from(&encode_plain(u)[..]);
+        match BgpCodec::default().decode(&mut buf).unwrap() {
+            Some(BgpMessage::Update(u)) => u,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn route() -> RibRoute {
+        crate::rib::LabeledPath::local(3).route
+    }
+
+    /// Labeled and RT-Constraint Loc-RIB updates survive the codec, both ways.
+    #[test]
+    fn labeled_and_rtc_loc_rib_updates_round_trip() {
+        let p: IpNet = "2001:db8::/32".parse().unwrap();
+        let mut r = route();
+        r.next_hop = Some("192.0.2.1".parse().unwrap());
+        let u = back(&labeled_to_update(p, 3002, &r));
+        assert_eq!(
+            (u.mp_reach[0].afi, u.mp_reach[0].safi),
+            (AFI_IPV6, SAFI_LABELED)
+        );
+        assert_eq!(u.mp_reach[0].labeled[0].label, 3002);
+        assert_eq!(
+            u.mp_reach[0].next_hop,
+            "192.0.2.1".parse::<IpAddr>().unwrap()
+        );
+        let w = back(&labeled_withdraw_to_update(p));
+        assert_eq!(w.mp_unreach[0].labeled[0].prefix, p);
+        let key = crate::message::RtcNlri {
+            origin_as: 65000,
+            rt: 0x0002_fde8_0000_2710,
+            bits: 96,
+        };
+        let u = back(&rtc_to_update(key, &r));
+        assert_eq!(
+            (u.mp_reach[0].afi, u.mp_reach[0].safi),
+            (AFI_IPV4, SAFI_RTC)
+        );
+        assert_eq!(u.mp_reach[0].rtc, [key]);
+        assert_eq!(back(&rtc_withdraw_to_update(key)).mp_unreach[0].rtc, [key]);
+    }
+}

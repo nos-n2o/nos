@@ -45,6 +45,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "orf_refresh"
+path = "fuzz_targets/orf_refresh.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ospfv3_lsa"
 path = "fuzz_targets/ospfv3_lsa.rs"
 test = false

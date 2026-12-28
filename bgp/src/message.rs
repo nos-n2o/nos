@@ -4116,6 +4116,76 @@ mod tests {
         assert_eq!(decode_mp_reach(&wire, &HashSet::new()).unwrap(), reach);
     }
 
+    /// RFC 7606 section 7.11: whatever family a malformed MP attribute names,
+    /// its AFI/SAFI is returned for the receiver to disable; a duplicate
+    /// attribute and a truncated head still reset.
+    #[test]
+    fn every_family_of_a_malformed_mp_attribute_is_named() {
+        let update = |attrs: &[(u8, Vec<u8>)]| {
+            let mut a = Vec::new();
+            encode_attribute(&mut a, 0x40, ATTR_ORIGIN, &[0]);
+            encode_attribute(&mut a, 0x40, ATTR_AS_PATH, &[]);
+            for (t, v) in attrs {
+                encode_attribute(&mut a, 0x80, *t, v);
+            }
+            let mut body = vec![0, 0];
+            body.extend(u16::try_from(a.len()).unwrap().to_be_bytes());
+            body.extend(a);
+            parse_update(&body, &HashSet::new(), false)
+        };
+        for (afi, safi) in [
+            (AFI_IPV4, 1),
+            (AFI_IPV6, 1),
+            (AFI_IPV4, SAFI_LABELED),
+            (AFI_IPV6, SAFI_LABELED),
+            (AFI_IPV4, SAFI_VPN),
+            (AFI_IPV6, SAFI_VPN),
+            (AFI_L2VPN, SAFI_EVPN),
+            (AFI_IPV4, SAFI_FLOWSPEC),
+            (AFI_IPV6, SAFI_FLOWSPEC),
+            (AFI_IPV4, SAFI_FLOWSPEC_VPN),
+            (AFI_IPV4, SAFI_RTC),
+        ] {
+            // A next-hop length that overruns the value: undecodable.
+            let mut bad = afi.to_be_bytes().to_vec();
+            bad.extend([safi, 200, 0xff]);
+            for attr in [ATTR_MP_REACH_NLRI, ATTR_MP_UNREACH_NLRI] {
+                // An MP_UNREACH has no next hop: cut its NLRI instead.
+                let value = if attr == ATTR_MP_REACH_NLRI {
+                    bad.clone()
+                } else {
+                    let mut v = afi.to_be_bytes().to_vec();
+                    v.extend([safi, 0xff, 0xff, 0xff]);
+                    v
+                };
+                let u = update(&[(attr, value)]).unwrap();
+                // Unicast MP_UNREACH junk may decode as a prefix: only the
+                // non-decoding ones name the family.
+                if !u.disabled.is_empty() {
+                    assert_eq!((u.disabled[0].afi, u.disabled[0].safi), (afi, safi));
+                    assert_eq!(u.disabled[0].reach, attr == ATTR_MP_REACH_NLRI);
+                    assert!(u.disabled[0].attr.len() <= MP_FAULT_BYTES);
+                }
+                if attr == ATTR_MP_REACH_NLRI {
+                    assert_eq!(u.disabled.len(), 1, "{afi}/{safi}");
+                }
+            }
+        }
+        // Two MP_REACH_NLRI attributes: still a reset (section 3(g)).
+        let good = encode_mp_reach(&vpn_reach(
+            AFI_IPV4,
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+            vpn_routes(1),
+        ));
+        assert!(update(&[
+            (ATTR_MP_REACH_NLRI, good.clone()),
+            (ATTR_MP_REACH_NLRI, good)
+        ])
+        .is_err());
+        // AFI/SAFI not even readable: a reset.
+        assert!(update(&[(ATTR_MP_REACH_NLRI, vec![0, 2])]).is_err());
+    }
+
     #[test]
     fn the_orf_capability_round_trips_in_an_open() {
         let mut open = build_open(65001, Ipv4Addr::new(1, 1, 1, 1), 90);

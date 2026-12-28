@@ -1330,10 +1330,6 @@ pub struct BmpFrameCounts {
     /// Route Monitoring, post-policy.
     #[view(unit = count)]
     pub route_monitoring_post: u64,
-    /// Route Monitoring of the Loc-RIB (RFC 9069, peer type 3).
-    #[serde(default)]
-    #[view(unit = count)]
-    pub route_monitoring_loc_rib: u64,
     /// End-of-RIB markers (a Route Monitoring message with no routes), either
     /// stream; not counted in the two fields above.
     #[view(unit = count)]
@@ -1344,6 +1340,11 @@ pub struct BmpFrameCounts {
     /// Termination.
     #[view(unit = count)]
     pub termination: u64,
+    /// Route Monitoring of the Loc-RIB (RFC 9069, peer type 3). Appended last:
+    /// postcard is positional.
+    #[serde(default)]
+    #[view(unit = count)]
+    pub route_monitoring_loc_rib: u64,
 }
 
 /// One `bmp-station`'s status, for `show bgp bmp`.
