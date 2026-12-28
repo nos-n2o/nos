@@ -10,7 +10,7 @@ use nos_proto::{
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::sr_policy::{Policies, Service, Steering};
+use crate::sr_policy::{Member, Policies, Service, Stack, Steering};
 
 /// Where a route came from. New sources are appended as new variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1731,13 +1731,18 @@ impl Rib {
             sid: q.srv6_sid,
             ipv6: false,
         };
+        // Without a service SID the caller puts its VPN label under the
+        // answer: no SRv6 path, like a labelled hop in `Member::hop`.
+        let fit = |m: &Member| {
+            (q.srv6_sid.is_some() || matches!(m.stack, Stack::Mpls(_)))
+                .then(|| m.hop(&service))
+                .flatten()
+        };
         let source = crate::server::to_source_kind(c.source);
         if let Some(s) = self.sr.steer(&endpoints, &q.colors) {
             let hops: Option<Vec<NextHop>> = match &s {
                 Steering::Drop { .. } => Some(Vec::new()),
-                Steering::Policy { members, .. } => {
-                    members.iter().map(|m| m.hop(&service)).collect()
-                }
+                Steering::Policy { members, .. } => members.iter().map(fit).collect(),
             };
             if hops.as_ref().is_some_and(Vec::is_empty) && self.sr_hold {
                 return None;
@@ -1746,8 +1751,7 @@ impl Rib {
                 let backup = match &s {
                     Steering::Drop { .. } => None,
                     Steering::Policy { next, drop, .. } => {
-                        let mut b: Vec<NextHop> =
-                            next.iter().filter_map(|m| m.hop(&service)).collect();
+                        let mut b: Vec<NextHop> = next.iter().filter_map(fit).collect();
                         if !drop {
                             b.extend(igp());
                         }

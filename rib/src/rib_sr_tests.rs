@@ -274,6 +274,52 @@ fn a_vpn_next_hop_gets_the_transport_stack() {
     assert_eq!(r.hops, [hop("10.0.1.7", &[])]);
 }
 
+/// The VPN label is added by `nos-bgpd` after the answer, so an `SRv6` path
+/// must not be one of its hops, nor the backup.
+#[test]
+fn an_mpls_service_never_takes_an_srv6_path() {
+    let mut rib = diamond();
+    igp(&mut rib, "fc00:0:3::/48", vec![hop("fe80::c", &[])]);
+    let mut cfg = config();
+    cfg.segment_lists[0].segments = vec![SrSegment {
+        seq: 10,
+        usid: Some("fc00:0:3::".parse().unwrap()),
+        ..SrSegment::default()
+    }];
+    rib.set_sr_config(&cfg);
+    let vpn = NextHopQuery {
+        colors: vec![color(100)],
+        ..ip(D).into()
+    };
+    let mut labelled = bgp("10.100.0.0/24", D, &[100]);
+    labelled.next_hops[0].labels = vec![3003];
+    // The active path is SRv6: the IGP path.
+    let k = rib.kernel_entry(&bgp("10.100.0.0/24", D, &[100])).unwrap();
+    assert!(
+        k.next_hops[0].srv6_sid().is_some(),
+        "plain traffic takes it"
+    );
+    let r = rib.resolve(&vpn).unwrap();
+    assert_eq!(r.hops, [hop("10.0.1.2", &[16004])]);
+    assert_eq!((r.backup, r.sr_policy, r.discard), (None, None, false));
+    let k = rib.kernel_entry(&labelled).unwrap();
+    assert_eq!(k.next_hops, [hop("10.0.1.2", &[16004, 3003])]);
+    // MPLS is active and SRv6 is next: the IGP path is the backup, if any.
+    cfg.policies[0].candidate_paths[1].preference = 300;
+    for drop in [false, true] {
+        cfg.policies[0].drop_upon_invalid = drop;
+        rib.set_sr_config(&cfg);
+        let r = rib.resolve(&vpn).unwrap();
+        assert_eq!(r.hops, [hop("10.0.2.3", &[16104])]);
+        let backup = (!drop).then(|| hop("10.0.1.2", &[16004]));
+        assert_eq!(r.backup, backup);
+        assert_eq!(r.sr_policy.as_deref(), Some("GOLD"));
+        let k = rib.kernel_entry(&labelled).unwrap();
+        assert_eq!(k.next_hops, [hop("10.0.2.3", &[16104, 3003])]);
+        assert_eq!(k.backup, backup.map(|b| b.gateway));
+    }
+}
+
 #[test]
 fn an_srv6_service_is_steered_by_the_locator_of_its_sid() {
     let mut rib = Rib::new();
