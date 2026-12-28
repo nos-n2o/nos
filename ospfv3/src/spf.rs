@@ -1659,7 +1659,7 @@ fn collect_external_route(
 
 /// RFC 9513 section 5: the route of every Locator TLV of a reachable router.
 /// A SID is never installed. A prefix advertisement of the same path class
-/// wins over the locator; algorithms other than 0 (Flex-Algo) are skipped.
+/// wins over the locator; one of a flexible algorithm is `sr::compute_flex`'s.
 /// `ponytail:` a locator route has no SR labels and no tag.
 fn collect_locator_routes(
     graph: &Reach,
@@ -1723,7 +1723,8 @@ pub struct LocatorOffer {
 /// inter-area ones (type 2, `ctx.backbone`, never root's own) and the
 /// external types 3 and 4 of an ASBR of the area. `ponytail:` the ASBR test
 /// stops an ABR copying another ABR's copy back; types 5 and 6 are never
-/// passed on (RFC 3101 translation of a Locator LSA is not specified).
+/// passed on (RFC 3101 translation of a Locator LSA is not specified), nor is
+/// a locator of a flexible algorithm (it needs that algorithm's distance).
 pub fn locator_offers(
     root: Ipv4Addr,
     lsas: &[std::sync::Arc<Lsa>],
@@ -1763,12 +1764,12 @@ pub fn locator_offers(
     out
 }
 
-fn prefix_key(prefix: Ipv6Net) -> (Ipv6Addr, u8) {
+pub(crate) fn prefix_key(prefix: Ipv6Net) -> (Ipv6Addr, u8) {
     let t = prefix.trunc();
     (t.addr(), t.prefix_len())
 }
 
-fn insert_best(
+pub(crate) fn insert_best(
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
     key: (Ipv6Addr, u8),
     candidate: RouteEntry,
@@ -3536,7 +3537,14 @@ mod tests {
                 options: 0,
                 metric,
                 prefix: LOC.parse().unwrap(),
-                end_sid: Some(("fc00:0:2::1".parse().unwrap(), None)),
+                end_sid: Some(nos_proto::Srv6Sid {
+                    sid: "fc00:0:2::1".parse().unwrap(),
+                    block_len: 0,
+                    node_len: 0,
+                    function_len: 0,
+                    argument_len: 0,
+                    behavior: 1,
+                }),
             }
         }
 
@@ -3851,7 +3859,7 @@ mod tests {
                 let db = SrDb::from_lsas(&lsas);
                 let near = reachable_routers(root, &lsas);
                 let (_, fad) = db.select_fad(&near, 128).unwrap();
-                crate::sr::compute_flex(root, &lsas, &db, &fad)
+                crate::sr::compute_flex(root, &lsas, &db, &fad).0
             };
             let open = on(None);
             let r = route(&open, "2001:db8::3/128");
@@ -3859,6 +3867,48 @@ mod tests {
             assert_eq!(r.metric, 2);
             // The only path crosses the excluded link: no route.
             assert_eq!(on(Some(excluded)).len(), 0);
+        }
+
+        /// #2058: the IPv6 route to a locator of the algorithm, from an
+        /// intra-area TLV with a usable metric only.
+        #[test]
+        fn a_flexible_locator_is_an_ipv6_route_over_the_pruned_graph() {
+            let root = router_id(1);
+            let on = |attrs: Option<&LinkAttrs>, route_type, metric, algorithm| {
+                let mut lsas = chain(attrs, 18000);
+                let l = crate::srv6::Locator {
+                    route_type,
+                    algorithm,
+                    options: 0,
+                    metric,
+                    prefix: "fc00:0:3::/48".parse().unwrap(),
+                    end_sid: None,
+                };
+                lsas.push(Arc::new(Lsa {
+                    header: header(
+                        lsa::LSA_TYPE_SRV6_LOCATOR,
+                        Ipv4Addr::new(0, 0, 0, 1),
+                        router_id(3),
+                    ),
+                    body: LsaBody::Opaque(crate::srv6::locator_lsa_body(&l)),
+                }));
+                let db = SrDb::from_lsas(&lsas);
+                let near = reachable_routers(root, &lsas);
+                let (_, fad) = db.select_fad(&near, 128).unwrap();
+                crate::sr::compute_flex(root, &lsas, &db, &fad).1
+            };
+            let r = &on(None, 1, 10, 128)[..];
+            assert_eq!(r.len(), 1);
+            assert_eq!((r[0].metric, r[0].class), (12, PathClass::Intra));
+            assert_eq!(r[0].next_hops, [(a6("fe80::2:1"), 1)]);
+            let excluded = LinkAttrs {
+                admin_groups: vec![0b10],
+                ..LinkAttrs::default()
+            };
+            assert_eq!(on(Some(&excluded), 1, 10, 128), []);
+            assert_eq!(on(None, 2, 10, 128), [], "inter-area");
+            assert_eq!(on(None, 1, u32::MAX, 128), [], "unreachable");
+            assert_eq!(on(None, 1, 10, 0), [], "algorithm 0");
         }
 
         /// #2060: the attributes of the far end (r3 toward r2) do not count
@@ -3933,7 +3983,7 @@ mod tests {
             let db = SrDb::from_lsas(lsas);
             let near = reachable_routers(root, lsas);
             let (_, fad) = db.select_fad(&near, 128).unwrap();
-            crate::sr::compute_flex(root, lsas, &db, &fad)
+            crate::sr::compute_flex(root, lsas, &db, &fad).0
         }
 
         /// A ring of routers `1..=5`, 3-4 at cost 100: interface `j` of `i`
@@ -4099,7 +4149,7 @@ mod tests {
                 let (_, mut fad) = db.select_fad(&reachable_routers(root, &lsas), 128).unwrap();
                 fad.metric_type = metric_type;
                 let r = route(
-                    &crate::sr::compute_flex(root, &lsas, &db, &fad),
+                    &crate::sr::compute_flex(root, &lsas, &db, &fad).0,
                     "2001:db8::3/128",
                 );
                 (r.next_hops, r.metric)

@@ -30,6 +30,8 @@ pub(super) type SrSeen = BTreeMap<Ipv4Addr, (Vec<u8>, Option<(u32, u32)>)>;
 #[derive(Default)]
 struct FlexResult {
     routes: Vec<RouteEntry>,
+    /// The IPv6 routes to `SRv6` locators with their algorithm.
+    locators: Vec<(u8, RouteEntry)>,
     participating: HashSet<u8>,
 }
 
@@ -125,6 +127,21 @@ impl LinkManager {
         ilm
     }
 
+    /// The IPv6 routes to the `SRv6` locators of the flexible algorithms this
+    /// router takes part in (RFC 9513 section 5), one per prefix: the lowest
+    /// algorithm, then the lowest metric.
+    /// `ponytail:` the flexible SPFs run again for the ILM; cache them per
+    /// LSDB generation if they ever show up.
+    pub(super) async fn flex_locator_routes(&self) -> Vec<RouteEntry> {
+        if !self.sr_on() {
+            return Vec::new();
+        }
+        let mut all = self.compute_flex(&self.sr_settings()).await.locators;
+        all.sort_by_key(|(a, r)| (r.prefix, *a, r.metric));
+        all.dedup_by_key(|(_, r)| r.prefix);
+        all.into_iter().map(|(_, r)| r).collect()
+    }
+
     /// The flexible-algorithm routes of every area: one pseudo route per
     /// Prefix-SID of an algorithm this router takes part in, only ever fed to
     /// the ILM. Logs participation changes (`ospfv3 flex-algo
@@ -155,11 +172,15 @@ impl LinkManager {
                     Ok((fad_router, fad)) => {
                         state.insert(*algo, Some(fad_router));
                         result.participating.insert(*algo);
-                        let mut routes = sr::compute_flex(root, &lsas, &db, &fad);
-                        for r in &mut routes {
+                        let (routes, locators) = sr::compute_flex(root, &lsas, &db, &fad);
+                        let here = |mut r: RouteEntry| {
                             r.area = area_id;
-                        }
-                        result.routes.extend(routes);
+                            r
+                        };
+                        result.routes.extend(routes.into_iter().map(here));
+                        result
+                            .locators
+                            .extend(locators.into_iter().map(|r| (*algo, here(r))));
                     }
                     Err(reason) => {
                         if state.get(algo).is_none_or(Option::is_none) {

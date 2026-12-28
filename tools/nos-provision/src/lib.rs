@@ -1361,7 +1361,17 @@ pub struct Args {
     #[arg(long)]
     pub srv6_end: bool,
 
-    /// A static `End.X` of the locator: `<interface>=<ipv6 neighbour>`.
+    /// The locators are uSID ones (NEXT-C-SID, #2058).
+    #[arg(long)]
+    pub srv6_usid: bool,
+
+    /// A second locator `<srv6-locator>-flex` of a flexible algorithm:
+    /// `<algorithm>=<prefix>`, with its `End` SID (#2058).
+    #[arg(long)]
+    pub srv6_flex: Option<String>,
+
+    /// A static `End.X` of the locator:
+    /// `<interface>=<ipv6 neighbour>[=<function>]`.
     #[arg(long)]
     pub srv6_end_x: Vec<String>,
 
@@ -2873,31 +2883,54 @@ fn srv6_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         .srv6_end_x
         .iter()
         .map(|s| {
-            let (interface, nh) = s
-                .split_once('=')
-                .with_context(|| format!("--srv6-end-x {s:?}: expected <interface>=<address>"))?;
+            let mut parts = s.split('=');
+            let (Some(interface), Some(nh)) = (parts.next(), parts.next()) else {
+                anyhow::bail!("--srv6-end-x {s:?}: expected <interface>=<address>");
+            };
+            let function = parts.next().map(str::parse).transpose();
             Ok(nos_proto::Srv6EndX {
                 interface: interface.to_string(),
                 next_hop: nh.parse().with_context(|| format!("--srv6-end-x {s:?}"))?,
+                function: function.with_context(|| format!("--srv6-end-x {s:?}"))?,
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
+    let behavior = if args.srv6_usid {
+        nos_proto::Srv6LocatorBehavior::Usid
+    } else {
+        nos_proto::Srv6LocatorBehavior::Standard
+    };
+    let mut locators = vec![nos_proto::Srv6Locator {
+        name: name.clone(),
+        prefix,
+        block_len: args.srv6_block_len,
+        node_len: args.srv6_node_len,
+        function_len: None,
+        argument_len: None,
+        end: args.srv6_end,
+        end_x,
+        behavior,
+        algorithm: 0,
+    }];
+    if let Some(s) = &args.srv6_flex {
+        let bad = || format!("--srv6-flex {s:?}: expected <algorithm>=<prefix>");
+        let (algorithm, prefix) = s.split_once('=').with_context(bad)?;
+        locators.push(nos_proto::Srv6Locator {
+            name: format!("{name}-flex"),
+            prefix: prefix.parse().with_context(bad)?,
+            algorithm: algorithm.parse().with_context(bad)?,
+            end: true,
+            end_x: Vec::new(),
+            ..locators[0].clone()
+        });
+    }
     Ok(vec![
         ConfigOp::RoutingTable(RoutingTableOp::Ensure {
             name: args.routing_table.clone(),
         }),
         ConfigOp::RoutingTable(RoutingTableOp::SetSrv6Locators {
             name: args.routing_table.clone(),
-            locators: vec![nos_proto::Srv6Locator {
-                name: name.clone(),
-                prefix,
-                block_len: args.srv6_block_len,
-                node_len: args.srv6_node_len,
-                function_len: None,
-                argument_len: None,
-                end: args.srv6_end,
-                end_x,
-            }],
+            locators,
         }),
     ])
 }

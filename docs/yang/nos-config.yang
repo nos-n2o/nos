@@ -1123,6 +1123,21 @@ module nos-config {
           type inet:ip-address;
           description "Add a static End.X SID cross-connecting to a neighbour.";
         }
+        leaf function {
+          type uint32;
+          description "Set the function number of the End.X SID.";
+        }
+      }
+      leaf behavior {
+        type enumeration {
+          enum "Standard";
+          enum "Usid";
+        }
+        description "Choose standard SIDs or compressed ones (uSID) for the locator.";
+      }
+      leaf algorithm {
+        type uint8;
+        description "Route the locator with a flexible algorithm.";
       }
     }
     container gnmi_api {

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 /// `nos_proto::yang::YANG_REVISION` to the real date of the change (`date +%F`,
 /// see its doc comment), run `make docs-fix`, then paste the hash this test
 /// prints here.
-const RECORDED_HASH: u64 = 0xe99c_e335_b2c6_a895;
+const RECORDED_HASH: u64 = 0xf4ea_fe14_4519_c6ef;
 
 fn render() -> String {
     nos_proto::yang::render(&|t| nos_config::docs::command_doc(t).summary)
