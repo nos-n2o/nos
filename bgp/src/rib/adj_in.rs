@@ -1005,11 +1005,12 @@ impl BgpRib {
             }
         }
         let steers = remote_is_ibgp || from_confed || self.color_steering_peers.contains(&from);
-        let ignored_colors = extended_communities
+        let ignored: Vec<u64> = extended_communities
             .iter()
             .copied()
             .filter(|&c| !steers && nos_proto::SrColor::from_ext_community(c).is_some())
             .collect();
+        let ignored_colors = (!ignored.is_empty()).then(|| Arc::new(ignored));
         let base_route = RibRoute {
             origin: RouteOrigin::Peer(from),
             as_path: Arc::new(as_path),

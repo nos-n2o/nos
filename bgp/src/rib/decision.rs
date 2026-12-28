@@ -27,7 +27,7 @@ pub(super) fn redistributed_route() -> RibRoute {
         aggregator: None,
         otc: None,
         unknown: std::sync::Arc::default(),
-        ignored_colors: std::sync::Arc::default(),
+        ignored_colors: None,
         cluster_list: Vec::new().into(),
         communities: Vec::new(),
         extended_communities: Vec::new(),

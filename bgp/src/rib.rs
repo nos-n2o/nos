@@ -276,28 +276,25 @@ fn apply_policy(
     rd: Option<[u8; 8]>,
 ) -> Option<RibRoute> {
     let segs = policy_segments(&candidate);
-    let mut ignored = None;
-    if !candidate.ignored_colors.is_empty() {
+    let mut ignored = candidate.ignored_colors.clone();
+    if let Some(received) = &candidate.ignored_colors {
         // The same run without them tells which ones the policy adds.
         let mut bare = candidate.clone();
-        bare.extended_communities
-            .retain(|c| !candidate.ignored_colors.contains(c));
+        bare.extended_communities.retain(|c| !received.contains(c));
         if let nos_rpl::Verdict::Accept {
             extended_communities: set,
             ..
         } = nos_rpl::vm::run(policy, &to_policy_input(prefix, &bare, &segs, peer, rd))
         {
-            let left = candidate.ignored_colors.iter().copied();
-            ignored = Some(left.filter(|c| !set.contains(c)).collect());
+            let left = received.iter().copied();
+            ignored = Some(Arc::new(left.filter(|c| !set.contains(c)).collect()));
         }
     }
     let verdict = nos_rpl::vm::run(
         policy,
         &to_policy_input(prefix, &candidate, &segs, peer, rd),
     );
-    if let Some(i) = ignored {
-        candidate.ignored_colors = i;
-    }
+    candidate.ignored_colors = ignored;
     // VPN routes (`rd`) carry a next hop of either family; others are checked.
     // ponytail: the session transport is unknown on import, so a v4 prefix is
     // checked as if ENH were possible (v6 literal kept); `build_advertisement`
@@ -649,7 +646,8 @@ pub struct RibRoute {
     pub tag: Option<u32>,
     /// The Color extended communities of an eBGP peer without
     /// `color-steering`: they are propagated, but steer nothing (#2059).
-    pub ignored_colors: Arc<[u64]>,
+    /// `None` when there is none, so a route without colours pays 8 bytes.
+    pub ignored_colors: Option<Arc<Vec<u64>>>,
 }
 
 impl RibRoute {
@@ -660,7 +658,7 @@ impl RibRoute {
         let mut c: Vec<_> = self
             .extended_communities
             .iter()
-            .filter(|c| !self.ignored_colors.contains(c))
+            .filter(|c| self.ignored_colors.as_ref().is_none_or(|i| !i.contains(c)))
             .filter_map(|c| nos_proto::SrColor::from_ext_community(*c))
             .collect();
         c.sort_unstable_by(|a, b| b.cmp(a));

@@ -490,7 +490,7 @@ mod tests {
             atomic_aggregate: false,
             aggregator: None,
             otc: None,
-            ignored_colors: std::sync::Arc::default(),
+            ignored_colors: None,
             unknown: std::sync::Arc::default(),
             validation_state: nos_rpl::ValidationState::NotFound,
             received_ov: None,
