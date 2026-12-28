@@ -19,22 +19,55 @@
 //!   `N == Q` is no segment at all (a basic LFA).
 //!
 //! `ponytail:` ingress protection only (the caller installs the stack at the
-//! root), no microloop avoidance, and [`MAX_WORK`] bounds the searches of one
-//! planner: past it the remaining destinations get no repair.
+//! root), no microloop avoidance, and a [`Budget`] bounds the searches of one
+//! SPF run: past it the remaining destinations get no repair.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::lfa::Backup;
 use crate::{compute, distances, Graph, Spf};
 
+/// The work of one shortest-path check per path compared: a few hash lookups.
+const CHECK_WORK: usize = 4;
+
 /// The most labels a repair may push (hardware limits, #1811).
 pub const MAX_LABELS: usize = 6;
 
-/// The most vertices and edges one [`Planner`] may visit in total. The
-/// link-state database is peer input, and a repair needs a search per
-/// destination and per failure, so the cost grows with the square of its size:
-/// about 0.1 s for an area of 1000 routers, 2 s at this limit.
-pub const MAX_WORK: usize = 100_000_000;
+/// The work of one SPF run, about the vertices and edges its searches visit.
+/// The link-state database is peer input, and a repair needs a search per
+/// destination and per failure, so the cost grows with the square of its size.
+/// See `cost_of_a_large_area` for the time this gives.
+pub const MAX_WORK: usize = 20_000_000;
+
+/// What the [`Planner`]s of one SPF run (every level, topology and area) may
+/// still spend.
+#[derive(Debug)]
+pub struct Budget(AtomicUsize);
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self(AtomicUsize::new(MAX_WORK))
+    }
+}
+
+impl Budget {
+    /// True once it ran out: some destinations have no repair for that
+    /// reason only.
+    #[must_use]
+    pub fn exhausted(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
+    }
+
+    /// Accounts for `cost` more steps; false when the budget is used up. One
+    /// thread runs an SPF: atomic only so that a future can hold it.
+    fn spend(&self, cost: usize) -> bool {
+        let left = self.0.load(Ordering::Relaxed).saturating_sub(cost);
+        self.0.store(left, Ordering::Relaxed);
+        left > 0
+    }
+}
 
 /// Resources that fail together, adjacent to the root.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -105,48 +138,47 @@ pub struct Labels<'a> {
     pub adj: &'a dyn Fn(usize, Option<usize>, usize) -> Option<u32>,
 }
 
-/// Pre-failure distances, one search per vertex asked for, and the search
-/// budget.
+/// Pre-failure distances, one search per vertex asked for.
 #[derive(Debug)]
 struct Base<'a> {
     graph: &'a Graph,
     root: usize,
     pre: Spf,
-    from: HashMap<usize, Vec<Option<u64>>>,
-    /// Vertices and edges: the cost of one search.
+    /// `u64::MAX`: unreachable (half the size of an `Option`, and there may
+    /// be thousands of these).
+    from: HashMap<usize, Vec<u64>>,
+    /// The cost of one search.
     size: usize,
-    work: usize,
+    budget: &'a Budget,
 }
 
 impl<'a> Base<'a> {
-    fn new(graph: &'a Graph, root: usize) -> Self {
+    fn new(graph: &'a Graph, root: usize, budget: &'a Budget) -> Self {
         Self {
             graph,
             root,
             pre: compute(graph, root),
             from: HashMap::new(),
             size: graph.len() + graph.edges.iter().map(Vec::len).sum::<usize>(),
-            work: MAX_WORK,
+            budget,
         }
     }
 
-    /// Accounts for `cost` more steps; false when the budget is used up.
-    fn spend(&mut self, cost: usize) -> bool {
-        self.work = self.work.saturating_sub(cost);
-        self.work > 0
-    }
-
+    /// `None` is "no path" or "budget used up": [`PostConvergence::repair`]
+    /// refuses every answer found on a used up budget.
     fn d(&mut self, from: usize, to: usize) -> Option<u64> {
         if from == self.root {
             return self.pre.distance(to);
         }
         if !self.from.contains_key(&from) {
-            if !self.spend(self.size) {
+            if !self.budget.spend(self.size) {
                 return None;
             }
-            self.from.insert(from, distances(self.graph, from));
+            let d = distances(self.graph, from);
+            let d = d.into_iter().map(|d| d.unwrap_or(u64::MAX)).collect();
+            self.from.insert(from, d);
         }
-        self.from[&from][to]
+        Some(self.from[&from][to]).filter(|d| *d != u64::MAX)
     }
 }
 
@@ -230,14 +262,15 @@ impl PostConvergence {
     /// True when `a`'s shortest path(s) to `b` exist, have length `len` and
     /// none crosses a failed resource.
     fn safe(&self, base: &mut Base<'_>, a: usize, b: usize, len: u64) -> bool {
-        base.spend(1 + self.cut.len())
+        base.budget.spend(CHECK_WORK * (1 + self.cut.len()))
             && base.d(a, b) == Some(len)
             && self.through(base, a, b).is_none_or(|t| t > len)
     }
 
     /// The repair for `dest`; `None` when the primary path is ECMP or does not
     /// cross a failed resource, `dest` is one, nothing reaches `dest` without
-    /// them, a segment has no label or the stack is over [`MAX_LABELS`].
+    /// them, a segment has no label, the stack is over [`MAX_LABELS`] or the
+    /// budget ran out.
     fn repair(&self, base: &mut Base<'_>, dest: usize, sids: &Labels<'_>) -> Option<Repair> {
         let [hop] = *base.pre.first_hops(dest) else {
             return None;
@@ -248,7 +281,7 @@ impl PostConvergence {
         {
             return None;
         }
-        if !base.spend(base.size) {
+        if !base.budget.spend(base.size) {
             return None;
         }
         // The post-convergence path, lowest edge first on ties.
@@ -315,7 +348,9 @@ impl PostConvergence {
             segments.push(seg);
             labels.push(label);
         }
-        Some(Repair {
+        // On a used up budget a path over the failed resources may have gone
+        // unseen (`through`): the stack is not known to be safe.
+        (!base.budget.exhausted()).then_some(Repair {
             first_hop: Backup {
                 edge: first_edge,
                 vertex: path[1],
@@ -364,32 +399,34 @@ pub struct Planner<'a> {
     base: Base<'a>,
     links: Vec<RootLink>,
     node: bool,
+    /// The failures to try per primary root edge.
+    failures: HashMap<usize, Rc<[(Protected, Protect)]>>,
     targets: HashMap<Protect, Option<PostConvergence>>,
     done: HashMap<(usize, bool), Option<Plan>>,
 }
 
 impl<'a> Planner<'a> {
     /// `links` describes the root's edges, by position; `node` asks for node
-    /// protection first.
+    /// protection first; `budget` is that of the whole SPF run.
     ///
     /// # Panics
     /// When `root` is not a vertex of `graph`.
     #[must_use]
-    pub fn new(graph: &'a Graph, root: usize, links: Vec<RootLink>, node: bool) -> Self {
+    pub fn new(
+        graph: &'a Graph,
+        root: usize,
+        links: Vec<RootLink>,
+        node: bool,
+        budget: &'a Budget,
+    ) -> Self {
         Self {
-            base: Base::new(graph, root),
+            base: Base::new(graph, root, budget),
             links,
             node,
+            failures: HashMap::new(),
             targets: HashMap::new(),
             done: HashMap::new(),
         }
-    }
-
-    /// True when the search budget ran out: some destinations have no repair
-    /// for that reason only.
-    #[must_use]
-    pub fn exhausted(&self) -> bool {
-        self.base.work == 0
     }
 
     /// The root edge of the only shortest path to `dest`; `None` when it is
@@ -447,7 +484,13 @@ impl<'a> Planner<'a> {
         if let Some(own) = self.links.get(i) {
             let shared = (0..self.links.len())
                 .filter(|j| *j != i && self.links[*j].srlg.iter().any(|g| own.srlg.contains(g)))
-                .fold(Protect::default(), |p, j| p.with(&self.edge(j)));
+                .fold(Protect::default(), |mut p, j| {
+                    // Sorted and without duplicates once joined with the link.
+                    let e = self.edge(j);
+                    p.edges.extend(e.edges);
+                    p.back.extend(e.back);
+                    p
+                });
             out.extend(
                 link.iter()
                     .map(|l| (Protected::Srlg, l.with(&shared)))
@@ -472,11 +515,24 @@ impl<'a> Planner<'a> {
 
     fn search(&mut self, dest: usize, sids: &Labels<'_>) -> Option<Plan> {
         let hop = self.primary(dest)?;
-        for (protects, failure) in self.failures(hop) {
-            let (graph, root) = (self.base.graph, self.base.root);
+        let failures = if let Some(f) = self.failures.get(&hop) {
+            Rc::clone(f)
+        } else {
+            let f: Rc<[_]> = self.failures(hop).into();
+            self.failures.insert(hop, Rc::clone(&f));
+            f
+        };
+        let (graph, root, budget) = (self.base.graph, self.base.root, self.base.budget);
+        for (protects, failure) in failures.iter() {
+            // Hashing the failure of a big LAN; two copies of the graph.
+            let known = self.targets.contains_key(failure);
+            let copies = if known { 0 } else { 8 * self.base.size };
+            if !budget.spend(1 + self.links.len() + copies) {
+                return None;
+            }
             let target = self
                 .targets
-                .entry(failure)
+                .entry(failure.clone())
                 .or_insert_with_key(|f| PostConvergence::new(graph, root, f.clone()));
             let found = target
                 .as_ref()
@@ -485,7 +541,7 @@ impl<'a> Planner<'a> {
                 return Some(Plan {
                     edge: r.first_hop.edge,
                     labels: r.labels,
-                    protects,
+                    protects: *protects,
                 });
             }
         }
@@ -527,6 +583,10 @@ mod tests {
         }
     }
 
+    fn planner(g: &Graph, links: Vec<RootLink>, node: bool) -> Planner<'_> {
+        Planner::new(g, 0, links, node, Box::leak(Box::default()))
+    }
+
     fn node(v: usize) -> Protect {
         Protect {
             vertices: vec![v],
@@ -535,7 +595,11 @@ mod tests {
     }
 
     fn rep_with(g: &Graph, protect: Protect, dest: usize, sids: &Labels<'_>) -> Option<Repair> {
-        PostConvergence::new(g, 0, protect)?.repair(&mut Base::new(g, 0), dest, sids)
+        PostConvergence::new(g, 0, protect)?.repair(
+            &mut Base::new(g, 0, &Budget::default()),
+            dest,
+            sids,
+        )
     }
 
     fn rep(g: &Graph, protect: Protect, dest: usize) -> Option<Repair> {
@@ -739,7 +803,7 @@ mod tests {
         // Router 2 is the next best first hop to 1 and 3, but over the same
         // interface: only the way by 4 survives the cable.
         let (g, links) = lan_graph();
-        let mut p = Planner::new(&g, 0, links, false);
+        let mut p = planner(&g, links, false);
         let plan = p.plan(3, false, &all()).unwrap();
         assert_eq!((plan.edge, plan.protects), (2, Protected::Link), "{plan:?}");
         // Protecting edge 0 only (the old link protection) goes to router 2.
@@ -751,7 +815,7 @@ mod tests {
         // Destination 1 with the LAN gone: 0-4-3-1. Without 1-3 the only way
         // crosses the LAN from router 2: our interface failed, not the LAN.
         let (g, links) = lan_graph();
-        let whole = Planner::new(&g, 0, links.clone(), false).failures(0);
+        let whole = planner(&g, links.clone(), false).failures(0);
         assert_eq!(whole[0].1.vertices, [5]);
         assert_eq!(whole[1].1.vertices, Vec::<usize>::new());
         assert_eq!(whole[1].1.edges, [0, 1]);
@@ -762,7 +826,7 @@ mod tests {
             node: &|_, v| (v != 5).then_some(100 + u32::try_from(v).unwrap()),
             adj: &|f, via, t| (via == Some(5)).then(|| u32::try_from(1000 + 10 * f + t).unwrap()),
         };
-        let mut p = Planner::new(&cut, 0, links, false);
+        let mut p = planner(&cut, links, false);
         let plan = p.plan(1, false, &labels).unwrap();
         // 4 reaches 1 back over us, 3 reaches it by 2 and the LAN: Node(3).
         assert_eq!((plan.edge, plan.labels), (2, vec![103]));
@@ -813,16 +877,16 @@ mod tests {
         };
         let two = graph(5, &links);
         // No other way: the fallback protects the link alone.
-        let mut p = Planner::new(&two, 0, risk(&[&[7], &[7]]), false);
+        let mut p = planner(&two, risk(&[&[7], &[7]]), false);
         let plan = p.plan(4, false, &all()).unwrap();
         assert_eq!((plan.edge, plan.protects), (1, Protected::Link));
         links.extend([(0, 3, 9, 9), (3, 4, 9, 9)]);
         let g = graph(5, &links);
-        let mut p = Planner::new(&g, 0, risk(&[&[7], &[8, 7], &[]]), false);
+        let mut p = planner(&g, risk(&[&[7], &[8, 7], &[]]), false);
         let plan = p.plan(4, false, &all()).unwrap();
         assert_eq!((plan.edge, plan.protects), (2, Protected::Srlg));
         // Another group: no shared risk.
-        let mut p = Planner::new(&g, 0, risk(&[&[7], &[8], &[]]), false);
+        let mut p = planner(&g, risk(&[&[7], &[8], &[]]), false);
         let plan = p.plan(4, false, &all()).unwrap();
         assert_eq!((plan.edge, plan.protects), (1, Protected::Link));
     }
@@ -840,22 +904,19 @@ mod tests {
             ],
         );
         let links = vec![RootLink::default(); 3];
-        let mut p = Planner::new(&g, 0, links.clone(), false);
+        let mut p = planner(&g, links.clone(), false);
         let plan = p.plan(1, false, &all()).unwrap();
         assert_eq!((plan.edge, plan.labels), (1, vec![]));
         // Equal costs are ECMP: nothing to repair.
         let e = graph(2, &[(0, 1, 10, 10), (0, 1, 10, 10)]);
-        assert_eq!(
-            Planner::new(&e, 0, links, true).plan(1, false, &all()),
-            None
-        );
+        assert_eq!(planner(&e, links, true).plan(1, false, &all()), None);
     }
 
     #[test]
     fn node_protection_comes_first_and_the_answer_is_kept_per_family() {
         // Dest 3 behind 1; ways by 2 that avoid router 1.
         let g = graph(4, &[(0, 1, 1, 1), (0, 2, 5, 5), (1, 3, 1, 1), (2, 3, 5, 5)]);
-        let mut p = Planner::new(&g, 0, vec![RootLink::default(); 2], true);
+        let mut p = planner(&g, vec![RootLink::default(); 2], true);
         assert_eq!(p.plan(3, false, &all()).unwrap().protects, Protected::Node);
         // Router 1 itself is protected against its link only.
         assert_eq!(p.plan(1, false, &all()).unwrap().protects, Protected::Link);
@@ -887,20 +948,102 @@ mod tests {
         assert_eq!(depth(20), None);
     }
 
+    /// Every point where the budget can end: no repair, or one whose segments
+    /// all keep to paths off the failed link. A budget that ends inside a check
+    /// must not read as "no path over the link".
     #[test]
-    fn the_work_budget_stops_a_planner() {
+    fn a_used_up_budget_never_gives_an_unsafe_repair() {
+        // Router 2 has two shortest paths to 1, one over the failed link.
+        let square = graph(
+            4,
+            &[
+                (0, 1, 10, 10),
+                (0, 2, 10, 10),
+                (2, 3, 10, 10),
+                (3, 1, 10, 10),
+            ],
+        );
+        // The label tells the segment: 100 + vertex, or 1000 + 10 from + to.
+        let labels = Labels {
+            node: &|_, v| Some(100 + u32::try_from(v).unwrap()),
+            adj: &|f, via, t| {
+                via.is_none()
+                    .then(|| u32::try_from(1000 + 10 * f + t).unwrap())
+            },
+        };
+        for g in [square, five_ring(10), five_ring(100)] {
+            // True when a shortest path from `a` to `b` uses the link 0-1.
+            let crosses = |a: usize, b: usize| {
+                let d = |x: usize, y: usize| distances(&g, x)[y].unwrap();
+                d(a, 0) + 10 + d(1, b) == d(a, b) || d(a, 1) + 10 + d(0, b) == d(a, b)
+            };
+            let run = |work: usize| {
+                let budget = Budget(AtomicUsize::new(work));
+                let links = vec![RootLink::default(); 2];
+                let plan = Planner::new(&g, 0, links, false, &budget).plan(1, false, &labels);
+                (plan, budget.exhausted())
+            };
+            let full = run(MAX_WORK).0.expect("a repair");
+            let mut seen = [false; 2];
+            for work in 1..=2000 {
+                let (plan, exhausted) = run(work);
+                seen[usize::from(plan.is_some())] = true;
+                let Some(plan) = plan else {
+                    assert!(exhausted, "budget {work}");
+                    continue;
+                };
+                let same = plan == full && !exhausted;
+                let mut at = g.edges[0][plan.edge].to;
+                for l in plan.labels {
+                    let l = usize::try_from(l).unwrap();
+                    if l >= 1000 {
+                        assert_eq!(at, (l - 1000) / 10);
+                        at = (l - 1000) % 10;
+                    } else {
+                        assert!(!crosses(at, l - 100), "budget {work}: segment {l}");
+                        at = l - 100;
+                    }
+                }
+                assert!(!crosses(at, 1), "budget {work}: exit at {at}");
+                assert!(same, "budget {work}");
+            }
+            assert_eq!(seen, [true, true], "the sweep covers both ends");
+        }
+    }
+
+    #[test]
+    fn one_budget_serves_every_planner_of_a_run() {
         let g = five_ring(100);
-        let mut p = Planner::new(&g, 0, vec![RootLink::default(); 2], false);
-        p.base.work = 5;
-        assert_eq!(p.plan(1, false, &all()), None);
-        assert!(p.exhausted());
+        let budget = Budget(AtomicUsize::new(500));
+        let plans: Vec<bool> = (0..4)
+            .map(|_| {
+                let links = vec![RootLink::default(); 2];
+                Planner::new(&g, 0, links, false, &budget)
+                    .plan(1, false, &all())
+                    .is_some()
+            })
+            .collect();
+        assert_eq!((plans[0], plans[3]), (true, false), "{plans:?}");
+        assert!(budget.exhausted());
     }
 
     /// Cost of a planner over a whole area (`--ignored`, `--release`).
     #[test]
     #[ignore = "a measurement, not a check"]
     fn cost_of_a_large_area() {
-        for n in [250usize, 500, 1000, 2000, 5000] {
+        let run = |name: &str, g: &Graph, links: Vec<RootLink>, node: bool, l: &Labels<'_>| {
+            let budget = Budget::default();
+            let t = std::time::Instant::now();
+            let mut p = Planner::new(g, 0, links, node, &budget);
+            let n = g.len();
+            let found = (1..n).filter(|d| p.plan(*d, false, l).is_some()).count();
+            println!(
+                "{name} {n}: {found} repairs, used up {}, {:?}",
+                budget.exhausted(),
+                t.elapsed()
+            );
+        };
+        for n in [1000usize, 2000, 3000, 5000, 20000] {
             // A ring plus chords, so every destination has one primary.
             let m = |i: usize| 10 + u32::try_from(i * 7 % 13).unwrap();
             let links: Vec<_> = (0..n)
@@ -909,15 +1052,51 @@ mod tests {
                 .map(|(a, b, m)| (a, b, m, m))
                 .collect();
             let g = graph(n, &links);
-            let mut p = Planner::new(&g, 0, vec![RootLink::default(); g.edges[0].len()], true);
-            let t = std::time::Instant::now();
-            let found = (1..n).filter(|d| p.plan(*d, false, &all()).is_some());
-            println!(
-                "{n} routers: {} repairs, {} searches left out, {:?}",
-                found.count(),
-                p.exhausted(),
-                t.elapsed()
+            let plain = vec![RootLink::default(); g.edges[0].len()];
+            run("chords", &g, plain, true, &all());
+            // A plain ring: the longest paths to walk and check.
+            let links: Vec<_> = (0..n).map(|i| (i, (i + 1) % n, 1, 1)).collect();
+            run(
+                "ring",
+                &graph(n, &links),
+                vec![RootLink::default(); 2],
+                true,
+                &all(),
             );
+            // The same without a usable Node-SID beyond the root's.
+            let none = Labels {
+                node: &|a, v| (a == v).then_some(1),
+                adj: &|_, _, _| None,
+            };
+            run(
+                "ring, no SID",
+                &graph(n, &links),
+                vec![RootLink::default(); 2],
+                true,
+                &none,
+            );
+        }
+        // A LAN of 300 neighbours that share a risk group, and what is behind.
+        for n in [2000usize, 10000] {
+            let mut g = graph(n, &[]);
+            let pn = n - 1;
+            g.add_edge(pn, 0, 0);
+            for r in 1..=300 {
+                g.add_edge(0, r, 10);
+                g.add_edge(r, pn, 10);
+                g.add_edge(pn, r, 0);
+            }
+            for v in 301..pn {
+                for (u, m) in [(1 + v % 300, 5), (1 + v * 7 % 300, 9), (v - 1, 3)] {
+                    g.add_edge(u, v, m);
+                    g.add_edge(v, u, m);
+                }
+            }
+            let lan = RootLink {
+                lan: Some(pn),
+                srlg: vec![1],
+            };
+            run("lan", &g, vec![lan; 300], true, &all());
         }
     }
 }

@@ -97,7 +97,7 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 The rules are in `nos-spf`, once for the three IGPs; a daemon supplies a graph and label closures.
 
 - `spf/src/flex.rs`: FAD election (`select_fad`: any originator reachable in algorithm 0, whatever it takes part in), what is supported, and `link_metric`, the one place that prunes a link, called for the path direction only. A router announces an algorithm only while `select_fad` returns a definition.
-- `spf/src/ti_lfa.rs`: `Planner` gives the repair of a destination: node, then link and local SRLG, then link; for a LAN the whole LAN, then our interface. `Labels.node` and `Labels.adj` turn segments into labels. One reverse Dijkstra per target and destination vertex, cached; a work budget bounds the search on a large LSDB (`Planner::exhausted`, logged).
+- `spf/src/ti_lfa.rs`: `Planner` gives the repair of a destination: node, then link and local SRLG, then link; for a LAN the whole LAN, then our interface. `Labels.node` and `Labels.adj` turn segments into labels. One reverse Dijkstra per target and destination vertex, cached. One `Budget` per SPF run (all levels, topologies, areas) bounds the search on a large LSDB; an answer found on a used up budget is refused, because a path over the failed link may have gone unseen.
 - Each daemon builds the graph of both features in one place: `spf::Topology` in `nos-ospfd` and `nos-ospfv3d`, `spf::build` in `nos-isisd`. LAN neighbours are direct root edges.
 
 ## Not here

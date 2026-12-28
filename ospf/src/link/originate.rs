@@ -1198,6 +1198,7 @@ impl LinkManager {
                     virtual_links: &virtual_hops,
                     remote_lfa: false,
                     ti_lfa: None,
+                    budget: None,
                     srlg: &[],
                     active_ranges: &[],
                     abr: false,

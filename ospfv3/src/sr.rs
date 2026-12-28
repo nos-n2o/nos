@@ -478,10 +478,10 @@ pub(crate) fn ti_lfas(
     topo: &Topology,
     sr: &SrDb,
     mode: nos_proto::TiLfaMode,
-    srlg: &[(u32, Vec<u32>)],
+    ctx: &crate::spf::Context,
     out: &mut HashMap<(Ipv6Addr, u8), RouteEntry>,
 ) {
-    use nos_spf::ti_lfa::{Labels, Planner, RootLink};
+    use nos_spf::ti_lfa::{Budget, Labels, Planner, RootLink};
     let Some(&root_idx) = topo.index.get(&Vertex::Router(root)) else {
         return;
     };
@@ -513,19 +513,26 @@ pub(crate) fn ti_lfas(
         .iter()
         .map(|e| RootLink {
             lan: e.lan,
-            srlg: srlg
+            srlg: ctx
+                .srlg
                 .iter()
                 .find(|(i, _)| *i == e.hop.1)
                 .map_or_default(|(_, g)| g.clone()),
         })
         .collect();
+    let own = Budget::default();
     let mut planner = Planner::new(
         &topo.graph,
         root_idx,
         links,
         mode == nos_proto::TiLfaMode::Node,
+        ctx.budget.unwrap_or(&own),
     );
-    for route in out.values_mut() {
+    // In a fixed order: when the budget ends, the same routes keep a repair at
+    // every run.
+    let mut routes: Vec<&mut RouteEntry> = out.values_mut().collect();
+    routes.sort_unstable_by_key(|r| r.prefix);
+    for route in routes {
         if route.class != PathClass::Intra || route.sid.is_none() {
             continue;
         }
@@ -544,9 +551,6 @@ pub(crate) fn ti_lfas(
         route.backup_next_hop = Some(via);
         route.backup_interface_id = Some(ifindex);
         route.backup_labels = plan.labels;
-    }
-    if planner.exhausted() {
-        tracing::warn!("ti-lfa search limit reached, some routes have no repair");
     }
 }
 

@@ -18,6 +18,7 @@ use nos_proto::{
     RedistributedRoute,
 };
 use nos_spf::flex::{select_fad, winning_fad, Fad, LinkAttrs};
+use nos_spf::ti_lfa::Budget;
 use tracing::{debug, info, warn};
 
 use crate::auth::{AuthError, KeySet, LogLimit};
@@ -132,6 +133,10 @@ pub struct EngineStats {
 
 /// The link-state engine.
 #[derive(Debug)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent facts, not one state"
+)]
 pub struct Engine {
     /// The instance configuration.
     pub cfg: Option<InstanceCfg>,
@@ -182,6 +187,8 @@ pub struct Engine {
     /// Per level and configured algorithm, the winning originator or why we
     /// do not take part, as last logged.
     flex_state: BTreeMap<(IsisLevel, u8), Result<SystemId, &'static str>>,
+    /// The last run left routes out of the TI-LFA search (logged).
+    ti_lfa_limited: bool,
     /// The Prefix-SID conflicts already logged.
     conflicts: BTreeSet<(IsisLevel, Conflict)>,
     /// The PQ nodes without a Prefix-SID already logged.
@@ -274,6 +281,7 @@ impl Engine {
             algorithms: [Vec::new(), Vec::new()],
             fad_winners: [BTreeMap::new(), BTreeMap::new()],
             flex_state: BTreeMap::new(),
+            ti_lfa_limited: false,
             conflicts: BTreeSet::new(),
             pq_without_sid: BTreeSet::new(),
             adj_labels: AdjLabels::default(),
@@ -1045,25 +1053,35 @@ impl Engine {
     pub fn run_spf(&mut self, info: &OwnInfo) -> bool {
         self.spf_due = None;
         self.stats.spf_runs += 1;
+        // One budget for the levels and topologies: the run holds the engine.
+        let budget = Budget::default();
+        let nodes = [0, 1].map(|l| {
+            if info.runs(level_of_idx(l)) {
+                spf::parse_nodes(&self.db[l])
+            } else {
+                spf::Nodes::new()
+            }
+        });
         for l in 0..2 {
             let level = level_of_idx(l);
             self.sr[l] = SrDb::from_lsdb(&self.db[l]);
             self.spf[l] = if info.runs(level) {
-                spf::run_with(&self.db[l], info, level, 0, &self.sr[l])
+                spf::run_with(&nodes[l], info, level, 0, &self.sr[l], &budget)
             } else {
                 SpfResult::default()
             };
             // RFC 5120 section 6: one decision process per topology; MT 2
             // routes go to the same IPv6 table (MT 0 then carries IPv4 only).
             self.spf_mt[l] = if info.runs(level) && info.mt_ipv6 {
-                spf::run_with(&self.db[l], info, level, MT_IPV6, &self.sr[l])
+                spf::run_with(&nodes[l], info, level, MT_IPV6, &self.sr[l], &budget)
             } else {
                 SpfResult::default()
             };
         }
         self.merged = spf::merge(&[&self.spf[0], &self.spf[1], &self.spf_mt[0], &self.spf_mt[1]]);
         self.log_conflicts();
-        let (algorithms, flex_routes) = self.run_flex(info);
+        self.log_ti_lfa_limit(budget.exhausted());
+        let (algorithms, flex_routes) = self.run_flex(info, &nodes);
         let labelled: Vec<Route> = self.merged.iter().cloned().chain(flex_routes).collect();
         self.ilm = info.sr.as_ref().map_or_else(Vec::new, |s| {
             let adjs: Vec<segment::AdjPop> = info
@@ -1120,7 +1138,7 @@ impl Engine {
     /// 5.3) per level and runs those we take part in: configured, with a
     /// winning definition we support. Returns their numbers per level and
     /// their routes, for the ILM. Logs what changed.
-    fn run_flex(&mut self, info: &OwnInfo) -> ([Vec<u8>; 2], Vec<Route>) {
+    fn run_flex(&mut self, info: &OwnInfo, nodes: &[spf::Nodes; 2]) -> ([Vec<u8>; 2], Vec<Route>) {
         let configured: &[nos_proto::FlexAlgorithm] =
             info.sr.as_ref().map_or(&[], |s| &s.flex_algorithms);
         let own: Vec<Fad> = configured
@@ -1171,8 +1189,8 @@ impl Engine {
                 let out = runs.entry(a.id).or_default();
                 let mts = [(0, &self.spf[l]), (MT_IPV6, &self.spf_mt[l])];
                 for (mt, base) in mts.into_iter().take(1 + usize::from(info.mt_ipv6)) {
-                    let (db, sr) = (&self.db[l], &self.sr[l]);
-                    out.push(spf::run_flex(db, info, level, mt, sr, &fad, base));
+                    let sr = &self.sr[l];
+                    out.push(spf::run_flex(&nodes[l], info, level, mt, sr, &fad, base));
                 }
             }
         }
@@ -1221,6 +1239,25 @@ impl Engine {
             warn!(level = %level, pq = %s, "isis remote lfa: pq node has no prefix-sid");
         }
         self.pq_without_sid = pq;
+    }
+
+    /// Logs when the TI-LFA searches start or stop to reach their limit.
+    fn log_ti_lfa_limit(&mut self, limited: bool) {
+        if limited == self.ti_lfa_limited {
+            return;
+        }
+        self.ti_lfa_limited = limited;
+        if limited {
+            warn!(
+                evt = "isis-ti-lfa-limited",
+                "isis ti-lfa search limit reached, some routes have no repair"
+            );
+        } else {
+            info!(
+                evt = "isis-ti-lfa-complete",
+                "isis ti-lfa searches all routes again"
+            );
+        }
     }
 
     /// The ILM to install (RFC 8660), empty with segment routing off.

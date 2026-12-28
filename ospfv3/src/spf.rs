@@ -85,6 +85,9 @@ pub struct Context<'a> {
     pub virtual_links: &'a [VirtualNextHops],
     /// TI-LFA (#2060): the repair overrides the plain LFA.
     pub ti_lfa: Option<nos_proto::TiLfaMode>,
+    /// The TI-LFA search budget of the whole run (every area); `None`: one
+    /// for this area.
+    pub budget: Option<&'a nos_spf::ti_lfa::Budget>,
     /// The `srlg` of our links, by interface id.
     pub srlg: &'a [(u32, Vec<u32>)],
 }
@@ -730,7 +733,7 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
     }
     if let Some(mode) = ctx.ti_lfa {
         let topo = Topology::new(root, &routers, &networks, &links, None);
-        crate::sr::ti_lfas(root, &topo, &sr, mode, ctx.srlg, &mut out);
+        crate::sr::ti_lfas(root, &topo, &sr, mode, ctx, &mut out);
     }
     out.into_values().collect()
 }
@@ -777,9 +780,10 @@ impl Topology {
     /// the definition admits what the router at its tail advertises. A
     /// network's own edges carry no attribute and always pass.
     ///
-    /// A link at `MAX_LINK_METRIC` is left out in its direction; in algorithm
-    /// 0 when the other end has it too (RFC 5286 §3.5). A root edge without a
-    /// Link-LSA for its next hop is left out, as in `run_dijkstra`.
+    /// In algorithm 0 a link at `MAX_LINK_METRIC` in either direction is left
+    /// out (RFC 5286 §3.5). In a flexible algorithm it stays: the last choice
+    /// at the IGP metric (RFC 6987 §4), no effect at another one. A root edge
+    /// without a Link-LSA for its next hop is left out, as in `run_dijkstra`.
     pub fn new(
         root: Ipv4Addr,
         routers: &Routers,
@@ -817,11 +821,8 @@ impl Topology {
         }
         let cost = |router: Ipv4Addr, l: &lsa::RouterLsaLink| {
             let igp = u32::from(l.metric);
-            if l.metric == MAX_LINK_METRIC {
-                return None;
-            }
             let Some((fad, db)) = flex else {
-                return Some(igp);
+                return (l.metric != MAX_LINK_METRIC).then_some(igp);
             };
             let attrs = db.link_attrs.get(&(router, l.interface_id));
             nos_spf::flex::link_metric(
@@ -4054,6 +4055,76 @@ mod tests {
             assert_eq!(r.next_hops, vec![(a6("fe80::2:1"), 2)]);
             assert_eq!(r.labels[&(a6("fe80::2:1"), 2)], vec![17103]);
             assert_eq!(r.metric, 2);
+        }
+
+        /// `l` with a delay and a TE metric on every link but those of `bare`,
+        /// and the links of `maxed` at the maximum metric; both are directions
+        /// `(from, to)`.
+        fn with_metrics(l: &Lsa, maxed: &[(u8, u8)], bare: &[(u8, u8)]) -> Arc<Lsa> {
+            let mut lsa = l.clone();
+            let from = lsa.header.advertising_router.octets()[3];
+            let LsaBody::Router(body) = &mut lsa.body else {
+                return Arc::new(lsa);
+            };
+            for k in &mut body.links {
+                let dir = (from, k.neighbor_router_id.octets()[3]);
+                if maxed.contains(&dir) {
+                    k.metric = MAX_LINK_METRIC;
+                }
+                if !bare.contains(&dir) {
+                    let a = LinkAttrs {
+                        delay: Some(500),
+                        te_metric: Some(7),
+                        ..LinkAttrs::default()
+                    };
+                    k.sub_tlvs.extend(sr::encode_asla(V3, &a));
+                }
+            }
+            Arc::new(lsa)
+        }
+
+        /// #2060: a link at `MAX_LINK_METRIC` stays in a flexible algorithm. At
+        /// the IGP metric it is the last choice (RFC 6987 §4), at the delay or
+        /// TE one it keeps its own value (RFC 9350 §15.3) and only a missing one
+        /// prunes it.
+        #[test]
+        fn the_flex_algorithm_keeps_a_link_at_the_maximum_metric() {
+            let run = |metric_type: u8, maxed: &[(u8, u8)], bare: &[(u8, u8)]| {
+                let lsas: Vec<_> = ring(&[])
+                    .iter()
+                    .map(|l| with_metrics(l, maxed, bare))
+                    .collect();
+                let root = router_id(1);
+                let db = SrDb::from_lsas(&lsas);
+                let (_, mut fad) = db.select_fad(&reachable_routers(root, &lsas), 128).unwrap();
+                fad.metric_type = metric_type;
+                let r = route(
+                    &crate::sr::compute_flex(root, &lsas, &db, &fad),
+                    "2001:db8::3/128",
+                );
+                (r.next_hops, r.metric)
+            };
+            let by_2 = vec![(a6("fe80::2:1"), 2)];
+            let by_5 = vec![(a6("fe80::5:1"), 5)];
+            // Our own link, then a remote one: around it, or over it with no
+            // other.
+            for one in [(1, 2), (2, 3)] {
+                assert_eq!(run(0, &[one], &[]), (by_5.clone(), 102));
+            }
+            for all in [[(1, 2), (1, 5)], [(2, 3), (4, 3)]] {
+                assert_eq!(run(0, &all, &[]), (by_2.clone(), 65536));
+            }
+            for (metric_type, one_link) in [(1, 500), (2, 7)] {
+                for maxed in [&[][..], &[(1, 2)], &[(2, 3)], &[(1, 2), (1, 5)]] {
+                    let want = (by_2.clone(), 2 * one_link);
+                    assert_eq!(run(metric_type, maxed, &[]), want);
+                }
+                // No value: that removes the link, whatever its OSPF cost.
+                for one in [(1, 2), (2, 3)] {
+                    let want = (by_5.clone(), 3 * one_link);
+                    assert_eq!(run(metric_type, &[], &[one]), want);
+                }
+            }
         }
 
         #[test]

@@ -225,6 +225,9 @@ pub struct Context<'a> {
     /// TI-LFA (#1811): a repair path of SR labels for routes with a
     /// Prefix-SID, overriding an LFA or remote LFA.
     pub ti_lfa: Option<nos_proto::TiLfaMode>,
+    /// The TI-LFA search budget of the whole run (every area); `None`: one
+    /// for this area.
+    pub budget: Option<&'a nos_spf::ti_lfa::Budget>,
     /// The `srlg` of our links, by the link data of our Router-LSA links.
     pub srlg: &'a [(Ipv4Addr, Vec<u32>)],
     /// Our active area ranges: a Type-3 for exactly one is not a route
@@ -528,7 +531,7 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> Vec<Route
     }
     if let Some(mode) = ctx.ti_lfa {
         let topo = Topology::new(root, &routers, &networks, &hosts, None);
-        ti_lfas(root, &topo, &routers, &sr, mode, ctx.srlg, &mut out);
+        ti_lfas(root, &topo, &routers, &sr, mode, ctx, &mut out);
     }
 
     out.into_values().collect()
@@ -1008,8 +1011,9 @@ impl Topology {
     /// the definition admits what the router at its tail advertises. A
     /// network's own edges carry no attribute and always pass.
     ///
-    /// A link at `MAX_LINK_METRIC` is left out in its direction; in algorithm
-    /// 0 when the other end has it too (RFC 5286 §3.5).
+    /// In algorithm 0 a link at `MAX_LINK_METRIC` in either direction is left
+    /// out (RFC 5286 §3.5). In a flexible algorithm it stays: the last choice
+    /// at the IGP metric (RFC 6987 §4), no effect at another one.
     fn new(
         root: Ipv4Addr,
         routers: &HashMap<Ipv4Addr, &RouterLsaBody>,
@@ -1043,11 +1047,8 @@ impl Topology {
         }
         let cost = |router: Ipv4Addr, l: &RouterLink| {
             let igp = u32::from(l.metric);
-            if l.metric == MAX_LINK_METRIC {
-                return None;
-            }
             let Some((fad, db)) = flex else {
-                return Some(igp);
+                return (l.metric != MAX_LINK_METRIC).then_some(igp);
             };
             let attrs = db.link_attrs.get(&(router, l.link_id, l.link_data));
             nos_spf::flex::link_metric(fad, igp, attrs.unwrap_or(&crate::lsa::LinkAttrs::default()))
@@ -1213,10 +1214,10 @@ fn ti_lfas(
     routers: &HashMap<Ipv4Addr, &RouterLsaBody>,
     sr: &SrDb,
     mode: nos_proto::TiLfaMode,
-    srlg: &[(Ipv4Addr, Vec<u32>)],
+    ctx: &Context,
     out: &mut HashMap<Ipv4Net, RouteEntry>,
 ) {
-    use nos_spf::ti_lfa::{Labels, Planner, RootLink};
+    use nos_spf::ti_lfa::{Budget, Labels, Planner, RootLink};
     let Some(&root_idx) = topo.index.get(&Vertex::Router(root)) else {
         return;
     };
@@ -1251,19 +1252,26 @@ fn ti_lfas(
         .iter()
         .map(|e| RootLink {
             lan: e.lan,
-            srlg: srlg
+            srlg: ctx
+                .srlg
                 .iter()
                 .find(|(l, _)| *l == e.link)
                 .map_or_default(|(_, g)| g.clone()),
         })
         .collect();
+    let own = Budget::default();
     let mut planner = Planner::new(
         &topo.graph,
         root_idx,
         links,
         mode == nos_proto::TiLfaMode::Node,
+        ctx.budget.unwrap_or(&own),
     );
-    for route in out.values_mut() {
+    // In a fixed order: when the budget ends, the same routes keep a repair at
+    // every run.
+    let mut in_order: Vec<&mut RouteEntry> = out.values_mut().collect();
+    in_order.sort_unstable_by_key(|r| r.prefix);
+    for route in in_order {
         if !matches!(route.class, PathClass::Intra) || route.sid.is_none() {
             continue;
         }
@@ -1291,9 +1299,6 @@ fn ti_lfas(
         route.backup_next_hop = Some(via);
         route.backup_tunnel = None;
         route.backup_labels = plan.labels;
-    }
-    if planner.exhausted() {
-        tracing::warn!("ti-lfa search limit reached, some routes have no repair");
     }
 }
 
@@ -2450,6 +2455,7 @@ mod tests {
             virtual_links: &hops,
             remote_lfa: false,
             ti_lfa: None,
+            budget: None,
             srlg: &[],
             active_ranges: &[],
             abr: false,
@@ -4904,6 +4910,74 @@ mod tests {
         };
         let lsas = diamond(Some(attrs), Some(flex_fad(2, vec![], 100)), &[128]);
         assert_eq!(flex_routes(&lsas), Vec::new());
+    }
+
+    /// #2060: a link at `MAX_LINK_METRIC` stays in a flexible algorithm. At the
+    /// IGP metric it is the last choice (RFC 6987 §4), at the delay or TE one it
+    /// keeps its own value (RFC 9350 §15.3) and only a missing one prunes it.
+    #[test]
+    fn flex_algorithm_keeps_a_link_at_the_maximum_metric() {
+        // `maxed` and `bare` are directions `(from, to)`.
+        let run = |metric_type: u8, maxed: &[(u8, u8)], bare: &[(u8, u8)]| {
+            let mut lsas = diamond(None, Some(flex_fad(metric_type, vec![], 100)), &[128]);
+            let mut attrs = Vec::new();
+            for l in &mut lsas {
+                let mut lsa = (**l).clone();
+                let LsaBody::Router(body) = &mut lsa.body else {
+                    continue;
+                };
+                let me = lsa.header.advertising_router;
+                let p2p = body.links.iter_mut().filter(|k| k.link_type == 1);
+                for (n, k) in (0u32..).zip(p2p) {
+                    let dir = (me.octets()[3], k.link_id.octets()[3]);
+                    if maxed.contains(&dir) {
+                        k.metric = MAX_LINK_METRIC;
+                    }
+                    let slow = dir.0 == 3 || dir.1 == 3;
+                    let a = crate::lsa::LinkAttrs {
+                        delay: Some(if slow { 5000 } else { 500 }),
+                        te_metric: Some(if slow { 50 } else { 7 }),
+                        ..Default::default()
+                    };
+                    let link = crate::lsa::ExtendedLink {
+                        link_type: 1,
+                        link_id: k.link_id,
+                        link_data: k.link_data,
+                        sub_tlvs: crate::lsa::encode_asla(&a),
+                    };
+                    if !bare.contains(&dir) {
+                        attrs.push(opaque(
+                            me,
+                            8,
+                            crate::lsa::ext_state_id(crate::lsa::OPAQUE_TYPE_EXT_LINK, n + 1),
+                            crate::lsa::encode_extended_link(&link),
+                        ));
+                    }
+                }
+                *l = Arc::new(lsa);
+            }
+            lsas.extend(attrs);
+            let r = flex_routes(&lsas);
+            assert_eq!(r.len(), 1, "{metric_type} {maxed:?} {bare:?}");
+            (r[0].next_hops.clone(), r[0].metric)
+        };
+        let (by_2, by_3) = (vec![addr(10, 0, 12, 2)], vec![addr(10, 0, 13, 3)]);
+        // Our own link, then a remote one: around it, or over it with no other.
+        for one in [(1, 2), (2, 4)] {
+            assert_eq!(run(0, &[one], &[]), (by_3.clone(), 10));
+        }
+        for all in [[(1, 2), (1, 3)], [(2, 4), (3, 4)]] {
+            assert_eq!(run(0, &all, &[]), (by_2.clone(), 65536));
+        }
+        for (metric_type, near, far) in [(1, 1000, 10000), (2, 14, 100)] {
+            for maxed in [&[][..], &[(1, 2)], &[(2, 4)], &[(1, 2), (1, 3)]] {
+                assert_eq!(run(metric_type, maxed, &[]), (by_2.clone(), near));
+            }
+            // No value: that removes the link, whatever its OSPF cost.
+            for one in [(1, 2), (2, 4)] {
+                assert_eq!(run(metric_type, &[], &[one]), (by_3.clone(), far));
+            }
+        }
     }
 
     #[test]

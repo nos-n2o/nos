@@ -309,6 +309,7 @@ commit
 - `link`, `node`, the precedence over the loop-free alternate and remote LFA, broadcast links and the `srlg` list of a profile work as on [OSPF](ospf.md#protect-any-link-with-ti-lfa).
 - Protected routes: intra-area, one next hop, with a Prefix-SID. The backup is a link-local address and an interface.
 - `show route <table>` prints `backup <address> labels [<stack>]`; `GET /v1/routes/<table>` has `backup_labels`.
+- **Large networks.** One route computation searches repairs for about 0.3 s at most (areas of about 2000 routers). Past that, the remaining routes keep their loop-free alternate or have no backup; the log says `ospfv3 ti-lfa search limit reached` once, and `ospfv3 ti-lfa searches all routes again` when it ends.
 - `nos-provision --ospfv3-ti-lfa link|node|off`, and on the profile `--ospfv3-srlg N+N`.
 
 Not supported: the same as on OSPF. Verified by the `ospfv3-ti-lfa` e2e phase (link protection on a ring).
@@ -327,7 +328,8 @@ commit
 ```
 
 - `flex-algorithm <128..255>` makes this router take part; with `advertise-definition` it also originates the definition: `metric-type igp|delay|te`, `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31). The winning definition is the highest priority, then the highest router id, among the routers reachable in algorithm 0; a router with no valid definition leaves the algorithm and does not advertise it (`ospfv3 flex-algo stopped algorithm=128 reason="no-fad"`).
-- On the profile, `admin-groups`, `te-metric` and `delay` (microseconds) are advertised for the flexible-algorithm application only. A direction of a link is pruned when the end that sends into it fails the definition, lacks the metric it needs, or is at maximum metric. Point-to-point and broadcast links.
+- On the profile, `admin-groups`, `te-metric` and `delay` (microseconds) are advertised for the flexible-algorithm application only. A direction of a link is pruned when the end that sends into it fails the definition or lacks the metric it needs. Point-to-point and broadcast links.
+- A link at the maximum metric (65535, as a stub router advertises) stays: the last choice with metric type `igp`, no effect with `te` or `delay`. `max-metric` alone does not move the traffic of a `te` or `delay` algorithm away from a router: also remove `te-metric` or `delay` from the profiles of its links.
 - A flexible route is an MPLS ILM entry only; no IP route is created. `show ospfv3 segment-routing` lists `algorithms`, `flex-algo` and `flex-sid` lines; the log has `ospfv3 flex-algo participating algorithm=128 fad_router=<id>`.
 - `nos-provision --ospfv3-flex-algorithm 128,te,advertise,exclude=1`, `--ospfv3-flex-sid <address>=128:<index>`, and on the profile `--ospfv3-admin-groups`, `--ospfv3-te-metric`, `--ospfv3-delay`.
 
@@ -409,6 +411,7 @@ $C -X POST $B/v1/transactions/drain/commit
 ```
 
 - **What changes.** Every point-to-point and transit-network link in the (E-)Router-LSA costs 65535. Prefixes live in Intra-Area-Prefix-LSAs and keep their metric; other routers' inter-area and external metrics are untouched. There is no H-bit in OSPFv3. Other routers use this one for transit only when there is no other path, and never as a loop-free alternate.
+- **Flexible algorithms.** `max-metric` alone does not move the traffic of a `te` or `delay` algorithm away from a router: also remove `te-metric` or `delay` from the profiles of its links ([flexible algorithms](#run-a-flexible-algorithm-rfc-9350)).
 - **`administrative`.** On until removed: `delete ospfv3 instance v3 max-metric router-lsa administrative` brings it back.
 - **`on-startup <seconds>`** (5 to 86400). For this long after `nos-ospfv3d` starts. It takes effect on the next start, not when set; `delete` ends a period still running.
 - **`on-shutdown <seconds>`** (1 to 3). When `nos-ospfv3d` stops, it first advertises max-metric and waits this long before exiting. `nos-ospfv3d` withdraws no LSAs on a clean stop, so this is the whole delay. Skipped when the router is already a stub router.

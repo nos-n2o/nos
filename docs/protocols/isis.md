@@ -172,6 +172,7 @@ commit
 - **Which definition wins.** Per level, among the routers reachable in algorithm 0: the highest priority, then the highest system ID. The router that defines the algorithm does not have to take part in it.
 - **No valid definition.** A router takes part, and advertises the algorithm, only in a level with a winning definition it supports. A calculation type other than 0, an SRLG exclusion, any flag or an unknown sub-TLV is not supported. Logs: `isis flex-algo participating` (`level`, `algorithm`, `fad_router`) and `isis flex-algo stopped` (`reason` `no-fad`, `unsupported-fad` or `removed`).
 - **Link attributes.** On the profile: `admin-groups` (bits 0 to 31), `te-metric` (0 to 16777215) and `delay` (microseconds). They go in an Application-Specific Link Attributes sub-TLV (RFC 8919) for the flexible algorithms only; a change does not restart the circuit. Only the end that sends into the link counts (RFC 9917 section 3), so a group on one end affects one direction. A link without the metric the definition asks for is not used.
+- **Links at the maximum metric** (16777215) are not used by an algorithm with metric type `igp` (RFC 5305 section 3). With `te` or `delay` the IS-IS metric has no effect. So a maximum metric alone does not move the traffic of a `te` or `delay` algorithm away from a router: also remove `te-metric` or `delay` from the profiles of its links. A router that is reachable only over links at the maximum metric is not reachable in algorithm 0: its definition and its Prefix-SIDs do not count.
 - LAN circuits are part of the topology. The overload bit keeps its meaning: no transit. IPv6 uses MT 2 when [multi-topology](#ipv6-multi-topology) is on.
 - **Forwarding.** A flexible route is an MPLS entry only, no IP route. Steer traffic into the label yourself (an `encap mpls` route).
 - **Prefix-SIDs.** Indexes are unique across all algorithms: one SRGB serves all. A flexible Prefix-SID is not copied between levels.
@@ -205,6 +206,7 @@ commit
 - `srlg <number>` on a profile (a list) puts its circuits in a shared risk link group. A repair avoids the other local circuits that share a group with the primary; where no path does, it protects the link alone. The list is local, it is not advertised.
 - `backup` in `GET /v1/isis/routes`: `<address> dev <interface> labels <n>/<n>`.
 - Limits:
+  - One route computation searches repairs for about 0.3 s at most, all levels and topologies together (about 2000 routers). Past that, the remaining routes keep their loop-free alternate or have no backup; the log says `isis ti-lfa search limit reached` once, and `isis ti-lfa searches all routes again` when it ends.
   - A prefix that several routers of the level advertise gets no TI-LFA backup; it keeps the plain loop-free alternate.
   - A repair never crosses a level.
   - A Prefix-SID with the P or E flag is not used as a repair segment.

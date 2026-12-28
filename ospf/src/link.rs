@@ -1116,6 +1116,8 @@ pub struct LinkManager {
     /// The FAD router each flexible algorithm last took part with, for the
     /// participation log lines.
     flex_state: std::sync::Mutex<BTreeMap<u8, Option<Ipv4Addr>>>,
+    /// The last SPF run left routes out of the TI-LFA search (logged).
+    ti_lfa_limited: AtomicBool,
     /// TI-LFA mode (`OspfInstance.ti_lfa`), #1811.
     ti_lfa: std::sync::Mutex<Option<nos_proto::TiLfaMode>>,
     /// RFC 8405 SPF throttle timers (`OspfInstance.spf_throttle`), read by
@@ -1281,6 +1283,7 @@ impl LinkManager {
             flex_attrs: std::sync::Mutex::new(HashMap::new()),
             srlg: std::sync::Mutex::new(HashMap::new()),
             flex_state: std::sync::Mutex::new(BTreeMap::new()),
+            ti_lfa_limited: AtomicBool::new(false),
             spf_timers: std::sync::Mutex::new(nos_ospf_common::throttle::Timers::default()),
             host_bit_state: Mutex::new(HashMap::new()),
             restarting: AtomicBool::new(false),
@@ -2328,6 +2331,24 @@ impl LinkManager {
         Arc::clone(&self.route_changed)
     }
 
+    /// Logs when the TI-LFA searches start or stop to reach their limit.
+    fn log_ti_lfa_limit(&self, limited: bool) {
+        if self.ti_lfa_limited.swap(limited, Ordering::Relaxed) == limited {
+            return;
+        }
+        if limited {
+            warn!(
+                evt = "ospf-ti-lfa-limited",
+                "ospf ti-lfa search limit reached, some routes have no repair"
+            );
+        } else {
+            info!(
+                evt = "ospf-ti-lfa-complete",
+                "ospf ti-lfa searches all routes again"
+            );
+        }
+    }
+
     /// Runs `crate::spf::compute` against every area's current LSDB and
     /// merges the results into one route set, for `crate::rib_push_client`.
     /// A router attached to 2+ areas (an ABR, see `originate_summary_lsas`)
@@ -2356,6 +2377,7 @@ impl LinkManager {
         // The prefixes whose route is the backbone's, which §16.3 may improve.
         let mut backbone_routes: HashSet<Ipv4Net> = HashSet::new();
         let mut transit: Vec<spf::RouteEntry> = Vec::new();
+        let budget = nos_spf::ti_lfa::Budget::default();
         let active_range_prefixes: Vec<Ipv4Net> =
             self.active_ranges.lock().await.keys().copied().collect();
         for (area_id, lsdb) in areas {
@@ -2382,6 +2404,7 @@ impl LinkManager {
                 virtual_links: &virtual_hops,
                 remote_lfa: self.remote_lfa.load(Ordering::Relaxed),
                 ti_lfa: *self.ti_lfa.lock().unwrap(),
+                budget: Some(&budget),
                 srlg: &srlg,
                 active_ranges: &active_range_prefixes,
                 abr: backbone_abr,
@@ -2412,6 +2435,7 @@ impl LinkManager {
                 transit.extend(spf::transit_summaries(router_id, &lsas));
             }
         }
+        self.log_ti_lfa_limit(budget.exhausted());
         // RFC 2328 §16.3: a transit area may hold a shorter path to a
         // backbone destination than the backbone's own (virtual-link) path.
         for candidate in transit {
