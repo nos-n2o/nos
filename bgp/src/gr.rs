@@ -198,17 +198,10 @@ pub fn our_cap(
 }
 
 /// Our RFC 9494 capability: the families `families` we keep long-lived, each
-/// with F = `forwarding` and LLST `llst`. Labeled unicast is left out: its
-/// routes are not retained across a session end.
+/// with F = `forwarding` and LLST `llst`.
 pub fn our_llgr_cap(llst: u32, families: &[AddressFamily], forwarding: bool) -> Vec<LlgrFamily> {
     families
         .iter()
-        .filter(|f| {
-            !matches!(
-                f,
-                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
-            )
-        })
         .map(|f| {
             let (afi, safi) = afi_safi(*f);
             LlgrFamily {
@@ -556,7 +549,7 @@ mod tests {
             ],
             true,
         );
-        assert_eq!(ours.len(), 2);
+        assert_eq!(ours.len(), 3);
         assert!(ours.iter().all(|f| f.stale_time == 7 && f.forwarding));
     }
 

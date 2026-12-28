@@ -3077,6 +3077,44 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
                 "Reset the view to `both`.",
             ),
         ),
+        Topic::BgpPeerGroupOrfReceive => (
+            "Accept a prefix list from these peers and send them only what it permits (RFC 5291/5292).",
+            concat!(
+                "Advertises the Outbound Route Filter capability (prefix ORF, receive) for IPv4 \
+             and IPv6 unicast. A peer that also sends one gets only the routes its list permits, \
+             on top of the export policy; the list lives as long as the session. Without a \
+             matching entry a route is not sent. A list above 10000 entries is dropped. After \
+             the session comes up the first dump waits up to 30 seconds for the peer's first \
+             refresh. A change restarts the sessions.",
+                " ",
+                "Turn it off again.",
+            ),
+        ),
+        Topic::BgpPeerGroupOrfSend => (
+            "Send this prefix list to the peers as their outbound route filter (RFC 5291/5292).",
+            concat!(
+                "Names an existing prefix-list (`range` rules apply); each entry is sent as a \
+             permit entry for IPv4 and IPv6 unicast, so a peer that honours ORF sends only \
+             those routes; a family (IPv4 or IPv6) with no entry in the list gets a \
+             deny-all, so the peer sends none of its routes. It does not replace the \
+             import policy: a peer may ignore it. \
+             Changing the list re-sends it in place; setting or removing it restarts the \
+             sessions. The prefix-list cannot be deleted while a peer-group uses it.",
+                " ",
+                "Stop sending an ORF.",
+            ),
+        ),
+        Topic::BgpInstanceBmpStationMonitorLocRib => (
+            "Also send this BMP station the Loc-RIB (RFC 9069): the routes this instance selected.",
+            concat!(
+                "Adds one emulated peer (peer type 3, named after the routing table) whose \
+             Route Monitoring carries the best path of every prefix, local routes included, in \
+             every family the instance holds, with Statistics 8 and 10. Off by default. \
+             Changing it restarts the station and re-dumps.",
+                " ",
+                "Turn it off.",
+            ),
+        ),
         Topic::BgpInstanceBmpStationMonitorOut => (
             "Choose which Adj-RIB-Out views (RFC 8671) the BMP station gets.",
             concat!(

@@ -164,6 +164,14 @@ pub struct ResolvedPeer {
     /// unconditional, `Some(Some(p))` while `p` accepts a Loc-RIB route.
     pub default_originate_ipv4: Option<Option<Arc<nos_rpl::CompiledPolicy>>>,
     pub default_originate_ipv6: Option<Option<Arc<nos_rpl::CompiledPolicy>>>,
+    /// RFC 5291/5292 prefix ORF (#2063), in the OPEN: a change restarts the
+    /// session (`diff_peers`). `orf_receive`: accept the peer's filter;
+    /// `orf_send`: we send ours.
+    pub orf_receive: bool,
+    pub orf_send: bool,
+    /// The prefix-list sent as our ORF, as ORF entries. Not in the OPEN: a
+    /// change is sent in place (`reapply_kind`, `FsmCommand::SendOrf`).
+    pub orf_list: Arc<Vec<crate::orf::PrefixOrf>>,
     /// The peer-group's `enforce_first_as` with its default (on) applied; a
     /// route-server client is exempt regardless (`BgpRib::set_peer_enforce_first_as`).
     pub enforce_first_as: bool,
@@ -801,12 +809,39 @@ impl SessionManager {
                     monitor: s.monitor,
                     statistics_interval: s.statistics_interval,
                     monitor_out: s.monitor_out,
+                    monitor_loc_rib: s.monitor_loc_rib,
                 })
                 .collect(),
             None => Vec::new(),
         };
         self.bgp_rib.bmp().attach(Arc::downgrade(&self.bgp_rib));
         self.bgp_rib.bmp().set_stations(want).await;
+    }
+
+    /// RFC 9069: the emulated Loc-RIB peer of `own`, up while some station
+    /// takes it (`monitor-loc-rib`) and the instance has a routing table; its
+    /// name is the table's. A change of table, AS, router id or families is a
+    /// Peer Down and a new Peer Up. Call after [`Self::set_bmp_stations`].
+    pub fn set_bmp_loc_rib(&self, own: &nos_proto::BgpInstance, table: Option<String>) {
+        let hub = self.bgp_rib.bmp();
+        let want = table.filter(|_| hub.loc_enabled()).map(|table| {
+            let mut families = vec![(1, 1), (2, 1)];
+            for g in &own.peer_groups {
+                for f in &g.address_families {
+                    let pair = crate::gr::afi_safi(*f);
+                    if !families.contains(&pair) {
+                        families.push(pair);
+                    }
+                }
+            }
+            crate::bmp::LocRibCfg {
+                table,
+                asn: own.asn,
+                router_id: own.router_id,
+                families,
+            }
+        });
+        hub.set_loc_rib(want);
     }
 
     /// (Re)starts the RTR client when the cache list or the VRF changes. It
@@ -2039,6 +2074,15 @@ impl SessionManager {
                 peer.flowspec_export_policy.clone(),
                 peer.evpn_export_policy.clone(),
             ));
+            // RFC 5291: a changed prefix-list is sent again in place.
+            let orf_changed = current
+                .get(&addr)
+                .is_some_and(|c| c.orf_list != peer.orf_list);
+            slot.set_orf_list(peer.orf_list.clone());
+            if orf_changed && established {
+                slot.send_command(FsmCommand::SendOrf);
+                info!(peer = %addr, evt = "orf-list-changed-in-place", "ORF prefix-list changed in place");
+            }
             if let Some(task) = tasks.get_mut(&addr) {
                 task.peer = peer;
             }
@@ -2480,6 +2524,11 @@ fn to_peer_summary(
         flap_count: c.flaps,
         refresh_tokens: Some(c.refresh_tokens),
         local_role: slot.peer.role,
+        disabled_families: rib
+            .disabled_families(slot.peer.remote_address)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
         remote_role: slot
             .peer
             .role
@@ -2608,6 +2657,7 @@ fn reapply_kind(running: &ResolvedPeer, wanted: &ResolvedPeer) -> Option<Reapply
         .clone_from(&wanted.flowspec_export_policy);
     same.evpn_export_policy
         .clone_from(&wanted.evpn_export_policy);
+    same.orf_list.clone_from(&wanted.orf_list);
     if same != *wanted {
         return None;
     }
@@ -3097,6 +3147,9 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: false,
+            orf_list: std::sync::Arc::default(),
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -3266,6 +3319,7 @@ mod tests {
             graceful_restart: false,
             families: vec!["ipv4-unicast".into()],
             add_path: vec![],
+            orf: vec![],
         };
         slot.status.send_modify(|s| {
             s.state = PeerState::Established;
@@ -3693,6 +3747,24 @@ mod tests {
             p.import_policy = Arc::new(nos_rpl::DENY_ALL.clone());
         }
         p
+    }
+
+    #[test]
+    fn diff_peers_orf_list_change_is_in_place_but_the_capability_restarts() {
+        let a = flagged(false, false);
+        let mut list = a.clone();
+        list.orf_list = Arc::new(vec![crate::orf::from_prefix_list(
+            1,
+            "10.0.0.0/8".parse().unwrap(),
+            None,
+        )]);
+        assert_eq!(reapply(&a, &list), (false, Some(Reapply::Export)));
+        let mut cap = a.clone();
+        cap.orf_send = true;
+        assert!(reapply(&a, &cap).0, "the OPEN changed: restart");
+        let mut rx = a.clone();
+        rx.orf_receive = true;
+        assert!(reapply(&a, &rx).0);
     }
 
     #[test]

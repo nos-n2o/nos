@@ -408,6 +408,8 @@ pub enum Capability {
     /// unassigned value is kept, so the receiver can tell "no role" from
     /// "an illegal one".
     Role(u8),
+    /// RFC 5291 code 3: outbound route filtering of one AFI/SAFI (#2063).
+    Orf(crate::orf::OrfCap),
 }
 
 /// The peer's RFC 9234 Role capability value — the last one, if repeated.
@@ -691,7 +693,26 @@ pub struct UpdateMessage {
     /// prefixes it moved into the withdrawn lists (0 = not treated). Never
     /// on the wire; BMP statistics types 11/12 read it (#864).
     pub treat_as_withdraw_prefixes: u32,
+    /// Malformed `MP_REACH_NLRI`/`MP_UNREACH_NLRI` attributes whose AFI/SAFI
+    /// could still be read (RFC 7606 section 7.11, RFC 4760 section 7): the
+    /// receiver switches those families off for the session or, when it
+    /// cannot, resets. Never on the wire.
+    pub disabled: Vec<MpFault>,
 }
+
+/// One undecodable MP attribute (`UpdateMessage::disabled`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MpFault {
+    pub afi: u16,
+    pub safi: u8,
+    /// `true` for `MP_REACH_NLRI`, `false` for `MP_UNREACH_NLRI`.
+    pub reach: bool,
+    /// The attribute value, at most [`MP_FAULT_BYTES`] octets, for the log.
+    pub attr: Bytes,
+}
+
+/// How much of a malformed MP attribute `MpFault` keeps for the log.
+pub const MP_FAULT_BYTES: usize = 128;
 
 /// A decoded BGP message.
 // ponytail: `Update`'s `PathAttributes` (now carrying 3 community `Vec`s)
@@ -705,6 +726,8 @@ pub enum BgpMessage {
     Keepalive,
     Notification(NotificationMessage),
     RouteRefresh(RouteRefreshMessage),
+    /// RFC 5291: a ROUTE-REFRESH carrying outbound route filter entries.
+    OrfRefresh(crate::orf::OrfRefresh),
     /// RFC 4724 §2 End-of-RIB: an UPDATE announcing and withdrawing nothing
     /// (IPv4 unicast), or carrying only an empty `MP_UNREACH_NLRI` for
     /// `afi`/`safi`. Decoded from the raw bytes, never from a parsed
@@ -798,6 +821,11 @@ pub struct BgpCodec {
     /// NOTIFICATION and ROUTE-REFRESH may then be up to 65535 bytes. Set at the
     /// same point as `add_path_afis`.
     pub extended: bool,
+    /// (AFI, SAFI) pairs whose peer may send ORF entries (RFC 5291): a
+    /// ROUTE-REFRESH longer than four octets for one of them is an ORF
+    /// refresh, any other length stays a malformed refresh. Set with
+    /// `add_path_afis`.
+    pub orf_afis: HashSet<(u16, u8)>,
 }
 
 impl BgpCodec {
@@ -905,6 +933,12 @@ impl Decoder for BgpCodec {
             TYPE_NOTIFICATION => BgpMessage::Notification(
                 parse_notification(&body).map_err(|_| WireError::BadLength(length))?,
             ),
+            TYPE_ROUTE_REFRESH if body.len() > 4 && self.orf_afis.contains(&orf_family(&body)) => {
+                match crate::orf::decode_refresh(&body) {
+                    Some(r) => BgpMessage::OrfRefresh(r),
+                    None => return Err(WireError::MalformedRouteRefresh(raw)),
+                }
+            }
             TYPE_ROUTE_REFRESH => BgpMessage::RouteRefresh(
                 parse_route_refresh(&body).map_err(|_| WireError::MalformedRouteRefresh(raw))?,
             ),
@@ -937,6 +971,7 @@ impl Encoder<BgpMessage> for BgpCodec {
             BgpMessage::Keepalive => (TYPE_KEEPALIVE, Vec::new()),
             BgpMessage::Notification(n) => (TYPE_NOTIFICATION, encode_notification(&n)),
             BgpMessage::RouteRefresh(rr) => (TYPE_ROUTE_REFRESH, encode_route_refresh(rr)),
+            BgpMessage::OrfRefresh(r) => (TYPE_ROUTE_REFRESH, crate::orf::encode_refresh(&r)),
             BgpMessage::EndOfRib { afi, safi } => (TYPE_UPDATE, encode_end_of_rib(afi, safi)),
         };
         let total_len = HEADER_LEN + body.len();
@@ -1371,6 +1406,9 @@ fn parse_capabilities(mut data: &[u8]) -> Result<Vec<Capability>, WireError> {
         let cap_value = &data[2..2 + cap_len];
         match cap_code {
             CAP_ROLE if cap_len == 1 => capabilities.push(Capability::Role(cap_value[0])),
+            crate::orf::CAP_ORF => {
+                capabilities.extend(crate::orf::decode_cap(cap_value).map(Capability::Orf));
+            }
             CAP_FOUR_OCTET_ASN if cap_len == 4 => {
                 capabilities.push(Capability::FourOctetAsn(u32::from_be_bytes(
                     cap_value.try_into().unwrap(),
@@ -1465,6 +1503,14 @@ fn parse_notification(body: &[u8]) -> Result<NotificationMessage, WireError> {
     })
 }
 
+/// The `(AFI, SAFI)` a ROUTE-REFRESH body names (zeros when too short).
+fn orf_family(body: &[u8]) -> (u16, u8) {
+    match body {
+        [a, b, _, safi, ..] => (u16::from_be_bytes([*a, *b]), *safi),
+        _ => (0, 0),
+    }
+}
+
 fn parse_route_refresh(body: &[u8]) -> Result<RouteRefreshMessage, WireError> {
     if body.len() != 4 {
         return Err(WireError::MalformedRouteRefresh(Bytes::new()));
@@ -1556,6 +1602,13 @@ fn encode_open(open: &OpenMessage) -> Vec<u8> {
                 }
             }
             Capability::Role(r) => cap_bytes.extend_from_slice(&[CAP_ROLE, 1, *r]),
+            Capability::Orf(c) => {
+                let mut v = Vec::new();
+                crate::orf::encode_cap(c, &mut v);
+                cap_bytes.push(crate::orf::CAP_ORF);
+                cap_bytes.push(u8::try_from(v.len()).unwrap_or(u8::MAX));
+                cap_bytes.extend_from_slice(&v);
+            }
             Capability::AddPath(tuples) => {
                 // A capability's length is one octet (RFC 5492), so 63 tuples
                 // at most per instance; the code may repeat (RFC 5492 §4).
@@ -1758,6 +1811,8 @@ struct ParsedAttributes {
     unknown_bytes: usize,
     mp_reach: Vec<MpReachNlri>,
     mp_unreach: Vec<MpUnreachNlri>,
+    /// MP attributes that failed to decode but named their family.
+    disabled: Vec<MpFault>,
     /// RFC 7606 treat-as-withdraw: an attribute's content was malformed.
     withdraw: bool,
 }
@@ -1965,17 +2020,34 @@ fn parse_one_attribute(
             acc.out.pmsi = decode_pmsi(value);
             acc.out.pmsi_raw = Some(Bytes::copy_from_slice(value));
         }
-        ATTR_MP_REACH_NLRI => acc
-            .out
-            .mp_reach
-            .push(decode_mp_reach(value, add_path_afis)?),
-        ATTR_MP_UNREACH_NLRI => acc
-            .out
-            .mp_unreach
-            .push(decode_mp_unreach(value, add_path_afis)?),
+        // RFC 7606 section 7.11: an undecodable MP attribute whose AFI/SAFI
+        // can be read disables that family (`UpdateMessage::disabled`); the
+        // caller resets when it cannot (family not negotiated, or the only one).
+        ATTR_MP_REACH_NLRI => match decode_mp_reach(value, add_path_afis) {
+            Ok(m) => acc.out.mp_reach.push(m),
+            Err(e) => acc.out.disabled.push(mp_fault(value, true).ok_or(e)?),
+        },
+        ATTR_MP_UNREACH_NLRI => match decode_mp_unreach(value, add_path_afis) {
+            Ok(m) => acc.out.mp_unreach.push(m),
+            Err(e) => acc.out.disabled.push(mp_fault(value, false).ok_or(e)?),
+        },
         _ => return parse_unknown_attribute(flags, attr_type, value, acc),
     }
     Ok(())
+}
+
+/// The family an undecodable MP attribute names, `None` when even `AFI SAFI`
+/// is missing (the session resets then).
+fn mp_fault(value: &[u8], reach: bool) -> Option<MpFault> {
+    let [a, b, safi, ..] = *value else {
+        return None;
+    };
+    Some(MpFault {
+        afi: u16::from_be_bytes([a, b]),
+        safi,
+        reach,
+        attr: Bytes::copy_from_slice(&value[..value.len().min(MP_FAULT_BYTES)]),
+    })
 }
 
 /// RFC 4271 sections 5 and 6.3 for an unrecognized type: well-known (Optional
@@ -2781,6 +2853,7 @@ fn parse_update(
         mp_reach: parsed.mp_reach,
         mp_unreach: parsed.mp_unreach,
         treat_as_withdraw_prefixes: 0,
+        disabled: parsed.disabled,
     };
     // RFC 7606 §2 treat-as-withdraw: the announced routes are handled as if
     // listed as withdrawn (legacy NLRI -> Withdrawn Routes, each MP_REACH
@@ -4010,6 +4083,173 @@ mod tests {
         );
     }
 
+    /// RFC 4798 / RFC 8277 (#2063): IPv6 labeled unicast over an IPv4 session
+    /// carries an IPv4-mapped next hop in 16 octets, which the decoder unmaps.
+    #[test]
+    fn ipv6_labeled_unicast_with_an_ipv4_next_hop_is_mapped_on_the_wire() {
+        let reach = MpReachNlri {
+            labeled: vec![crate::labeled::LabeledNlri {
+                label: 3002,
+                prefix: "2001:db8::/32".parse().unwrap(),
+            }],
+            afi: AFI_IPV6,
+            safi: SAFI_LABELED,
+            next_hop: Ipv4Addr::new(192, 0, 2, 1).into(),
+            nlri: vec![],
+            nlri_path_ids: vec![],
+            evpn: vec![],
+            flowspec: vec![],
+            flowspec_vpn: vec![],
+            vpn: vec![],
+            rtc: vec![],
+        };
+        let wire = encode_mp_reach(&reach);
+        // AFI 2, SAFI 4, next-hop length 16, ::ffff:192.0.2.1, no SNPA,
+        // then the labeled NLRI: 24 + 32 bits, label 3002 with S = 1.
+        assert_eq!(
+            wire,
+            [
+                0, 2, 4, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1, 0, 56, 0x00,
+                0xbb, 0xa1, 0x20, 0x01, 0x0d, 0xb8
+            ]
+        );
+        assert_eq!(decode_mp_reach(&wire, &HashSet::new()).unwrap(), reach);
+    }
+
+    /// RFC 7606 section 7.11: whatever family a malformed MP attribute names,
+    /// its AFI/SAFI is returned for the receiver to disable; a duplicate
+    /// attribute and a truncated head still reset.
+    #[test]
+    fn every_family_of_a_malformed_mp_attribute_is_named() {
+        let update = |attrs: &[(u8, Vec<u8>)]| {
+            let mut a = Vec::new();
+            encode_attribute(&mut a, 0x40, ATTR_ORIGIN, &[0]);
+            encode_attribute(&mut a, 0x40, ATTR_AS_PATH, &[]);
+            for (t, v) in attrs {
+                encode_attribute(&mut a, 0x80, *t, v);
+            }
+            let mut body = vec![0, 0];
+            body.extend(u16::try_from(a.len()).unwrap().to_be_bytes());
+            body.extend(a);
+            parse_update(&body, &HashSet::new(), false)
+        };
+        for (afi, safi) in [
+            (AFI_IPV4, 1),
+            (AFI_IPV6, 1),
+            (AFI_IPV4, SAFI_LABELED),
+            (AFI_IPV6, SAFI_LABELED),
+            (AFI_IPV4, SAFI_VPN),
+            (AFI_IPV6, SAFI_VPN),
+            (AFI_L2VPN, SAFI_EVPN),
+            (AFI_IPV4, SAFI_FLOWSPEC),
+            (AFI_IPV6, SAFI_FLOWSPEC),
+            (AFI_IPV4, SAFI_FLOWSPEC_VPN),
+            (AFI_IPV4, SAFI_RTC),
+        ] {
+            // A next-hop length that overruns the value: undecodable.
+            let mut bad = afi.to_be_bytes().to_vec();
+            bad.extend([safi, 200, 0xff]);
+            for attr in [ATTR_MP_REACH_NLRI, ATTR_MP_UNREACH_NLRI] {
+                // An MP_UNREACH has no next hop: cut its NLRI instead.
+                let value = if attr == ATTR_MP_REACH_NLRI {
+                    bad.clone()
+                } else {
+                    let mut v = afi.to_be_bytes().to_vec();
+                    v.extend([safi, 0xff, 0xff, 0xff]);
+                    v
+                };
+                let u = update(&[(attr, value)]).unwrap();
+                // Unicast MP_UNREACH junk may decode as a prefix: only the
+                // non-decoding ones name the family.
+                if !u.disabled.is_empty() {
+                    assert_eq!((u.disabled[0].afi, u.disabled[0].safi), (afi, safi));
+                    assert_eq!(u.disabled[0].reach, attr == ATTR_MP_REACH_NLRI);
+                    assert!(u.disabled[0].attr.len() <= MP_FAULT_BYTES);
+                }
+                if attr == ATTR_MP_REACH_NLRI {
+                    assert_eq!(u.disabled.len(), 1, "{afi}/{safi}");
+                }
+            }
+        }
+        // Two MP_REACH_NLRI attributes: still a reset (section 3(g)).
+        let good = encode_mp_reach(&vpn_reach(
+            AFI_IPV4,
+            Ipv4Addr::new(192, 0, 2, 1).into(),
+            vpn_routes(1),
+        ));
+        assert!(update(&[
+            (ATTR_MP_REACH_NLRI, good.clone()),
+            (ATTR_MP_REACH_NLRI, good)
+        ])
+        .is_err());
+        // AFI/SAFI not even readable: a reset.
+        assert!(update(&[(ATTR_MP_REACH_NLRI, vec![0, 2])]).is_err());
+    }
+
+    #[test]
+    fn the_orf_capability_round_trips_in_an_open() {
+        let mut open = build_open(65001, Ipv4Addr::new(1, 1, 1, 1), 90);
+        let cap = crate::orf::OrfCap {
+            afi: AFI_IPV4,
+            safi: 1,
+            types: vec![(crate::orf::TYPE_PREFIX, 3)],
+        };
+        open.capabilities.push(Capability::Orf(cap.clone()));
+        let BgpMessage::Open(back) = roundtrip(BgpMessage::Open(open)) else {
+            panic!("an OPEN");
+        };
+        assert!(back.capabilities.contains(&Capability::Orf(cap)));
+    }
+
+    #[test]
+    fn an_orf_refresh_decodes_only_where_it_was_negotiated() {
+        let orf = crate::orf::refreshes_for(
+            1,
+            &[crate::orf::from_prefix_list(
+                1,
+                "10.0.0.0/8".parse().unwrap(),
+                None,
+            )],
+            4096,
+        )
+        .remove(1);
+        let wire = encoded(BgpMessage::OrfRefresh(orf.clone()));
+        // Not negotiated: any length but 4 is a malformed refresh, as before.
+        assert!(matches!(
+            BgpCodec::default().decode(&mut BytesMut::from(wire.as_slice())),
+            Err(WireError::MalformedRouteRefresh(_))
+        ));
+        let mut codec = BgpCodec {
+            orf_afis: HashSet::from([(AFI_IPV4, 1)]),
+            ..BgpCodec::default()
+        };
+        assert_eq!(
+            codec.decode(&mut BytesMut::from(wire.as_slice())).unwrap(),
+            Some(BgpMessage::OrfRefresh(orf))
+        );
+        // Negotiated for IPv4 only: an IPv6 one stays malformed; a plain
+        // four-octet refresh is a plain refresh either way.
+        let v6 = encoded(BgpMessage::OrfRefresh(
+            crate::orf::refreshes_for(2, &[], 4096).remove(1),
+        ));
+        assert!(codec.decode(&mut BytesMut::from(v6.as_slice())).is_err());
+        let plain = encoded(BgpMessage::RouteRefresh(RouteRefreshMessage {
+            afi: AFI_IPV4,
+            subtype: 0,
+            safi: 1,
+        }));
+        assert!(matches!(
+            codec.decode(&mut BytesMut::from(plain.as_slice())).unwrap(),
+            Some(BgpMessage::RouteRefresh(_))
+        ));
+        // An ORF refresh with a bad subtype resets like any bad refresh.
+        let mut bad = encoded(BgpMessage::OrfRefresh(
+            crate::orf::refreshes_for(1, &[], 4096).remove(1),
+        ));
+        bad[HEADER_LEN + 2] = 1;
+        assert!(codec.decode(&mut BytesMut::from(bad.as_slice())).is_err());
+    }
+
     #[test]
     fn route_refresh_truncated_body_is_malformed() {
         let body = vec![0u8, 1u8, 0u8]; // 3 bytes, needs 4
@@ -4512,7 +4752,18 @@ mod tests {
             .unwrap();
         wire[at] = 6;
         let mut buf = BytesMut::from(wire.as_slice());
-        assert!(BgpCodec::default().decode(&mut buf).is_err());
+        // RFC 7606 section 7.11: the family is disabled, not the session reset.
+        let Some(BgpMessage::Update(u)) = BgpCodec::default().decode(&mut buf).unwrap() else {
+            panic!("an UPDATE");
+        };
+        assert_eq!(
+            u.disabled
+                .iter()
+                .map(|f| (f.afi, f.safi, f.reach))
+                .collect::<Vec<_>>(),
+            [(AFI_IPV4, SAFI_FLOWSPEC, true)]
+        );
+        assert_eq!(u.mp_reach, []);
     }
 
     #[test]
@@ -5081,7 +5332,7 @@ mod tests {
     }
 
     #[test]
-    fn vpn_next_hop_of_a_wrong_length_or_nlri_resets() {
+    fn vpn_next_hop_of_a_wrong_length_or_nlri_disables_the_family() {
         let mut wire = Vec::new();
         wire.extend_from_slice(&[0, 1, SAFI_VPN, 10]);
         wire.extend_from_slice(&[0; 10]);
@@ -5104,7 +5355,15 @@ mod tests {
         let mut body = vec![0, 0];
         body.extend(u16::try_from(attrs_buf.len()).unwrap().to_be_bytes());
         body.extend(attrs_buf);
-        assert!(parse_update(&body, &HashSet::new(), false).is_err());
+        // The family is switched off (RFC 7606 section 7.11), no reset.
+        let u = parse_update(&body, &HashSet::new(), false).unwrap();
+        assert_eq!(
+            u.disabled
+                .iter()
+                .map(|f| (f.afi, f.safi, f.reach))
+                .collect::<Vec<_>>(),
+            [(AFI_IPV4, SAFI_VPN, true)]
+        );
     }
 
     #[test]

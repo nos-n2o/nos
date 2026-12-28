@@ -445,8 +445,9 @@ async fn netns_until(w: &World, router: &str, cmd: &[&str], want: &str) -> anyho
 /// both labeled families).
 /// - Receive: GoBGP's IPv4 route with label 3001 is in REST with its label
 ///   and in router-a's kernel as `encap mpls 3001` toward GoBGP; its IPv6
-///   route (label 3002) is in REST (an IPv6 route over an IPv4 next hop is
-///   never installed, #623).
+///   route (label 3002) is in REST and in the kernel as `encap mpls 3002`
+///   over the IPv4-mapped gateway (6PE, RFC 4798, #2063; only an unlabelled
+///   IPv6 route over an IPv4 hop is never installed, #623).
 /// - Local: router-a's redistributed static route reaches GoBGP with label 3
 ///   (implicit null).
 /// - Re-advertised next-hop-self toward router-b: `nos-ribd` allocates a
@@ -567,12 +568,16 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
 
-    // Independent checks: both run, both errors are reported.
+    // Independent checks: all run, every error is reported.
+    let six = lu_6pe(w).await;
     let far = lu_far_next_hop(w).await;
     let restart = lu_restart_keeps_ilm(w, &label).await;
-    match (far, restart) {
-        (Err(e1), Err(e2)) => bail!("{e1:#}; and: {e2:#}"),
-        (r1, r2) => r1.and(r2)?,
+    let errs: Vec<String> = [six, far, restart]
+        .into_iter()
+        .filter_map(|r| r.err().map(|e| format!("{e:#}")))
+        .collect();
+    if !errs.is_empty() {
+        bail!("{}", errs.join("; and: "));
     }
 
     log("GoBGP withdraws: gone from REST and the kernel");
@@ -604,6 +609,100 @@ pub async fn bgp_lu(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// #2063 item F (6PE, RFC 4798): GoBGP's IPv6 labeled route (3002) over the
+/// IPv4 session. Router-a's kernel pushes 3002 over the IPv4-mapped gateway;
+/// router-b gets it next-hop-self with a label of router-a's (IPv4-mapped
+/// hop of router-a), router-a's ILM swaps that to 3002, and a ping6 from
+/// router-b reaches GoBGP's link as an MPLS frame with label 3002 and an
+/// IPv6 payload (kernel 7.3 `mpls_xmit` resolves the IPv4 neighbour).
+async fn lu_6pe(w: &World) -> anyhow::Result<()> {
+    log("IPv6 labeled unicast over the IPv4 session: router-a's kernel pushes 3002 via the mapped hop");
+    let table = RT1_KERNEL_TABLE.to_string();
+    let a_route = netns_until(
+        w,
+        "router-a",
+        &["ip", "-6", "route", "show", "table", &table, LU_V6],
+        "encap mpls",
+    )
+    .await?;
+    if !a_route.contains("3002") || !a_route.contains(&format!("::ffff:{IP_G}")) {
+        bail!("router-a's {LU_V6} is not `encap mpls 3002 via ::ffff:{IP_G}`: {a_route}");
+    }
+    log("router-b gets the IPv6 route next-hop-self with a label of router-a's");
+    let b_route = netns_until(
+        w,
+        "router-b",
+        &["ip", "-6", "route", "show", "table", &table, LU_V6],
+        "encap mpls",
+    )
+    .await?;
+    let label: String = b_route
+        .split("encap mpls ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string();
+    if label.parse::<u32>().map_or(true, |l| l < 100_000)
+        || !b_route.contains(&format!("::ffff:{IP_A}"))
+    {
+        bail!("router-b's {LU_V6} is not an allocated label via ::ffff:{IP_A}: {b_route}");
+    }
+    let ilm = netns_until(
+        w,
+        "router-a",
+        &["ip", "-f", "mpls", "route", "show"],
+        &label,
+    )
+    .await?;
+    if !ilm
+        .lines()
+        .any(|l| l.starts_with(&label) && l.contains("3002"))
+    {
+        bail!("router-a's ILM does not swap {label} to 3002: {ilm}");
+    }
+    log("a ping6 from router-b leaves router-a's link to GoBGP as label 3002 with an IPv6 payload");
+    // The VRF's device carries router-b's IPv6 source address.
+    w.dock
+        .in_netns(
+            HOST_IMAGE,
+            "router-b",
+            &[
+                "ip",
+                "-6",
+                "addr",
+                "replace",
+                "2001:db8:fb::1/128",
+                "dev",
+                "vrf100",
+            ],
+        )
+        .await?;
+    let target = LU_V6.split('/').next().unwrap_or_default().to_string() + "1";
+    // Several probes: the capture on router-a starts alongside the first.
+    let ping = format!("ping -6 -I vrf100 -c 10 -i 0.5 -W 1 {target}; true");
+    let dump = [
+        "timeout",
+        "30",
+        "tcpdump",
+        "-nn",
+        "-c",
+        "1",
+        "-i",
+        "eth0",
+        "mpls 3002",
+    ];
+    let send = ["sh", "-c", ping.as_str()];
+    let (cap, _) = tokio::join!(
+        w.dock.in_netns(HOST_IMAGE, "router-a", &dump),
+        w.dock.in_netns(HOST_IMAGE, "router-b", &send),
+    );
+    let text = cap?;
+    if !text.contains("label 3002") || !text.contains("ICMP6") {
+        bail!("no MPLS frame with label 3002 and an IPv6 payload on router-a's link: {text}");
+    }
+    Ok(())
+}
+
 /// #2071 (RFC 8277): router-a's `nos-bgpd` is killed and comes back to a
 /// GoBGP without graceful restart that has not sent its route yet: no
 /// selection deferral waits for such a peer (with graceful restart one does),
@@ -626,13 +725,48 @@ async fn lu_restart_keeps_ilm(w: &World, label: &str) -> anyhow::Result<()> {
     };
     // Frozen first: the old GoBGP must not hand its route to the new nos-bgpd.
     w.dock.pause("router-g").await?;
+    let b = w.b()?;
+    let bkill = b.events.cursor();
     w.dock.kill_process("router-a", "nos-bgpd").await?;
+    // #2063 item A: router-b, a graceful restart helper, keeps router-a's
+    // labeled route (and its kernel route) as stale, ...
+    b.wait_pat(
+        bkill,
+        pat(
+            "peer-down-retaining-routes-as-stale",
+            &[kv("peer", IP_A.s())],
+        ),
+        30,
+    )
+    .await?;
+    let table = RT1_KERNEL_TABLE.to_string();
+    netns_until(
+        w,
+        "router-b",
+        &["ip", "route", "show", "table", &table, LU_V4],
+        "encap mpls",
+    )
+    .await?;
     crate::phases::bgp::start_gobgp(w, &["ipv4-labelled-unicast", "ipv6-labelled-unicast"]).await?;
     a.wait_pat(
         kill,
         pat("bgp-session-established", &[kv("peer", IP_G.s())]),
         90,
     )
+    .await?;
+    // ... and, GoBGP having lost the route meanwhile, purges it once router-a's
+    // new session says End-of-RIB without it.
+    crate::poll::until(60, "router-b purges the stale labeled route", || async {
+        let r = w
+            .dock
+            .in_netns(
+                NETNS_HELPER_IMAGE,
+                "router-b",
+                &["ip", "route", "show", "table", &table, LU_V4],
+            )
+            .await?;
+        Ok(r.trim().is_empty().then_some(()))
+    })
     .await?;
     // Marker of the daemon that would remove the entry: its next pass.
     let up = a.events.cursor();

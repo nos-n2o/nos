@@ -102,11 +102,13 @@ pub use stats::{LocTotals, PeerStats};
 
 mod adj_in;
 mod aggregate;
+mod bmp_loc;
 mod bmp_out;
 mod bmp_tap;
 mod changes;
 mod decision;
 mod default_originate;
+mod disable;
 mod evpn_in;
 mod evpn_loc;
 mod evpn_out;
@@ -115,6 +117,7 @@ mod flowspec_validate;
 mod flowspec_vpn;
 mod gr;
 mod labeled;
+mod orf;
 mod outbox;
 mod retain;
 pub use gr::GsKnobs;
@@ -823,6 +826,12 @@ struct PeerOutbox {
     llgr: bool,
     /// RFC 9494 section 4.6, `BgpGracefulRestart.llgr_partial_deployment`.
     llgr_partial: bool,
+    /// Families switched off for this session after a malformed MP attribute
+    /// (RFC 7606 section 7.11): their routes are ignored until it ends. Apart
+    /// from `negotiated_afs`: we keep sending ours.
+    disabled: HashSet<AddressFamily>,
+    /// The peer's prefix ORF (RFC 5291/5292, #2063).
+    orf: orf::PeerOrf,
 }
 
 impl PeerOutbox {
@@ -1081,6 +1090,8 @@ pub struct BgpRib {
     llgr_local: Option<u32>,
     /// `BgpGracefulRestart.llgr_partial_deployment`.
     llgr_partial: bool,
+    /// Families each peer may send ORF entries for (`set_peer_orf_recv`).
+    orf_recv: HashMap<IpAddr, [bool; 2]>,
     /// `BgpGracefulRestart.stale_time`.
     gr_stale_time: Duration,
     /// RFC 4724 §4.1: set while this restarting process defers what it
@@ -1264,6 +1275,7 @@ impl BgpRib {
             gr_deadline: HashMap::new(),
             llgr_local: None,
             llgr_partial: false,
+            orf_recv: HashMap::new(),
             gr_stale_time: Duration::from_secs(u64::from(nos_proto::GR_STALE_TIME_DEFAULT)),
             deferral: None,
             forwarding_preserved: false,
@@ -2278,7 +2290,6 @@ impl BgpRib {
     /// `reconcile_peers` after an abort), only a `Hard` end changes anything.
     pub fn peer_disconnected(&mut self, peer: IpAddr, kind: Disconnect) {
         self.peer_stats.remove(&peer);
-        self.labeled_peer_down(peer);
         // ponytail: a deferral this ends (its last waiting peer gone hard)
         // is noticed by the next `gr_tick`, up to 5s later.
         if let Some(deferral) = self.deferral.as_mut() {
@@ -2300,6 +2311,7 @@ impl BgpRib {
                 .collect(),
             _ => Vec::new(),
         };
+        self.orf_recv.remove(&peer);
         self.max_prefix_warned.retain(|(p, _)| *p != peer);
         self.first_as_warned.remove(&peer);
         // ponytail: a session reset forgets its flap history (RFC 2439 allows
@@ -2336,6 +2348,7 @@ impl BgpRib {
             self.retain_as_stale(peer, gr, &retained);
             return;
         }
+        self.labeled_peer_down(peer, &[]);
         self.path_counts.remove(&peer);
         self.stale.remove(&peer);
         self.evpn_stale.remove(&peer);
@@ -2646,6 +2659,7 @@ impl BgpRib {
             debug!(evt_key = %prefix, evt = "loc-rib-route-withdrawn", "bgp: loc-rib route for {prefix} withdrawn");
             self.loc_rib.remove(&prefix);
         }
+        self.loc_tap_prefix(prefix);
         // Before the fan-out, so a `summary-only` aggregate this prefix
         // activates already suppresses it.
         if !self.aggregates.is_empty() {

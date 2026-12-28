@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-27 {
+  revision 2026-12-28 {
     description "Generated.";
   }
 
@@ -512,6 +512,14 @@ module nos-config {
           description "Send a default route to the peers of a peer-group.";
         }
       }
+      leaf orf_receive {
+        type boolean;
+        description "Accept a prefix list from these peers and send them only what it permits (RFC 5291/5292).";
+      }
+      leaf orf_send {
+        type string;
+        description "Send this prefix list to the peers as their outbound route filter (RFC 5291/5292).";
+      }
     }
     list peers {
       key "remote_address";
@@ -694,6 +702,10 @@ module nos-config {
           enum "Both";
         }
         description "Choose which Adj-RIB-Out views (RFC 8671) the BMP station gets.";
+      }
+      leaf monitor_loc_rib {
+        type boolean;
+        description "Also send this BMP station the Loc-RIB (RFC 9069): the routes this instance selected.";
       }
     }
     list aggregates {

@@ -354,3 +354,261 @@ fn a_labeled_session_gets_an_end_of_rib_without_graceful_restart() {
     assert!(eor.contains(&AddressFamily::Ipv4LabeledUnicast), "{eor:?}");
     assert!(!eor.contains(&AddressFamily::Ipv4Unicast), "{eor:?}");
 }
+
+// --- #2063 item A: graceful restart of labeled unicast ---
+
+const V4L: AddressFamily = AddressFamily::Ipv4LabeledUnicast;
+
+fn in_secs(s: u64) -> Instant {
+    Instant::now() + Duration::from_secs(s)
+}
+
+fn held(rib: &BgpRib) -> usize {
+    rib.labeled_routes(V4L).len()
+}
+
+/// A labeled GR peer with two routes, then its session ends.
+fn down() -> (BgpRib, Vec<mpsc::Receiver<OutboundUpdate>>) {
+    let (mut rib, mut rx) = setup();
+    rib.set_peer_gr(addr(SRC), Some(gr(true, &[(V4L, true)])));
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    feed(&mut rib, SRC, &reach(SRC, 3002, "203.0.113.0/24"));
+    for r in &mut rx {
+        recv_all(r);
+    }
+    rib.peer_disconnected(addr(SRC), Disconnect::Transport);
+    (rib, rx)
+}
+
+#[test]
+fn a_gr_peers_labeled_routes_stay_as_stale_and_keep_their_label() {
+    let (rib, mut rx) = down();
+    assert_eq!((held(&rib), rib.stale_count(addr(SRC))), (2, 2));
+    // Still selected: pushed with the label, nothing withdrawn downstream.
+    assert_eq!(rib.push_snapshot().1[&prefix(P)].6, vec![3001]);
+    assert_eq!(labeled(&mut rx[1]), []);
+}
+
+#[test]
+fn a_labeled_family_the_peer_did_not_list_goes_at_once() {
+    let (mut rib, _rx) = setup();
+    rib.set_peer_gr(
+        addr(SRC),
+        Some(gr(true, &[(AddressFamily::Ipv4Unicast, true)])),
+    );
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    rib.peer_disconnected(addr(SRC), Disconnect::Transport);
+    assert_eq!((held(&rib), rib.stale_count(addr(SRC))), (0, 0));
+}
+
+#[test]
+fn a_reannouncement_or_a_withdrawal_clears_the_stale_mark() {
+    let (mut rib, _rx) = down();
+    let _rx2 = reg(&mut rib, SRC, false);
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    assert_eq!(rib.stale_count(addr(SRC)), 1, "one re-announced");
+    feed(&mut rib, SRC, &unreach("203.0.113.0/24"));
+    assert_eq!((rib.stale_count(addr(SRC)), held(&rib)), (0, 1));
+}
+
+#[test]
+fn end_of_rib_purges_what_was_not_reannounced() {
+    let (mut rib, mut rx) = down();
+    let _rx2 = reg(&mut rib, SRC, false);
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    rib.end_of_rib(addr(SRC), V4L);
+    assert_eq!((held(&rib), rib.stale_count(addr(SRC))), (1, 0));
+    assert!(matches!(
+        &labeled(&mut rx[2])[..],
+        [OutboundUpdate::WithdrawLabeled(p)] if *p == prefix("203.0.113.0/24")
+    ));
+}
+
+#[test]
+fn the_restart_timer_purges_and_a_hard_reset_does_not_retain() {
+    let (mut rib, _rx) = down();
+    rib.gr_tick_at(in_secs(121));
+    assert_eq!((held(&rib), rib.stale_count(addr(SRC))), (0, 0));
+
+    let (mut rib, _rx) = setup();
+    rib.set_peer_gr(addr(SRC), Some(gr(true, &[(V4L, true)])));
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    rib.peer_disconnected(addr(SRC), Disconnect::Hard);
+    assert_eq!(held(&rib), 0);
+}
+
+#[test]
+fn a_new_session_that_drops_forwarding_flushes_the_stale_routes() {
+    let (mut rib, _rx) = down();
+    rib.set_peer_gr(addr(SRC), Some(gr(true, &[(V4L, false)])));
+    let _rx2 = reg(&mut rib, SRC, false);
+    assert_eq!(held(&rib), 0, "F = 0 on the new session");
+}
+
+#[test]
+fn route_refresh_marks_and_purges_labeled_routes() {
+    let (mut rib, mut rx) = setup();
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    feed(&mut rib, SRC, &reach(SRC, 3002, "203.0.113.0/24"));
+    recv_all(&mut rx[1]);
+    rib.begin_refresh_in(addr(SRC), V4L);
+    assert_eq!(rib.stale_count(addr(SRC)), 2);
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    assert_eq!(rib.end_refresh_in(addr(SRC), V4L), 1);
+    assert_eq!(held(&rib), 1);
+    // Without the end marker nothing is purged: the family is unmarked.
+    assert_eq!(rib.end_refresh_in(addr(SRC), V4L), 0);
+}
+
+#[test]
+fn long_lived_stale_labeled_routes_carry_llgr_stale_or_go_on_no_llgr() {
+    use crate::message::{COMMUNITY_LLGR_STALE, COMMUNITY_NO_LLGR};
+    let (mut rib, _rx) = setup();
+    rib.set_llgr(Some(20), false);
+    rib.set_peer_gr(
+        addr(SRC),
+        Some(
+            gr(true, &[(V4L, true)]).with_llgr(Some(&[message::LlgrFamily {
+                afi: 1,
+                safi: message::SAFI_LABELED,
+                forwarding: true,
+                stale_time: 20,
+            }])),
+        ),
+    );
+    feed(&mut rib, SRC, &reach(SRC, 3001, P));
+    let mut no = reach(SRC, 3002, "203.0.113.0/24");
+    no.attributes.as_mut().unwrap().communities = vec![COMMUNITY_NO_LLGR];
+    feed(&mut rib, SRC, &no);
+    rib.peer_disconnected(addr(SRC), Disconnect::Transport);
+    assert_eq!(rib.llgr_stale_count(addr(SRC)), 0);
+    rib.gr_tick_at(in_secs(121));
+    assert_eq!(held(&rib), 1, "NO_LLGR withdrawn");
+    assert_eq!(
+        rib.labeled_routes(V4L)[0].2.route.communities,
+        [COMMUNITY_LLGR_STALE]
+    );
+    assert_eq!(rib.llgr_stale_count(addr(SRC)), 1);
+    rib.gr_tick_at(in_secs(145));
+    assert_eq!(held(&rib), 0, "the long-lived phase ended");
+}
+
+#[test]
+fn no_ilm_is_pushed_while_the_selection_deferral_runs() {
+    let (mut rib, _rx) = setup();
+    let now = std::time::Instant::now();
+    rib.begin_deferral(1, 120, 300, [addr(SRC)]);
+    assert!(rib.deferring());
+    assert!(
+        !rib.ilm_ready(now),
+        "a partial set would delete swap entries"
+    );
+    rib.peer_disconnected(addr(SRC), Disconnect::Hard);
+    rib.gr_tick_at(in_secs(400));
+    assert!(!rib.deferring());
+    assert!(rib.ilm_ready(now), "then one full push, empty or not");
+}
+
+// --- #2063 item F: IPv6 labeled unicast over an IPv4 next hop (6PE) ---
+
+const P6: &str = "2001:db8::/32";
+
+#[test]
+fn an_ipv6_labeled_route_over_an_ipv4_next_hop_is_learned_and_pushed_with_the_hop() {
+    let (mut rib, _rx) = setup();
+    feed(&mut rib, SRC, &reach(SRC, 3002, P6));
+    let routes = rib.labeled_routes(AddressFamily::Ipv6LabeledUnicast);
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].2.route.next_hop, Some(addr(SRC)));
+    // The push toward `nos-ribd` carries the IPv4 hop for the IPv6 prefix
+    // and its label, as the kernel route's `encap mpls` needs.
+    let (_, push) = rib.push_snapshot();
+    assert_eq!(push[&prefix(P6)].0, vec![addr(SRC)]);
+    assert_eq!(push[&prefix(P6)].6, vec![3002]);
+}
+
+#[test]
+fn a_mapped_next_hop_on_an_ipv6_session_stays_a_martian() {
+    let mut rib = new_rib(65000);
+    rib.set_peer_asn(addr("2001:db8::1"), 65001);
+    let (tx, _rx) = test_channel();
+    rib.peer_established(
+        addr("2001:db8::1"),
+        false,
+        Some(addr("2001:db8::fe")),
+        afs(),
+        true,
+        None,
+        false,
+        false,
+        HashSet::new(),
+        accept_all_policy(),
+        tx,
+    );
+    // The codec unmaps ::ffff:a.b.c.d; an IPv6 session must not accept it.
+    feed(&mut rib, "2001:db8::1", &reach("192.0.2.9", 3002, P6));
+    assert_eq!(
+        rib.labeled_routes(AddressFamily::Ipv6LabeledUnicast).len(),
+        0
+    );
+}
+
+#[test]
+fn an_ipv6_labeled_route_is_readvertised_next_hop_self_with_our_ipv4_address() {
+    let (mut rib, mut rx) = setup();
+    feed(&mut rib, SRC, &reach(SRC, 3002, P6));
+    // The iBGP observer keeps the hop, so the label stays valid.
+    let ibgp = labeled(&mut rx[2]);
+    assert!(
+        matches!(
+            &ibgp[..],
+            [OutboundUpdate::AnnounceLabeled(a)]
+                if a.label == 3002 && a.route.next_hop == addr(SRC)
+        ),
+        "{ibgp:?}"
+    );
+    // The eBGP one waits for our label, then gets our IPv4 session address.
+    assert_eq!(labeled(&mut rx[1]), []);
+    assert_eq!(rib.take_label_requests(), vec![prefix(P6)]);
+    rib.set_local_labels(vec![(prefix(P6), 100_001)]);
+    let ebgp = labeled(&mut rx[1]);
+    assert!(
+        matches!(
+            &ebgp[..],
+            [OutboundUpdate::AnnounceLabeled(a)]
+                if a.label == 100_001 && a.route.next_hop == addr("10.0.0.254")
+        ),
+        "{ebgp:?}"
+    );
+    // The ILM swaps ours to the received label toward the IPv4 hop.
+    let ilm = rib.labeled_ilm();
+    assert_eq!(
+        (
+            ilm[0].label,
+            ilm[0].hops[0].gateway,
+            ilm[0].hops[0].labels.clone()
+        ),
+        (100_001, addr(SRC), vec![3002])
+    );
+}
+
+#[test]
+fn the_next_hop_family_rule_lets_an_ipv4_hop_carry_an_ipv6_prefix_on_an_ipv4_session() {
+    use crate::rib::next_hop_family_ok;
+    let v4_session = Some(addr("10.0.0.254"));
+    assert!(next_hop_family_ok(
+        prefix(P6),
+        addr("192.0.2.1"),
+        v4_session
+    ));
+    assert!(!next_hop_family_ok(
+        prefix(P6),
+        addr("192.0.2.1"),
+        Some(addr("2001:db8::fe"))
+    ));
+    assert!(next_hop_family_ok(
+        prefix(P6),
+        addr("2001:db8::1"),
+        v4_session
+    ));
+}

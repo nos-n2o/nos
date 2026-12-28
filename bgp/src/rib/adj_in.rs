@@ -543,9 +543,11 @@ impl BgpRib {
         let o = self.peer_outboxes.get(&from)?;
         // #1858: not negotiated = dropped, so a new family is safe by default.
         let bad = |afi: u16, safi: u8| {
-            family_of(afi, safi).is_none_or(|f| !o.negotiated_afs.contains(&f))
+            family_of(afi, safi)
+                .is_none_or(|f| !o.negotiated_afs.contains(&f) || o.disabled.contains(&f))
         };
-        let v4_off = !o.negotiated_afs.contains(&AddressFamily::Ipv4Unicast);
+        let v4_off = !o.negotiated_afs.contains(&AddressFamily::Ipv4Unicast)
+            || o.disabled.contains(&AddressFamily::Ipv4Unicast);
         let legacy = v4_off && (!update.nlri.is_empty() || !update.withdrawn_routes.is_empty());
         let reach = update.mp_reach.iter().any(|m| bad(m.afi, m.safi));
         let unreach = update.mp_unreach.iter().any(|m| bad(m.afi, m.safi));

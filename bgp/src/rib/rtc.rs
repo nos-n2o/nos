@@ -351,6 +351,7 @@ impl BgpRib {
                 Some(n) => self.rtc_loc.insert(*k, n),
                 None => self.rtc_loc.remove(k),
             };
+            self.loc_tap_rtc(k);
         }
         // Every peer is re-synced even with the best unchanged: rule ii's
         // client path may have changed (`sync_rtc_to` sends only a diff).

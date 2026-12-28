@@ -23,6 +23,7 @@ fuzz_target!(|data: &[u8]| {
         .collect(),
         two_octet_as: flags & 1 == 1,
         extended: flags & 2 == 2,
+        orf_afis: [(1u16, 1u8), (2, 1)].into_iter().collect(),
     };
     let mut buf = bytes::BytesMut::from(rest);
     // Multi-frame: keep decoding until the buffer yields nothing or errors.

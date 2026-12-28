@@ -148,6 +148,8 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

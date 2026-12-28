@@ -4281,7 +4281,11 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
         .replace("@RID@", RID_G)
         .replace("@MCAST@", UNNEG_MCAST)
         .replace("@V6@", UNNEG_V6)
-        .replace("@CONTROL@", UNNEG_CONTROL);
+        .replace("@CONTROL@", UNNEG_CONTROL)
+        .replace("@MODE@", "classic")
+        .replace("@V6_GOOD@", UNNEG_V6_GOOD)
+        .replace("@V6_LATE@", UNNEG_V6_LATE)
+        .replace("@CONTROL2@", UNNEG_CONTROL2);
     let cur = w.a()?.events.cursor();
     w.dock
         .start_plain(
@@ -4339,6 +4343,112 @@ pub async fn unnegotiated_family(w: &mut World) -> anyhow::Result<()> {
         a.count_established() == established,
         "the ignored families reset the session"
     );
+    unneg_disable(w).await
+}
+
+/// #2063 (RFC 7606 section 7.11, RFC 4760 section 7): the scripted speaker
+/// negotiates IPv4 and IPv6, sends a good route of each, then one malformed
+/// `MP_REACH_NLRI` (AFI 2): router-a switches IPv6 off for the session, the
+/// IPv6 route goes, a later one is ignored, IPv4 keeps working and the
+/// session stays up; the state is in REST; a `clear` starts the session
+/// over with IPv6 on again.
+async fn unneg_disable(w: &mut World) -> anyhow::Result<()> {
+    log("a malformed MP_REACH of a negotiated family disables it, the session stays");
+    w.dock.container_remove("router-g").await;
+    w.a()?
+        .edit(|c| {
+            for g in c
+                .bgp_instances
+                .iter_mut()
+                .flat_map(|i| i.peer_groups.iter_mut())
+            {
+                g.address_families
+                    .push(nos_proto::AddressFamily::Ipv6Unicast);
+            }
+            Ok(())
+        })
+        .await?;
+    let script = include_str!("unneg.py")
+        .replace("@IP_A@", IP_A.s())
+        .replace("@IP_G@", IP_G.s())
+        .replace("@ASN@", &ASN_G.to_string())
+        .replace("@RID@", RID_G)
+        .replace("@MCAST@", UNNEG_MCAST)
+        .replace("@V6@", UNNEG_V6)
+        .replace("@CONTROL@", UNNEG_CONTROL)
+        .replace("@MODE@", "disable")
+        .replace("@V6_GOOD@", UNNEG_V6_GOOD)
+        .replace("@V6_LATE@", UNNEG_V6_LATE)
+        .replace("@CONTROL2@", UNNEG_CONTROL2);
+    let learned =
+        |p: &str| crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{p} ")]);
+    let a = w.a()?;
+    let cur = a.events.cursor();
+    // The first speaker already sent the control prefix once.
+    let control_before = a.count_route(&learned(UNNEG_CONTROL));
+    w.dock
+        .start_plain(
+            "router-g",
+            PY_SPEAKER_IMAGE,
+            NET,
+            IP_G.s(),
+            &["/etc/unneg.py"],
+            ("/etc", "unneg.py", script.as_bytes()),
+        )
+        .await?;
+    let a = w.a()?;
+    a.established().await?;
+    a.wait_n_route(&learned(UNNEG_V6_GOOD), 0, 60).await?;
+    a.wait_n_route(&learned(UNNEG_CONTROL), control_before, 60)
+        .await?;
+    let est = a.count_established();
+    a.wait_pat(
+        cur,
+        pat(
+            "family-disabled-after-malformed-mp-attribute",
+            &[kv("peer", IP_G.s()), kv("family", "ipv6")],
+        ),
+        60,
+    )
+    .await?;
+    // Stays: IPv4 from the same UPDATE burst, and no reset.
+    a.wait_n_route(&learned(UNNEG_CONTROL2), 0, 60).await?;
+    let gone = crate::events::RouteQ::keys("loc-rib-route-withdrawn", [UNNEG_V6_GOOD.to_string()]);
+    anyhow::ensure!(
+        a.count_route(&gone) >= 1,
+        "the IPv6 route of the disabled family stayed"
+    );
+    anyhow::ensure!(
+        a.count_route(&learned(UNNEG_V6_LATE)) == 0,
+        "a route of the disabled family was learned"
+    );
+    anyhow::ensure!(
+        a.count_established() == est,
+        "a malformed MP attribute reset the session"
+    );
+    wait_peer(a, IP_G.s(), "ipv6 disabled", 30, |p| {
+        p["disabled_families"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|v| v == "ipv6"))
+            && p["state"] == "Established"
+    })
+    .await?;
+
+    log("a clear starts the session over: the speaker's IPv6 route is learned again");
+    let (est, v6_before) = (
+        a.count_established(),
+        a.count_route(&learned(UNNEG_V6_GOOD)),
+    );
+    a.rest_expect(
+        Method::POST,
+        &format!("/v1/bgp/r1/peer/{IP_G}/clear"),
+        None,
+        200,
+    )
+    .await?;
+    a.wait_established_after(est, 60).await?;
+    a.wait_n_route(&learned(UNNEG_V6_GOOD), v6_before, 60)
+        .await?;
     Ok(())
 }
 

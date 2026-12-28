@@ -19,9 +19,8 @@ Resolves peers and VRF from `nos-configd`, runs the FSM over VRF-scoped TCP, exc
 
 - Per peer an active retry loop plus one shared passive listener (`0.0.0.0:179`, `[::]:179`), VRF-scoped by `SO_BINDTODEVICE` (`tcp.rs`).
 - No dialing while `PeerSlot::is_established` (either role).
-- Retry sleep: `[0.75, 1] x connect_retry_time` (`session::jittered`, #158).
 - Shutdown/removal: `PeerSlot::stop`, abort listeners, then Cease (#444).
-- Dynamic/unnumbered peers (#1741, #1742): internals.
+-
 - **Both roles must be stopped on reconcile.** `peer_tasks` owns only the active loop; passive sessions live on the `PeerSlot` (`set_passive_task`/`stop_passive`). Both stops are `abort()`s that skip `fsm::run`'s exit path, so `reconcile_peers` calls `BgpRib::peer_disconnected` itself, or Adj-RIB-In outlives the session.
 
 ## Session authentication
@@ -50,7 +49,7 @@ All in `rib/aggregate.rs`: runs before `fan_out` in `recompute_and_propagate`; t
 
 ## Malformed UPDATE (RFC 7606)
 
-`parse_update` resets only for framing errors; a bad value or missing mandatory attribute is treat-as-withdraw, rewritten there (NLRI -> `withdrawn_routes`, `mp_reach` -> `mp_unreach`, `attributes = None`), so `handle_update` needs no special case. A length overrun is treat-as-withdraw too (`MP_*`: reset). Unknown attributes (#1035): well-known 3/2, transitive kept in `unknown` (1 KiB cap).
+`parse_update` resets only for framing errors; a malformed MP attribute with a readable AFI/SAFI disables the family (`UpdateMessage.disabled`, #2063); a bad value or missing mandatory attribute is treat-as-withdraw, rewritten there (NLRI -> `withdrawn_routes`, `mp_reach` -> `mp_unreach`, `attributes = None`), so `handle_update` needs no special case. A length overrun is treat-as-withdraw too (`MP_*`: reset).
 
 ## Damping
 
@@ -58,7 +57,7 @@ All in `rib/aggregate.rs`: runs before `fan_out` in `recompute_and_propagate`; t
 
 ## Collision resolution
 
-`collision::PeerSlot` is shared by both roles. An `Established` connection beats an ID compare; a tie keeps the first registered. `fsm::run` calls `BgpRib::peer_disconnected` **only if it registered** (its `registered` flag), or a collision loser wipes the winner's `adj_rib_in`/`peer_outbox`. A displaced loser never registers (#965).
+`collision::PeerSlot` is shared by both roles. An `Established` connection beats an ID compare; a tie keeps the first registered. `fsm::run` calls `BgpRib::peer_disconnected` **only if it registered** (its `registered` flag), or a collision loser wipes the winner's `adj_rib_in`/`peer_outbox`.
 
 ## Administrative shutdown
 
@@ -66,7 +65,11 @@ All in `rib/aggregate.rs`: runs before `fan_out` in `recompute_and_propagate`; t
 
 ## Maximum prefixes
 
-Counters (`path_counts`) change only in `put_path`/`take_path`, the sole Adj-RIB-In mutators (`prefix_counters_match_a_recount_through_every_mutation`). The hold lives on `PeerSlot`; the Cease is queued once (it outlives the session). No built-in cap; `limit 0` = uncapped.
+Counters (`path_counts`) change only in `put_path`/`take_path`, the sole Adj-RIB-In mutators. The hold lives on `PeerSlot`; the Cease is queued once. `limit 0` = uncapped.
+
+## Prefix ORF (#2063)
+
+One check in `build_advertisement_with`; entries are untrusted input.
 
 ## Route refresh
 
@@ -74,20 +77,21 @@ Route Refresh (2) and Enhanced (70) always advertised. The RFC 7313 stale deadli
 
 ## Soft reconfiguration inbound (#859)
 
-`rib/retain.rs` keeps pre-policy copies; `remove_path` drops them. `Reapply` (`diff_peers`) applies policy/flag-only changes in place (#629: import without the flag = `Refresh`, restart without the capability; export = `BgpRib::reexport_peer`, a diff, never `resend_all`); `session/reeval.rs` re-evaluates in chunks. Export policies: read `PeerSlot`, not `slot.peer`.
+`rib/retain.rs` keeps pre-policy copies; `remove_path` drops them. `Reapply` (`diff_peers`) applies policy/flag-only changes in place (#629: import without the flag = `Refresh`, restart without the capability; export = `BgpRib::reexport_peer`, a diff, never `resend_all`); Export policies: read `PeerSlot`, not `slot.peer`.
 
 ## RPKI
 
-Runs inside `nos-bgpd` (#17). `BgpRib::set_vrps` re-validates in place; peers whose import policy `reads_validation_state()` are route-refreshed (re-evaluated if retained), 5s after a burst. RFC 8097 wire order (0 valid, 1 not-found, 2 invalid) differs from `nos_rpl::ValidationState`'s discriminants.
+Runs inside `nos-bgpd` (#17). `BgpRib::set_vrps` re-validates in place; peers whose import policy `reads_validation_state()` are route-refreshed (re-evaluated if retained), 5s after a burst. RFC 8097 wire order differs from `nos_rpl::ValidationState`'s discriminants.
 
 ## BMP (#878)
 
-`Hub` in `SharedRib` (`bgp_rib.bmp()`); the FSM only pushes, under a std mutex. Peer Up/Down at `ReportEstablished`/the `registered` exit. Dial only on `Resolved`. Route Monitoring (#864): pre-policy = the received UPDATE; post-policy = a tap at every Adj-RIB-In mutation (`learn_*`, `drop_*`, `remove_path`, `settle`): a new site must tap. Stats: a new drop site bumps `PeerStats`. Out (#867): `fsm::write_update`.
+`Hub` in `SharedRib` (`bgp_rib.bmp()`); the FSM only pushes, under a std mutex. Peer Up/Down at `ReportEstablished`/the `registered` exit. Dial only on `Resolved`. Route Monitoring (#864): pre-policy = the received UPDATE; post-policy = a tap at every Adj-RIB-In mutation (`learn_*`, `drop_*`, `remove_path`, `settle`): a new site must tap. Stats: a new drop site bumps `PeerStats`. Out (#867): `fsm::write_update`. Loc-RIB (#2063): every Loc-RIB write must call its `loc_tap_*` (`rib/bmp_loc.rs`).
 
 ## Graceful restart (#12)
 
 - Pure decisions in `gr.rs`; F bit from `BgpRib::gr_forwarding`; `peer_disconnected(peer, Disconnect)` with `Transport`/`Graceful`/`Hard` (`fsm::disconnect_kind`).
 - A Cease with N exchanged goes out as a Hard Reset (subcodes 1-4); 6 stays graceful. SIGINT sends Cease/Administrative Shutdown first (`SessionManager::shutdown`) so peers stop forwarding to a vanished VRF.
+- Labeled unicast is retained too (#2063): `labeled.stale`; no ILM push while deferring.
 - Deferral (`gr::Deferral`) blocks every outbound path (`fan_out`, `propagate_add_path`, `resend_all`, EVPN, `push_snapshot`) and also waits for `nos-ribd`'s first redistribution `Full` (`redistribute_seen`).
 
 ## Confederations, local-as, roles

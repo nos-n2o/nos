@@ -173,7 +173,8 @@ pub async fn bmp(w: &mut World) -> anyhow::Result<()> {
         60,
     )
     .await?;
-    route_monitoring(w, &a_flags).await
+    route_monitoring(w, &a_flags).await?;
+    loc_rib(w).await
 }
 
 /// The first station of `r`'s `GET /v1/bgp/bmp` (#864).
@@ -635,4 +636,113 @@ async fn other_families(w: &mut World) -> anyhow::Result<()> {
         .then_some(()))
     })
     .await
+}
+
+/// A route router-b holds as its own (redistributed), for the Loc-RIB checks.
+const LOC_LOCAL: &str = "198.18.250.0/24";
+
+/// Needles of a Loc-RIB unicast line of the collector (RFC 9069, GoBMP's
+/// `is_loc_rib`/`table_name`).
+fn loc_line(prefix: &str, action: &str) -> Vec<String> {
+    vec![
+        format!("\"prefix\":\"{}\"", prefix.split('/').next().unwrap_or("")),
+        "\"is_loc_rib\":true".to_string(),
+        "\"table_name\":\"rt1\"".to_string(),
+        format!("\"action\":\"{action}\""),
+    ]
+}
+
+fn count_loc(log: &str, prefix: &str, action: &str) -> usize {
+    let n = loc_line(prefix, action);
+    lines_with(log, &n.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+async fn wait_loc(w: &World, prefix: &str, action: &str) -> anyhow::Result<()> {
+    let n = loc_line(prefix, action);
+    wait_collector(w, &n.iter().map(String::as_str).collect::<Vec<_>>(), 0).await
+}
+
+/// #2063 (RFC 9069): router-b exports its Loc-RIB (`monitor-loc-rib`) as an
+/// emulated peer of type 3 named after its routing table: a route received
+/// from router-a and a route of its own are Loc-RIB adds, a prefix its import
+/// policy rejects is absent, a withdrawal is a delete, and a restarted
+/// collector gets the whole table again; the station's counters follow.
+// start-ok: fresh lab: the station connects and each dump, statistic and End-of-RIB is a first event of its function
+async fn loc_rib(w: &mut World) -> anyhow::Result<()> {
+    log("loc-rib: a fresh collector and fresh routers; router-b monitors its Loc-RIB");
+    w.dock.container_remove(BMP_COLLECTOR).await;
+    start_collector(w).await?;
+    let file = super::bgp::policy_file(
+        "bmp-loc-reject",
+        &format!("if this.prefix in {DENIED_PREFIX}:\n    reject\nelse:\n    accept\n"),
+    )?;
+    let mut a_flags = A.base_flags();
+    a_flags.extend(strings(&super::bgp::redistribute()));
+    a_flags.extend(strings(&["--static-route", DENIED_PREFIX]));
+    let mut b_flags = B.base_flags();
+    b_flags.extend(strings(&[
+        "--bmp-station",
+        &format!("{IP_BMP}:{BMP_PORT}"),
+        "--bmp-monitor-loc-rib",
+        "--static-route",
+        LOC_LOCAL,
+        "--static-gateway",
+        REDISTRIBUTE_GATEWAY.s(),
+        "--redistribute",
+        "--policy-name",
+        "bmp-loc-reject",
+        "--policy-source-file",
+        &file,
+        "--import-policy",
+        "bmp-loc-reject",
+    ]));
+    w.start_many(vec![
+        (A, Some(a_flags.clone()), &[]),
+        (B, Some(b_flags), &[]),
+    ])
+    .await?;
+    let b = w.b()?;
+    b.established().await?;
+
+    log("loc-rib: Peer Up of type 3 with the table name, then the best paths");
+    b.wait_pat(
+        crate::events::Cursor::START,
+        pat("bmp-loc-rib-dump-sent", &[]),
+        90,
+    )
+    .await?;
+    wait_collector(w, &["\"is_loc_rib\":true", "\"table_name\":\"rt1\""], 0).await?;
+    wait_loc(w, REDISTRIBUTE_PREFIX, "add").await?;
+    wait_loc(w, LOC_LOCAL, "add").await?;
+    let gobmp = collector_log(w).await?;
+    if count_loc(&gobmp, DENIED_PREFIX, "add") != 0 {
+        bail!("a prefix router-b's policy rejects is in its Loc-RIB:\n{gobmp}");
+    }
+
+    log("loc-rib: router-a withdraws the received prefix: a Loc-RIB delete");
+    let mut gone = a_flags.clone();
+    gone.extend(strings(&["--remove-static-route", REDISTRIBUTE_PREFIX]));
+    w.a()?.provision_flags(&gone).await?;
+    wait_loc(w, REDISTRIBUTE_PREFIX, "del").await?;
+
+    log("loc-rib: the collector restarts, the dump carries router-b's own route again");
+    let b = w.b()?;
+    let dumped = b.events.cursor();
+    w.dock.container_remove(BMP_COLLECTOR).await;
+    start_collector(w).await?;
+    w.b()?
+        .wait_pat(dumped, pat("bmp-loc-rib-dump-sent", &[]), 90)
+        .await?;
+    wait_loc(w, LOC_LOCAL, "add").await?;
+
+    log("loc-rib: the station's counters show the Loc-RIB frames");
+    let st = bmp_status(w.b()?).await?;
+    if st["frames_sent"]["route_monitoring_loc_rib"]
+        .as_u64()
+        .unwrap_or(0)
+        == 0
+    {
+        bail!("GET /v1/bgp/bmp counts no Loc-RIB Route Monitoring: {st}");
+    }
+    Ok(())
 }

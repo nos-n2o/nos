@@ -27,6 +27,13 @@ pub(super) struct GrTimer {
     pub(super) llst: Duration,
 }
 
+fn is_labeled(family: AddressFamily) -> bool {
+    matches!(
+        family,
+        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+    )
+}
+
 /// A peer-group's RFC 8326 knobs, per peer (`BgpRib::set_graceful_shutdown`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GsKnobs {
@@ -105,6 +112,11 @@ impl BgpRib {
                 rtc_interest: self.rtc_interest_for(peer, rtc_negotiated),
                 llgr: self.llgr_local.is_some() && self.gr.get(&peer).is_some_and(|g| g.llgr),
                 llgr_partial: self.llgr_partial,
+                disabled: HashSet::new(),
+                orf: super::orf::PeerOrf::new(
+                    self.orf_recv.get(&peer).copied().unwrap_or_default(),
+                    Instant::now(),
+                ),
             },
         );
         if let Some(deferral) = self.deferral.as_mut() {
@@ -175,9 +187,11 @@ impl BgpRib {
                 AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
             );
             // RT-Constraint's went out right after its dump.
+            // ORF: the family's own End-of-RIB follows its filtered dump.
             if (gr || labeled)
                 && family != AddressFamily::RtConstraint
                 && outbox.negotiated_afs.contains(&family)
+                && !outbox.orf.is_waiting(family)
             {
                 outbox.tx.send(OutboundUpdate::EndOfRib(family));
             }
@@ -230,6 +244,7 @@ impl BgpRib {
         };
         self.deferral = None;
         info!(reason = %reason, evt = "route-selection-deferral-ended", "route selection deferral ended");
+        self.loc_resync();
         let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
         for peer in peers {
             self.initial_update(peer);
@@ -319,20 +334,13 @@ impl BgpRib {
         }
     }
 
-    /// Installs `peer`'s new export policies (#629) and brings it in line:
-    /// every prefix, VPN path and Flowspec rule is re-run through the
-    /// per-peer advertise path and diffed against what was sent, so a route
-    /// the policy now refuses is withdrawn and a newly accepted one
-    /// announced; an identical one sends nothing. (`resend_all` re-announces
-    /// only and never withdraws.) While deferring only the policies are
-    /// swapped: the end-of-deferral initial update covers the rest.
-    pub fn reexport_peer(
-        &mut self,
-        peer: IpAddr,
-        unicast: Arc<CompiledPolicy>,
-        flowspec: Option<Arc<CompiledPolicy>>,
-        evpn: Option<Arc<CompiledPolicy>>,
-    ) {
+    /// Applies `change` to `peer`'s outbox and re-diffs its unicast
+    /// advertisements around it (#629): what the old state sent and the new
+    /// one does not is withdrawn, the new is announced, an identical one sends
+    /// nothing. Shared by the export policy swap and the ORF filter (#2063).
+    /// While deferring only `change` runs: the end-of-deferral initial update
+    /// covers the rest.
+    pub(super) fn reexport_unicast(&mut self, peer: IpAddr, change: impl FnOnce(&mut PeerOutbox)) {
         if !self.peer_outboxes.contains_key(&peer) {
             return;
         }
@@ -366,22 +374,14 @@ impl BgpRib {
                 })
         };
         // `adj_rib_out` holds prefixes, not attributes: what was sent is
-        // rebuilt under the old policy before the swap.
+        // rebuilt under the old state before the change.
         let deferring = self.deferring();
         let before: Vec<_> = if deferring {
             Vec::new()
         } else {
             prefixes.iter().map(|p| (*p, advertise(self, *p))).collect()
         };
-        self.peer_outboxes
-            .get_mut(&peer)
-            .expect("checked")
-            .export_policy = unicast;
-        match flowspec {
-            Some(p) => self.flowspec_export.insert(peer, p),
-            None => self.flowspec_export.remove(&peer),
-        };
-        self.set_peer_evpn_export_policy(peer, evpn);
+        change(self.peer_outboxes.get_mut(&peer).expect("checked"));
         if deferring {
             return;
         }
@@ -406,6 +406,34 @@ impl BgpRib {
                     None,
                 ));
             }
+        }
+    }
+
+    /// Installs `peer`'s new export policies (#629) and brings it in line:
+    /// every prefix, VPN path and Flowspec rule is re-run through the
+    /// per-peer advertise path and diffed against what was sent, so a route
+    /// the policy now refuses is withdrawn and a newly accepted one
+    /// announced; an identical one sends nothing. (`resend_all` re-announces
+    /// only and never withdraws.) While deferring only the policies are
+    /// swapped: the end-of-deferral initial update covers the rest.
+    pub fn reexport_peer(
+        &mut self,
+        peer: IpAddr,
+        unicast: Arc<CompiledPolicy>,
+        flowspec: Option<Arc<CompiledPolicy>>,
+        evpn: Option<Arc<CompiledPolicy>>,
+    ) {
+        if !self.peer_outboxes.contains_key(&peer) {
+            return;
+        }
+        self.reexport_unicast(peer, |o| o.export_policy = unicast);
+        match flowspec {
+            Some(p) => self.flowspec_export.insert(peer, p),
+            None => self.flowspec_export.remove(&peer),
+        };
+        self.set_peer_evpn_export_policy(peer, evpn);
+        if self.deferring() {
+            return;
         }
         let flow: Vec<_> = self
             .flowspec_loc
@@ -460,6 +488,9 @@ impl BgpRib {
         if family == AddressFamily::RtConstraint {
             return self.mark_rtc_stale(peer);
         }
+        if is_labeled(family) {
+            return self.mark_labeled_stale(peer, family);
+        }
         if family == AddressFamily::L2vpnEvpn {
             if let Some(t) = self.evpn_adj_rib_in.get(&peer) {
                 self.evpn_stale
@@ -506,6 +537,9 @@ impl BgpRib {
             AddressFamily::L2vpnEvpn => return self.purge_stale_evpn(peer),
             AddressFamily::Ipv4Flowspec | AddressFamily::Ipv6Flowspec => {
                 return self.purge_stale_flowspec(peer, family)
+            }
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+                return self.purge_stale_labeled(peer, family)
             }
             _ => {}
         }
@@ -587,7 +621,7 @@ impl BgpRib {
             s.iter()
                 .filter(|(p, _)| family.is_none_or(|f| family_of(*p) == f))
                 .count()
-        });
+        }) + self.stale_labeled(peer, family);
         let evpn = if family.is_none_or(|f| f == AddressFamily::L2vpnEvpn) {
             self.evpn_stale.get(&peer).map_or(0, HashSet::len)
         } else {
@@ -794,6 +828,7 @@ impl BgpRib {
             deferral.drop_dead(now, |p| established.contains_key(&p));
             self.maybe_end_deferral(now);
         }
+        self.orf_tick_at(now);
     }
 
     /// RFC 5882 §4.3.1: BFD declared `peer` down while its routes are stale
@@ -815,8 +850,7 @@ impl BgpRib {
     /// for routes learned since, idempotent): a stale route carrying
     /// `NO_LLGR` is withdrawn, any other gets `LLGR_STALE` and is
     /// re-decided, so a live path now wins. Flowspec and RT-Constraint
-    /// entries have no community slot and are kept as they are; labeled
-    /// unicast is never retained. An EVPN route also drops to `LOCAL_PREF`
+    /// entries have no community slot and are kept as they are. An EVPN route also drops to `LOCAL_PREF`
     /// 0, the rank `evpn_select` orders copies by.
     fn llgr_mark(&mut self, peer: IpAddr, family: AddressFamily) {
         match family {
@@ -826,6 +860,9 @@ impl BgpRib {
             }
             AddressFamily::Ipv4Unicast | AddressFamily::Ipv6Unicast => {
                 self.llgr_mark_unicast(peer, family);
+            }
+            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
+                self.llgr_mark_labeled(peer, family);
             }
             _ => {}
         }
@@ -977,6 +1014,7 @@ impl BgpRib {
                 self.recompute_and_propagate(prefix);
             }
         }
+        self.labeled_peer_down(peer, families);
         if families.contains(&AddressFamily::L2vpnEvpn) {
             if let Some(table) = self.evpn_adj_rib_in.get(&peer) {
                 self.evpn_stale

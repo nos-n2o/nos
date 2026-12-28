@@ -223,6 +223,61 @@ pub fn vpn_withdraw_to_update((k, id): &VpnCopy, add_path: bool) -> UpdateMessag
     }
 }
 
+/// The UPDATE announcing a labeled-unicast path (SAFI 4, RFC 8277) with its
+/// label, for the Loc-RIB.
+pub fn labeled_to_update(prefix: IpNet, label: u32, r: &RibRoute) -> UpdateMessage {
+    let unspecified = match prefix {
+        IpNet::V4(_) => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpNet::V6(_) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+    };
+    let mut mp = reach(
+        afi_of(prefix),
+        crate::message::SAFI_LABELED,
+        r.next_hop.unwrap_or(unspecified),
+    );
+    mp.labeled = vec![crate::labeled::LabeledNlri { label, prefix }];
+    UpdateMessage {
+        attributes: Some(attributes_of(r, Ipv4Addr::UNSPECIFIED)),
+        mp_reach: vec![mp],
+        ..Default::default()
+    }
+}
+
+/// The UPDATE withdrawing a labeled-unicast route.
+pub fn labeled_withdraw_to_update(prefix: IpNet) -> UpdateMessage {
+    let mut mp = unreach(afi_of(prefix), crate::message::SAFI_LABELED);
+    mp.labeled = vec![crate::labeled::LabeledNlri { label: 0, prefix }];
+    UpdateMessage {
+        mp_unreach: vec![mp],
+        ..Default::default()
+    }
+}
+
+/// The UPDATE announcing an RT-Constraint route (RFC 4684) for the Loc-RIB.
+pub fn rtc_to_update(key: crate::message::RtcNlri, r: &RibRoute) -> UpdateMessage {
+    let mut mp = reach(
+        AFI_IPV4,
+        crate::message::SAFI_RTC,
+        r.next_hop.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+    );
+    mp.rtc = vec![key];
+    UpdateMessage {
+        attributes: Some(attributes_of(r, Ipv4Addr::UNSPECIFIED)),
+        mp_reach: vec![mp],
+        ..Default::default()
+    }
+}
+
+/// The UPDATE withdrawing an RT-Constraint route.
+pub fn rtc_withdraw_to_update(key: crate::message::RtcNlri) -> UpdateMessage {
+    let mut mp = unreach(AFI_IPV4, crate::message::SAFI_RTC);
+    mp.rtc = vec![key];
+    UpdateMessage {
+        mp_unreach: vec![mp],
+        ..Default::default()
+    }
+}
+
 /// The UPDATE announcing path `id` of `prefix` as stored: IPv4 in `nlri`
 /// (unless its next hop is IPv6, RFC 8950), everything else in `MP_REACH_NLRI`.
 /// `add_path` writes the path id (the session negotiated it for this AFI).
@@ -411,6 +466,7 @@ mod tests {
             recv_open: Bytes::new(),
             time: Duration::ZERO,
             add_path_afis: add_path.iter().copied().collect(),
+            loc_rib: None,
         }
     }
 
@@ -830,5 +886,56 @@ mod tests {
         assert_eq!(f.len(), 1);
         assert_eq!(&f[0][6 + 42..], &wire[..]);
         assert_eq!(f[0][7], 0x10 | 0x40 | 0x20);
+    }
+}
+
+#[cfg(test)]
+mod loc_rib_builders {
+    use super::*;
+    use crate::message::{SAFI_LABELED, SAFI_RTC};
+    use tokio_util::codec::Decoder;
+
+    fn back(u: &UpdateMessage) -> UpdateMessage {
+        let mut buf = BytesMut::from(&encode_plain(u)[..]);
+        match BgpCodec::default().decode(&mut buf).unwrap() {
+            Some(BgpMessage::Update(u)) => u,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn route() -> RibRoute {
+        crate::rib::LabeledPath::local(3).route
+    }
+
+    /// Labeled and RT-Constraint Loc-RIB updates survive the codec, both ways.
+    #[test]
+    fn labeled_and_rtc_loc_rib_updates_round_trip() {
+        let p: IpNet = "2001:db8::/32".parse().unwrap();
+        let mut r = route();
+        r.next_hop = Some("192.0.2.1".parse().unwrap());
+        let u = back(&labeled_to_update(p, 3002, &r));
+        assert_eq!(
+            (u.mp_reach[0].afi, u.mp_reach[0].safi),
+            (AFI_IPV6, SAFI_LABELED)
+        );
+        assert_eq!(u.mp_reach[0].labeled[0].label, 3002);
+        assert_eq!(
+            u.mp_reach[0].next_hop,
+            "192.0.2.1".parse::<IpAddr>().unwrap()
+        );
+        let w = back(&labeled_withdraw_to_update(p));
+        assert_eq!(w.mp_unreach[0].labeled[0].prefix, p);
+        let key = crate::message::RtcNlri {
+            origin_as: 65000,
+            rt: 0x0002_fde8_0000_2710,
+            bits: 96,
+        };
+        let u = back(&rtc_to_update(key, &r));
+        assert_eq!(
+            (u.mp_reach[0].afi, u.mp_reach[0].safi),
+            (AFI_IPV4, SAFI_RTC)
+        );
+        assert_eq!(u.mp_reach[0].rtc, [key]);
+        assert_eq!(back(&rtc_withdraw_to_update(key)).mp_unreach[0].rtc, [key]);
     }
 }

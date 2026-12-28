@@ -141,6 +141,7 @@ fn bmp_station_status() {
                 peer_down: 3,
                 route_monitoring_pre: 4,
                 route_monitoring_post: 5,
+                route_monitoring_loc_rib: 0,
                 end_of_rib: 6,
                 stats: 7,
                 termination: 8,
@@ -149,7 +150,7 @@ fn bmp_station_status() {
             reconnects: 2,
             last_error: Some("refused".into()),
         },
-        "0273310120010db80000000000000000000000018b56010180e2cfaa0600013c0201020304050607080102010772656675736564",
+        "0273310120010db80000000000000000000000018b56010180e2cfaa0600013c020102030405060708000102010772656675736564",
     );
 }
 

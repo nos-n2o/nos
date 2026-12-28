@@ -40,7 +40,7 @@ impl MsgKind {
             BgpMessage::Update(_) | BgpMessage::EndOfRib { .. } => Self::Update,
             BgpMessage::Keepalive => Self::Keepalive,
             BgpMessage::Notification(_) => Self::Notification,
-            BgpMessage::RouteRefresh(_) => Self::RouteRefresh,
+            BgpMessage::RouteRefresh(_) | BgpMessage::OrfRefresh(_) => Self::RouteRefresh,
         }
     }
 }

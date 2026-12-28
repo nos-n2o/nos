@@ -247,6 +247,7 @@ impl BgpRib {
                 Some(n) => self.vpn_loc.insert(*k, n),
                 None => self.vpn_loc.remove(k),
             };
+            self.loc_tap_vpn(k);
         }
         if self.deferring() {
             return; // the deferral's end sends the initial update

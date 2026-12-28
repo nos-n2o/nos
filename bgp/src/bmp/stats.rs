@@ -64,14 +64,23 @@ pub(super) async fn send_reports(
     let Some(rib) = hub.rib() else {
         return true;
     };
-    let peers: Vec<PeerUpInfo> = lock(&hub.state).registry.values().cloned().collect();
+    let peers: Vec<PeerUpInfo> = lock(&hub.state)
+        .registry
+        .values()
+        .filter(|p| cfg.takes(p.loc_rib.is_some()))
+        .cloned()
+        .collect();
     let reports: Vec<(PeerUpInfo, Vec<Stat>)> = {
         let rib = rib.lock().await;
         let loc = rib.loc_totals();
         peers
             .into_iter()
             .map(|p| {
-                let s = rib.bmp_stats(p.peer, loc, cfg.monitor_out);
+                let s = if p.loc_rib.is_some() {
+                    rib.bmp_loc_stats()
+                } else {
+                    rib.bmp_stats(p.peer, loc, cfg.monitor_out)
+                };
                 (p, s)
             })
             .collect()
@@ -103,6 +112,7 @@ mod tests {
             recv_open: Bytes::new(),
             time: Duration::ZERO,
             add_path_afis: std::collections::HashSet::default(),
+            loc_rib: None,
         };
         let m = stats_report(
             &Scope::default(),

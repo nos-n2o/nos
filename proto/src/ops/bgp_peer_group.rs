@@ -591,6 +591,24 @@ pub enum BgpPeerGroupOp {
         /// Name of the policy, or `None` to clear it.
         policy: Option<String>,
     },
+    /// Prefix ORF receive (RFC 5291/5292, #2063) on/off.
+    SetOrfReceive {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `true` accepts an ORF from the peers.
+        enabled: bool,
+    },
+    /// Sets the prefix-list sent to the peers as their ORF; `None` clears it.
+    SetOrfSend {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// Name of the prefix-list, or `None` to stop sending an ORF.
+        prefix_list: Option<String>,
+    },
 }
 
 impl BgpPeerGroupOp {
@@ -686,6 +704,24 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::ClearEvpnExportPolicy { .. }
             | BgpPeerGroupOp::SetEnforceFirstAs { .. }
             | BgpPeerGroupOp::ClearEnforceFirstAs { .. } => self.apply_part3(config),
+            BgpPeerGroupOp::SetOrfReceive {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.orf_receive = *enabled;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetOrfSend {
+                instance,
+                name,
+                prefix_list,
+            } => {
+                find_group_mut(config, instance, name)?
+                    .orf_send
+                    .clone_from(prefix_list);
+                Ok(())
+            }
             BgpPeerGroupOp::SetFlowspecPolicy {
                 instance,
                 name,
@@ -751,6 +787,8 @@ impl BgpPeerGroupOp {
                         remove_private_as: None,
                         default_originate_ipv4: None,
                         default_originate_ipv6: None,
+                        orf_receive: false,
+                        orf_send: None,
                         add_path: None,
                         add_path_send_count: None,
                         role: None,
@@ -1343,6 +1381,8 @@ mod tests {
             remove_private_as: None,
             default_originate_ipv4: None,
             default_originate_ipv6: None,
+            orf_receive: false,
+            orf_send: None,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1393,6 +1433,36 @@ mod tests {
                 enabled
             );
         }
+    }
+
+    #[test]
+    fn set_orf_receive_and_send() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        BgpPeerGroupOp::SetOrfReceive {
+            instance: "r1".into(),
+            name: "pg1".into(),
+            enabled: true,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        BgpPeerGroupOp::SetOrfSend {
+            instance: "r1".into(),
+            name: "pg1".into(),
+            prefix_list: Some("pl".into()),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        let g = &cfg.bgp_instances[0].peer_groups[0];
+        assert!(g.orf_receive);
+        assert_eq!(g.orf_send.as_deref(), Some("pl"));
+        BgpPeerGroupOp::SetOrfSend {
+            instance: "r1".into(),
+            name: "pg1".into(),
+            prefix_list: None,
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.bgp_instances[0].peer_groups[0].orf_send, None);
     }
 
     #[test]

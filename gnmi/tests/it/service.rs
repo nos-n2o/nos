@@ -142,6 +142,7 @@ fn peer(up: bool) -> PeerSummary {
         last_notification_received: None,
         last_reset_reason: None,
         flap_count: 0,
+        disabled_families: vec![],
         received_prefixes: None,
         advertised_prefixes: None,
         negotiated: None,

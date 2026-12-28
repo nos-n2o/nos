@@ -798,6 +798,7 @@ fn bmp_station_list() {
             monitor: nos_proto::BmpMonitor::PrePolicy,
             statistics_interval: Some(30),
             monitor_out: nos_proto::BmpMonitorOut::Both,
+            monitor_loc_rib: false,
         }]
     );
 }

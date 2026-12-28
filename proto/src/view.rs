@@ -322,6 +322,7 @@ mod tests {
             last_notification_received: None,
             last_reset_reason: Some(crate::bgp::ResetReason::NotificationSent),
             flap_count: 1,
+            disabled_families: vec![],
             received_prefixes: None,
             advertised_prefixes: None,
             negotiated: None,

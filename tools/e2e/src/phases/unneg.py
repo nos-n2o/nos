@@ -3,10 +3,12 @@
 # multicast, AFI 2 unicast, EVPN #1858) followed by a control IPv4 unicast prefix. No real
 # implementation sends a family the peer did not agree to. Placeholders
 # (@IP_A@ ...) are filled in by the phase.
-import socket, struct, threading, time
+import os, socket, struct, sys, threading, time
 
 IP_A, ASN, RID, NEXT_HOP = "@IP_A@", @ASN@, "@RID@", "@IP_G@"
 MCAST, V6, CONTROL = "@MCAST@", "@V6@", "@CONTROL@"
+# "disable" (#2063): negotiates IPv6 too, then one malformed MP_REACH (RFC 7606 section 7.11).
+MODE, V6_GOOD, V6_LATE, CONTROL2 = "@MODE@", "@V6_GOOD@", "@V6_LATE@", "@CONTROL2@"
 
 
 def msg(kind, body):
@@ -70,8 +72,19 @@ def update_evpn():
     return msg(2, struct.pack("!HH", 0, len(attrs)) + attrs)
 
 
+def update_bad_mp_reach():
+    # AFI 2 / SAFI 1 with a good next hop, then an NLRI whose prefix length (200)
+    # no IPv6 prefix has: the attribute cannot decode, its family can be read.
+    nh = socket.inet_pton(socket.AF_INET6, "2001:db8::1")
+    value = struct.pack("!HBB", 2, 1, 16) + nh + b"\x00" + bytes([200, 1, 2, 3])
+    attrs = bytes([0x40, 1, 1, 0]) + bytes([0x40, 2, 6, 2, 1]) + struct.pack("!I", ASN)
+    attrs += bytes([0x80, 14, len(value)]) + value
+    return msg(2, struct.pack("!HH", 0, len(attrs)) + attrs)
+
+
 caps = (
-    bytes([1, 4, 0, 1, 0, 1])  # multiprotocol ipv4 unicast only
+    bytes([1, 4, 0, 1, 0, 1])  # multiprotocol ipv4 unicast
+    + (bytes([1, 4, 0, 2, 0, 1]) if MODE == "disable" else b"")  # and ipv6 unicast
     + bytes([65, 4]) + struct.pack("!I", ASN)  # four-octet AS
 )
 params = bytes([2, len(caps)]) + caps
@@ -92,8 +105,12 @@ print("unneg: session up", flush=True)
 
 
 def drain():
-    while True:
-        recv(sock)
+    try:
+        while True:
+            recv(sock)
+    except BaseException:
+        # The session ended (a `clear`): start over, the connect loop below redials.
+        os.execv(sys.executable, [sys.executable, "-u"] + sys.argv)
 
 
 def keepalive():
@@ -105,6 +122,20 @@ def keepalive():
 threading.Thread(target=drain, daemon=True).start()
 threading.Thread(target=keepalive, daemon=True).start()
 time.sleep(2)  # pace: send schedule of the scripted peer: the stimulus order the phase asserts on
+
+if MODE == "disable":
+    # RFC 4798: an IPv4-mapped next hop, resolvable on this IPv4 session.
+    v6nh = socket.inet_pton(socket.AF_INET6, "::ffff:" + NEXT_HOP)
+    sock.sendall(update_mp(2, 1, v6nh, V6_GOOD, socket.AF_INET6))
+    sock.sendall(update_legacy(CONTROL))
+    print("unneg: good routes sent", flush=True)
+    time.sleep(12)  # pace: the phase learns both routes before the malformed attribute arrives
+    sock.sendall(update_bad_mp_reach())
+    sock.sendall(update_mp(2, 1, v6nh, V6_LATE, socket.AF_INET6))
+    sock.sendall(update_legacy(CONTROL2))
+    print("unneg: malformed MP_REACH sent", flush=True)
+    while True:
+        time.sleep(60)  # pace: parks the scripted peer, keepalives run in the thread
 
 sock.sendall(update_mp(1, 2, socket.inet_aton(NEXT_HOP), MCAST, socket.AF_INET))
 sock.sendall(update_mp(2, 1, socket.inet_pton(socket.AF_INET6, "2001:db8::1"), V6, socket.AF_INET6))

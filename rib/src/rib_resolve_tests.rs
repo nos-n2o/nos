@@ -118,6 +118,36 @@ fn labels_stack_cover_first_and_weights_follow_the_bgp_hop() {
     );
 }
 
+/// #2063 item F (6PE, RFC 4798): an IPv6 labeled route whose next hop is an
+/// IPv4 loopback resolves through the IPv4 IGP like an IPv4 one: the IGP
+/// gateways (IPv4) with the stack `[IGP labels, BGP label]`, which the driver
+/// writes as an IPv4-mapped `RTA_GATEWAY` with `encap mpls`.
+#[test]
+fn an_ipv6_labeled_route_over_an_ipv4_next_hop_resolves_through_the_ipv4_igp() {
+    let rib = igp();
+    let mut e = bgp("2001:db8:100::/48", &["203.0.113.80"]);
+    e.next_hops[0].labels = vec![3002];
+    let k = rib.kernel_entry(&e).unwrap();
+    assert_eq!(
+        k.next_hops,
+        vec![
+            hop("10.50.0.3", Some(2), &[3002], None),
+            hop("10.50.0.4", Some(3), &[16080, 3002], None)
+        ]
+    );
+    assert!(k.next_hops.iter().all(|h| h.gateway.is_ipv4()));
+    assert_eq!(k.via, vec![ip("203.0.113.80")]);
+    // Without a label the hops are the same IPv4 gateways: the driver, not the
+    // resolution, keeps such a route out of the kernel (#623).
+    let plain = rib
+        .kernel_entry(&bgp("2001:db8:101::/48", &["203.0.113.80"]))
+        .unwrap();
+    assert!(plain
+        .next_hops
+        .iter()
+        .all(|h| h.labels.is_empty() || h.labels == [16080]));
+}
+
 #[test]
 fn multipath_hops_over_one_cover_merge_and_sum_their_weights() {
     let mut rib = igp();

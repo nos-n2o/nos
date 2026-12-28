@@ -297,7 +297,8 @@ Performance: run `tools/bench-bgp.sh` around RIB changes; `--features dhat-heap`
 - Push: `push_entry` prefers the labeled winner unless the unicast one wins on steps 1-7 (`multipath_cmp`); `Hops`' last element is the label stack, `BgpRoute.next_hop_labels` in the push.
 - Send: `sync_labeled_to` per (peer, prefix), diffed against `labeled.out`; next-hop-self needs a label of ours (`wanted`), so the route waits for `labeled_client` (`AllocateBgpLabels`, then `set_local_labels`).
 - ILM: `labeled_ilm` swaps each label of ours to the received one (pop for 3) toward the next hop; `labeled_client` pushes the whole set with `PushMplsRoutes` when it changes. After a restart only, `begin_ilm_hold` holds the first push (`IlmHold`: End-of-RIB of every configured labeled peer family, or `ILM_HOLD`). `nos-ribd` keeps it as its own owner (`IgpOwner::bgp`) while the table names the instance.
-- ponytail: no GR or stale marking for SAFI 4; the outbox backlog re-syncs labeled prefixes unbatched.
+- GR (#2063): `labeled.stale` (peer to prefixes) is set by `labeled_peer_down(peer, retained)` for the retained families (from `retain_as_stale`) and cleared by a re-announcement or `drop_labeled`; `gr.rs` has labeled arms in `begin_refresh_in`/`end_refresh_in`/`stale_in`/`llgr_mark`. `ilm_ready` is false while `deferring()`, so the set pushed when the deferral ends is complete.
+- 6PE (#2063): nothing in the labeled path checks the next-hop family; the push carries the IPv4 hop of an IPv6 prefix and `nos-ribd` writes an IPv4-mapped `RTA_GATEWAY` with `encap mpls` (`add_route`'s `labelled` form). Probed on kernel 7.3: `mpls_xmit` resolves the IPv4 neighbour (ARP), not the IPv6 one. ponytail: the outbox backlog re-syncs labeled prefixes unbatched.
 
 ### Dynamic peers (listen-range, #1741)
 
@@ -628,9 +629,18 @@ Reachable through the watchdog with no watchdog code changes, via its existing o
 
 ## Long-lived graceful restart (RFC 9494, #1786)
 
-- `gr_deadline` is per peer and family (`GrTimer`, `Restart` then `Llgr`); `gr_tick_at` starts phase 2 (`llgr_mark`: `NO_LLGR` removed, else `LLGR_STALE` added, EVPN also LOCAL_PREF 0). `decision::multipath_cmp` ranks `LLGR_STALE` last; `llgr_export` (in `build_advertisement_with`) withholds it from a peer without LLGR unless partial deployment. LLGR knobs live in `ResolvedPeer` (restart on change). Labeled unicast is never retained.
-- Ceilings: the 5 s `gr_tick` starts phase 2 up to 5 s late (its end is anchored on the restart deadline); labeled unicast is not retained, so it has no long-lived phase and is left out of our LLGR capability; EVPN ranks a long-lived copy by `LOCAL_PREF` 0 because received EVPN routes are not run through the decision process.
+- `gr_deadline` is per peer and family (`GrTimer`, `Restart` then `Llgr`); `gr_tick_at` starts phase 2 (`llgr_mark`: `NO_LLGR` removed, else `LLGR_STALE` added, EVPN also LOCAL_PREF 0). `decision::multipath_cmp` ranks `LLGR_STALE` last; `llgr_export` (in `build_advertisement_with`) withholds it from a peer without LLGR unless partial deployment. LLGR knobs live in `ResolvedPeer` (restart on change).
+- Ceilings: the 5 s `gr_tick` starts phase 2 up to 5 s late (its end is anchored on the restart deadline); EVPN ranks a long-lived copy by `LOCAL_PREF` 0 because received EVPN routes are not run through the decision process.
 
 ### Redistribute version (#2025)
 
 `nos-ribd` stamps each push with the `nos-configd` commit version it built from (`BgpRequest::RedistributeVersion`, then `RedistributeRoutes`; `Request::GetVersioned`). `BgpRib::apply_redistribute_versioned` holds an update ahead of `config_reconciled` (set by `reconcile::resync` after `SessionManager::reconcile`) and `catch_up` wakes a resync; a `Full` replaces what is held.
+
+### Prefix ORF, AFI/SAFI disable, BMP Loc-RIB (#2063)
+
+- ORF wire and filter: `orf.rs` (pure; a malformed block is `entries: None`, never an error). The capability is `Capability::Orf`; a ROUTE-REFRESH longer than four octets decodes as `BgpMessage::OrfRefresh` only for a family in `BgpCodec::orf_afis`. Negotiation: `fsm::negotiate_orf` (`RemoteInfo.orf_recv/orf_send`, `[ipv4, ipv6]`).
+- Lookup cost (peer-chosen input): `OrfList` is the editable set; `OrfFilter::new` builds, at commit, per entry prefix a table of the lowest deciding sequence for each route length, so a lookup is one probe per distinct entry prefix length and 10,000 entries on one prefix cost one slot each.
+- Receive: `rib/orf.rs`, `PeerOutbox.orf`; the check is `build_advertisement_with` (unicast only), the one place `fan_out`, ADD-PATH, `default-originate`, `resend_all` and the backlog share, so the BMP pre-policy Out view (it uses `eligibility`) keeps the route and the post-policy one drops it. A change goes through `reexport_unicast` (the diff `reexport_peer` uses). `waiting` holds a family's dump until the first ORF or `FIRST_WAIT`, driven by `gr_tick`.
+- Send: `ResolvedPeer.orf_send` (capability, restart) and `orf_list` (entries; `reapply_kind` ignores it, `FsmCommand::SendOrf` sends REMOVE-ALL plus the entries, `PeerSlot::orf_list` feeds a new session).
+- AFI/SAFI disable: `parse_one_attribute` turns an MP decode error with a readable AFI/SAFI into `UpdateMessage.disabled` (`MpFault`); `fsm::disable_malformed_families` decides disable (`BgpRib::disable_family`: `PeerOutbox.disabled`, the family's routes purged through the RFC 7313 mark and purge, `drop_unnegotiated` ignores it) or a reset (`WireError::MalformedMpAttribute`).
+- BMP Loc-RIB: `Hub::set_loc_rib` registers an emulated peer (`LOC_RIB_PEER`, `PeerUpInfo.loc_rib`, header override in `put_header`); `rib/bmp_loc.rs` taps every Loc-RIB write (`loc_tap_*`, gated by `Hub::loc_enabled` and `!deferring()`), `Queue.redump` dumps again on a live connection (a new peer, the end of a deferral).

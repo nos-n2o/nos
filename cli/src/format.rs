@@ -2372,12 +2372,13 @@ fn render_bgp_bmp_raw(instance: &str, stations: &[nos_proto::BmpStationStatus]) 
             )),
         ));
         lines.push(format!(
-            "    sent: initiation {} peer-up {} peer-down {} route-monitoring pre {} post {} end-of-rib {} stats {} termination {}",
+            "    sent: initiation {} peer-up {} peer-down {} route-monitoring pre {} post {} loc-rib {} end-of-rib {} stats {} termination {}",
             f.initiation,
             f.peer_up,
             f.peer_down,
             f.route_monitoring_pre,
             f.route_monitoring_post,
+            f.route_monitoring_loc_rib,
             f.end_of_rib,
             f.stats,
             f.termination,
@@ -3750,7 +3751,7 @@ mod tests {
         };
         let out = render_bgp_bmp("r1", &[s]);
         assert!(out.contains("c1 192.0.2.9:11019 backoff monitor both statistics 60s peers 2 overflows 1 reconnects 3 last-error \"refused\""));
-        assert!(out.contains("route-monitoring pre 4 post 0 end-of-rib 0"));
+        assert!(out.contains("route-monitoring pre 4 post 0 loc-rib 0 end-of-rib 0"));
     }
 
     #[test]

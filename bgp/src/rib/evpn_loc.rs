@@ -109,6 +109,9 @@ impl BgpRib {
                 None => self.evpn_loc.remove(key),
             };
         }
+        // Every re-selection: the best copy may have changed its attributes
+        // with its owner unchanged.
+        self.loc_tap_evpn(key);
         if self.deferring() {
             return; // the deferral's end sends the initial update
         }
