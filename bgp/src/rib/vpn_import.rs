@@ -179,6 +179,9 @@ impl BgpRib {
     /// (PE, labels) pair is collapsed: one PE under two RDs with different
     /// labels stays two next hops.
     fn best_import(&self, mut cands: Vec<(&VpnKey<IpNet>, Held<'_>)>) -> Option<VpnImport> {
+        let srv6 = |r: &VpnRoute| crate::vpn::srv6::decode(&r.route.unknown, &r.labels);
+        // RFC 9252 section 4: an SRv6 path without a usable SID is not eligible.
+        cands.retain(|(_, (_, _, r))| srv6(r).is_ok());
         cands.sort_by_key(|(k, (peer, id, _))| (k.0, *peer, *id));
         let scored: Vec<Candidate> = cands
             .iter()
@@ -200,7 +203,7 @@ impl BgpRib {
                 pe: r.route.next_hop?,
                 labels: r.labels.clone(),
                 rd: k.0,
-                srv6: crate::vpn::srv6::decode(&r.route.unknown).map(|s| s.sid),
+                srv6: srv6(r).ok()?.map(|s| s.sid),
             };
             if !paths
                 .iter()

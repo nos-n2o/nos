@@ -187,8 +187,8 @@ pub use ra_profile::{RaDnssl, RaPreference, RaPrefix, RaProfile, RaRdnss};
 pub use routing_table::{
     effective_tag, GnmiApi, Redistribute, RedistributeSource, RedistributeTarget, RestApi,
     RouteImport, RoutingTable, RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, Srv6EndX,
-    Srv6Locator, SshServer, GNMI_API_PORT_DEFAULT, REDISTRIBUTE_TAG_DEFAULT, REST_API_PORT_DEFAULT,
-    SSH_SERVER_PORT_DEFAULT,
+    Srv6Locator, Srv6LocatorBehavior, SshServer, GNMI_API_PORT_DEFAULT, REDISTRIBUTE_TAG_DEFAULT,
+    REST_API_PORT_DEFAULT, SSH_SERVER_PORT_DEFAULT,
 };
 pub use sbfd::{SbfdReflector, SbfdReflectorKey};
 pub use sflow::{

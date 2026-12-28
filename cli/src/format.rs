@@ -2535,6 +2535,49 @@ fn render_ospf_database_raw(instance: &str, entries: &[LsaSummary], filtered: bo
     db_wrap("ospf", instance, filtered, &rows, &cols)
 }
 
+/// The `SRv6` lines of a `segment-routing` query (IS-IS or `OSPFv3`).
+fn srv6_lines(sr: &nos_proto::Srv6Summary) -> Vec<String> {
+    use nos_proto::srv6;
+    let who = |router: &str, level: Option<nos_proto::IsisLevel>| match level {
+        Some(l) => format!("{l} system {router}"),
+        None => format!("router {router}"),
+    };
+    let mut lines = Vec::new();
+    for r in &sr.routers {
+        lines.push(format!("  srv6 {}", who(&r.router, r.level)));
+    }
+    for l in &sr.locators {
+        lines.push(format!(
+            "  srv6-locator {} prefix {} algorithm {} metric {}",
+            who(&l.router, l.level),
+            l.prefix,
+            l.algorithm,
+            l.metric
+        ));
+    }
+    for s in &sr.sids {
+        let behavior = match s.sid.behavior {
+            srv6::BEHAVIOR_END => "end".to_string(),
+            srv6::BEHAVIOR_END_X => "end-x".into(),
+            srv6::BEHAVIOR_UN => "un".into(),
+            srv6::BEHAVIOR_UA => "ua".into(),
+            other => other.to_string(),
+        };
+        lines.push(format!(
+            "  srv6-sid {} sid {} behavior {behavior} algorithm {} neighbor {} structure {}/{}/{}/{}",
+            who(&s.router, s.level),
+            s.sid.sid,
+            s.algorithm,
+            s.neighbor.as_deref().unwrap_or("-"),
+            s.sid.block_len,
+            s.sid.node_len,
+            s.sid.function_len,
+            s.sid.argument_len,
+        ));
+    }
+    lines
+}
+
 /// `show ospfv3 segment-routing` (#1815): `render_ospf_segment_routing`'s
 /// `OSPFv3` twin, with the IPv6 prefixes.
 pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSummary) -> String {
@@ -2611,6 +2654,7 @@ pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSum
             a.label
         ));
     }
+    lines.extend(srv6_lines(&sr.srv6));
     if lines.len() == 1 {
         lines[0] = none(
             Some(&format!("ospfv3 instance {instance}")),
@@ -2697,6 +2741,7 @@ pub fn render_isis_segment_routing(instance: &str, sr: &nos_proto::IsisSrSummary
             a.label
         ));
     }
+    lines.extend(srv6_lines(&sr.srv6));
     if lines.len() == 1 {
         lines[0] = none(
             Some(&format!("isis instance {instance}")),
@@ -4128,6 +4173,43 @@ mod tests {
         );
     }
 
+    fn srv6_summary(router: &str, level: Option<nos_proto::IsisLevel>) -> nos_proto::Srv6Summary {
+        let sid = |n: u16, behavior, neighbor: Option<&str>| nos_proto::Srv6SidSummary {
+            router: router.into(),
+            level,
+            algorithm: 128,
+            neighbor: neighbor.map(str::to_string),
+            sid: nos_proto::Srv6Sid {
+                sid: format!("fc00:0:a:{n}::").parse().unwrap(),
+                block_len: 32,
+                node_len: 16,
+                function_len: 16,
+                argument_len: 64,
+                behavior,
+            },
+        };
+        nos_proto::Srv6Summary {
+            routers: vec![nos_proto::Srv6RouterSummary {
+                router: router.into(),
+                level,
+            }],
+            locators: vec![nos_proto::Srv6LocatorSummary {
+                router: router.into(),
+                level,
+                prefix: "fc00:0:a::/48".into(),
+                algorithm: 128,
+                metric: 10,
+            }],
+            sids: vec![
+                sid(1, 43, None),
+                sid(2, 52, Some("n")),
+                sid(3, 1, None),
+                sid(4, 5, None),
+                sid(5, 77, None),
+            ],
+        }
+    }
+
     #[test]
     fn render_ospfv3_segment_routing_lines() {
         let ip = |n: u8| std::net::Ipv4Addr::new(n, n, n, n);
@@ -4175,6 +4257,7 @@ mod tests {
                 absolute: true,
                 label: None,
             }],
+            srv6: srv6_summary("1.1.1.1", None),
         };
         let out = render_ospfv3_segment_routing("o1", &sr);
         for want in [
@@ -4185,6 +4268,13 @@ mod tests {
             "flex-algo 128 router 1.1.1.1 metric delay priority 7 exclude [1] include-any [] include-all [] winning",
             "flex-sid algorithm 128 router 1.1.1.1 prefix 2001:db8::1/128 label 101 label -",
             "adj-sid router 1.1.1.1 neighbor-router 2.2.2.2 lan-neighbor 2.2.2.2 label 24000",
+            "srv6 router 1.1.1.1",
+            "srv6-locator router 1.1.1.1 prefix fc00:0:a::/48 algorithm 128 metric 10",
+            "srv6-sid router 1.1.1.1 sid fc00:0:a:1:: behavior un algorithm 128 neighbor - structure 32/16/16/64",
+            "srv6-sid router 1.1.1.1 sid fc00:0:a:2:: behavior ua algorithm 128 neighbor n structure 32/16/16/64",
+            "sid fc00:0:a:3:: behavior end algorithm",
+            "sid fc00:0:a:4:: behavior end-x algorithm",
+            "sid fc00:0:a:5:: behavior 77 algorithm",
         ] {
             assert!(out.contains(want), "{want}: {out}");
         }
@@ -4247,6 +4337,7 @@ mod tests {
                 absolute: true,
                 label: None,
             }],
+            srv6: srv6_summary("0000.0000.0001", Some(level)),
         };
         let l = level.to_string();
         let out = render_isis_segment_routing("i1", &sr);
@@ -4258,6 +4349,7 @@ mod tests {
             format!("flex-algo 128 {l} system 0000.0000.0001 metric te priority 7 exclude [1,3] include-any [] include-all [] winning"),
             format!("flex-sid algorithm 128 {l} system 0000.0000.0001 prefix 2001:db8::1/128 label 101 label -"),
             format!("adj-sid {l} system 0000.0000.0001 neighbor 0000.0000.0002.00 lan-neighbor - label 24000"),
+            format!("srv6-locator {l} system 0000.0000.0001 prefix fc00:0:a::/48 algorithm 128 metric 10"),
         ] {
             assert!(out.contains(&want), "{want}: {out}");
         }

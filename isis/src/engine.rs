@@ -77,7 +77,7 @@ pub struct InstanceCfg {
     /// `CircuitSpec`: a change must not restart the circuit.
     pub links: BTreeMap<String, (LinkAttrs, Vec<u32>)>,
     /// `SRv6` locators of the instance's routing table (RFC 9352, #1862).
-    pub srv6_locators: Vec<ipnet::Ipv6Net>,
+    pub srv6_locators: Vec<nos_proto::Srv6Locator>,
 }
 
 /// What a circuit tells the engine about itself.
@@ -162,6 +162,11 @@ pub struct Engine {
     /// The MT 2 runs per level (RFC 5120), empty while MT is off.
     spf_mt: [SpfResult; 2],
     merged: Vec<Route>,
+    /// The IPv6 routes to the `SRv6` locators of the flexible algorithms.
+    /// Never leaked, nor in `merged`: a flexible algorithm ends at the level.
+    flex_locators: Vec<Route>,
+    /// The `end-x` entries (locator, interface) logged as left out.
+    end_x_unidentified: BTreeSet<(String, String)>,
     /// The attached bit we advertise.
     pub attached: bool,
     /// The prefixes we leak per level.
@@ -269,6 +274,8 @@ impl Engine {
             spf: [SpfResult::default(), SpfResult::default()],
             spf_mt: [SpfResult::default(), SpfResult::default()],
             merged: Vec::new(),
+            flex_locators: Vec::new(),
+            end_x_unidentified: BTreeSet::new(),
             attached: false,
             leaked: [Vec::new(), Vec::new()],
             redistributed: BTreeMap::new(),
@@ -1081,6 +1088,7 @@ impl Engine {
         self.merged = spf::merge(&[&self.spf[0], &self.spf[1], &self.spf_mt[0], &self.spf_mt[1]]);
         self.log_conflicts();
         self.log_ti_lfa_limit(budget.exhausted());
+        self.log_end_x(info.end_x_unidentified());
         let (algorithms, flex_routes) = self.run_flex(info, &nodes);
         let labelled: Vec<Route> = self.merged.iter().cloned().chain(flex_routes).collect();
         self.ilm = info.sr.as_ref().map_or_else(Vec::new, |s| {
@@ -1213,6 +1221,14 @@ impl Engine {
             .values()
             .flat_map(|r| spf::merge(&r.iter().collect::<Vec<_>>()))
             .collect();
+        // One locator, one algorithm; else the lowest (RFC 9352 section 5
+        // leaves a choice), and any prefix reachability entry goes first.
+        let mut seen: BTreeSet<ipnet::IpNet> = self.merged.iter().map(|r| r.prefix).collect();
+        self.flex_locators = runs
+            .values()
+            .flat_map(|r| spf::merge_routes(r.iter().flat_map(|r| &r.locators)))
+            .filter(|r| seen.insert(r.prefix))
+            .collect();
         (active, routes)
     }
 
@@ -1239,6 +1255,15 @@ impl Engine {
             warn!(level = %level, pq = %s, "isis remote lfa: pq node has no prefix-sid");
         }
         self.pq_without_sid = pq;
+    }
+
+    /// Logs each `end-x` SID that is not advertised because its next hop is no
+    /// adjacency we know.
+    fn log_end_x(&mut self, now: BTreeSet<(String, String)>) {
+        for (locator, interface) in now.difference(&self.end_x_unidentified) {
+            warn!(%locator, %interface, evt = "isis-end-x-no-adjacency", "srv6 end-x sid not advertised: its next hop is not the link-local address of an adjacency");
+        }
+        self.end_x_unidentified = now;
     }
 
     /// Logs when the TI-LFA searches start or stop to reach their limit.
@@ -1277,6 +1302,7 @@ impl Engine {
     pub fn rib_routes(&self) -> Vec<IsisRoute> {
         self.merged
             .iter()
+            .chain(&self.flex_locators)
             .map(|r| IsisRoute {
                 prefix: r.prefix,
                 next_hops: r.next_hops.iter().map(|(a, i)| (*a, Some(*i))).collect(),
@@ -1354,6 +1380,7 @@ impl Engine {
     pub fn route_summaries(&self, ifname: &dyn Fn(u32) -> String) -> Vec<IsisRouteSummary> {
         self.merged
             .iter()
+            .chain(&self.flex_locators)
             .map(|r| IsisRouteSummary {
                 prefix: r.prefix.to_string(),
                 level: r.level,
@@ -2250,6 +2277,81 @@ mod tests {
         assert!(e.run_spf(&i));
         assert!(e.flex_state.is_empty());
         assert_eq!(labels(&e), [16001, 16002]);
+    }
+
+    /// #2058: the locator of a flexible algorithm is an IP route while we take
+    /// part, is never leaked, and gives way to a prefix reachability entry.
+    #[test]
+    fn a_flexible_srv6_locator_is_a_route_and_stays_in_its_level() {
+        use crate::packet::{IpReach6, Srv6Loc};
+        let locator = |algorithm, p: &str| Srv6Loc {
+            metric: 1,
+            flags: 0,
+            algorithm,
+            prefix: p.parse().unwrap(),
+            sub_tlvs: vec![],
+        };
+        let (mut e, _) = engine();
+        let mut i = flex_info(true);
+        for a in &mut i.circuits[0].adjacencies {
+            a.nh6 = Some("fe80::2".parse().unwrap());
+        }
+        for level in [IsisLevel::L1, IsisLevel::L2] {
+            flex_neighbor(&mut e, level, 2, &[0, 128], None);
+            let db = &mut e.db[idx(level)];
+            let mut lsp = db.map.values().next().unwrap().lsp.clone();
+            lsp.sequence += 1;
+            lsp.tlvs.push(Tlv::Srv6Locator(
+                0,
+                vec![
+                    locator(0, "fc00:0:2::/48"),
+                    locator(128, "fc00:0:128::/48"),
+                    locator(128, "fc00:0:129::/48"),
+                ],
+            ));
+            lsp.tlvs.push(Tlv::Ipv6Reach(vec![IpReach6 {
+                metric: 5,
+                up_down: false,
+                external: false,
+                prefix: "fc00:0:129::/48".parse().unwrap(),
+                sub_tlvs: vec![],
+            }]));
+            db.install(lsp, None, Instant::now(), false, &[]);
+        }
+        e.run_spf(&i);
+        let v6 = |e: &Engine| -> Vec<(String, u32, IsisLevel)> {
+            let r = e.rib_routes().into_iter();
+            r.filter(|r| r.prefix.addr().is_ipv6())
+                .map(|r| (r.prefix.to_string(), r.metric, r.level))
+                .collect()
+        };
+        let l1 = IsisLevel::L1;
+        assert_eq!(
+            v6(&e),
+            [
+                ("fc00:0:2::/48".into(), 11, l1),
+                ("fc00:0:129::/48".into(), 15, l1),
+                ("fc00:0:128::/48".into(), 11, l1),
+            ]
+        );
+        assert_eq!(e.route_summaries(&|_| "eth0".into()).len(), 4);
+        let leaked: Vec<_> = e.leaked[1].iter().map(|l| l.prefix.to_string()).collect();
+        assert!(leaked.contains(&"fc00:0:2::/48".to_string()));
+        assert!(!leaked.contains(&"fc00:0:128::/48".to_string()));
+        // Out of the algorithm: no route.
+        i.sr.as_mut().unwrap().flex_algorithms.clear();
+        e.run_spf(&i);
+        assert_eq!(v6(&e).len(), 2);
+    }
+
+    #[test]
+    fn an_end_x_without_an_adjacency_is_logged_once_and_forgotten() {
+        let (mut e, _) = engine();
+        let entry = BTreeSet::from([("l".to_string(), "eth0".to_string())]);
+        e.log_end_x(entry.clone());
+        assert_eq!(e.end_x_unidentified, entry);
+        e.log_end_x(BTreeSet::new());
+        assert!(e.end_x_unidentified.is_empty());
     }
 
     /// The three backup forms on the RIB wire and in `show isis route`, and

@@ -22,7 +22,7 @@
 //! only (with a /32 for IP-in-IP); with SR, one without a Prefix-SID gives
 //! no backup rather than trying the next PQ node; link protection only.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::{IpNet, Ipv4Net};
@@ -36,8 +36,8 @@ use tracing::debug;
 use crate::lsdb::Lsdb;
 use crate::originate::{idx, OwnInfo, FLAGS_ATT_MASK, FLAG_OL, MAX_LINK_METRIC, MAX_PATH_METRIC};
 use crate::packet::{
-    link_attrs, prefix_sids, sr as psid, IsReach, LanId, PrefixSid, SidLabel, SystemId, Tlv,
-    MT_IPV6,
+    link_attrs, prefix_sids, sr as psid, srv6, IsReach, LanId, PrefixSid, SidLabel, Srv6Loc,
+    SystemId, Tlv, MT_IPV6,
 };
 use crate::sr::{Conflict, Sids, SrDb};
 
@@ -107,6 +107,9 @@ pub struct SpfResult {
     pub pq_without_sid: Vec<SystemId>,
     /// The Prefix-SIDs that hold, every algorithm.
     pub sids: Sids,
+    /// The IPv6 routes to the `SRv6` locators of a flexible algorithm
+    /// ([`run_flex`] only).
+    pub locators: Vec<Route>,
 }
 
 /// One prefix entry of an LSP.
@@ -171,9 +174,22 @@ pub struct Node {
     mt_prefixes: Vec<Pfx>,
     mt_overload: bool,
     mt_att: bool,
+    /// TLV 27: topology and `SRv6` locator.
+    locators: Vec<(u16, Srv6Loc)>,
 }
 
 impl Node {
+    /// The usable `SRv6` locators of `algorithm` in topology `mt` as prefixes.
+    fn locators(&self, algorithm: u8, mt: u16) -> impl Iterator<Item = Pfx> + '_ {
+        self.locators
+            .iter()
+            .filter(move |(m, l)| *m == mt && l.algorithm == algorithm)
+            .map(|(_, l)| {
+                let down = l.flags & srv6::LOC_D != 0;
+                Pfx::new(IpNet::V6(l.prefix), l.metric, down, false, &[])
+            })
+    }
+
     /// The IS neighbors of topology `mt` of the node `key`: a pseudonode
     /// LSP has no MT TLV and serves every topology (RFC 5120 section 3).
     fn edges(&self, key: LanId, mt: u16) -> &[Nbr] {
@@ -284,6 +300,9 @@ pub fn parse_nodes(db: &Lsdb) -> Nodes {
                         node.mt_overload |= e.overload;
                         node.mt_att |= e.attached;
                     }
+                }
+                Tlv::Srv6Locator(m, r) => {
+                    node.locators.extend(r.iter().map(|x| (*m, x.clone())));
                 }
                 Tlv::Unknown { ty, data } => narrow(*ty, data, node),
                 _ => {}
@@ -565,6 +584,8 @@ pub fn run_with(
         } else {
             &node.mt_prefixes
         };
+        // RFC 9352 section 5: a prefix reachability entry goes first, even
+        // of another node (the locators are offered after all of those).
         for x in prefixes {
             if !(if x.prefix.addr().is_ipv4() {
                 fam4
@@ -604,6 +625,25 @@ pub fn run_with(
             );
         }
     }
+    // The algorithm-0 locators nobody has a prefix reachability entry for.
+    let mut only: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
+    for (v, k) in keys.iter().enumerate().filter(|_| fam6) {
+        let (Some(dist), Some(node)) = (spf.distance(v), nodes.get(k)) else {
+            continue;
+        };
+        if k.pseudonode != 0 || *k == me {
+            continue;
+        }
+        for x in node
+            .locators(0, mt)
+            .filter(|x| !best.contains_key(&x.prefix))
+        {
+            if let Some(r) = locator_route(&x, dist, hops_to(v, false), level) {
+                offer(&mut only, r);
+            }
+        }
+    }
+    best.append(&mut only);
     // An L1-only router defaults to the nearest system with the attached
     // bit (ISO 10589 section 7.2.9.2).
     if info.is_type == Some(nos_proto::schema::IsisType::Level1)
@@ -743,11 +783,39 @@ impl<'a> TiSids<'a> {
     }
 }
 
+/// The route to the `SRv6` locator `x` of a node at `dist`.
+fn locator_route(
+    x: &Pfx,
+    dist: u64,
+    next_hops: Vec<(IpAddr, u32)>,
+    level: IsisLevel,
+) -> Option<Route> {
+    let metric = u32::try_from(dist + u64::from(x.metric)).ok()?;
+    if x.metric > MAX_PATH_METRIC || next_hops.is_empty() {
+        return None;
+    }
+    Some(Route {
+        prefix: x.prefix,
+        metric,
+        level,
+        external: false,
+        up_down: x.up_down,
+        next_hops,
+        synthetic: false,
+        labels: BTreeMap::new(),
+        sid: None,
+        // ponytail: no repair path; the upgrade is a TI-LFA repair in SIDs.
+        backup: None,
+    })
+}
+
 /// The routes of the flexible algorithm of `fad` in `level` and topology `mt`
 /// (RFC 9350 section 13): one per prefix with a Prefix-SID of the algorithm
 /// that holds in `base`, the algorithm-0 run, and whose router is reachable
 /// over the links the definition admits. They feed the ILM only, never an IP
-/// route. The caller has checked that we take part.
+/// route; [`SpfResult::locators`] holds the IP routes, those to the `SRv6`
+/// locators of the algorithm (RFC 9352 section 5). The caller has checked that
+/// we take part.
 #[must_use]
 pub fn run_flex(
     nodes: &Nodes,
@@ -761,12 +829,25 @@ pub fn run_flex(
     let b = build(nodes, info, level, mt, false, Some((fad, sr)));
     let spf = compute(&b.graph, b.root);
     let mut best: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
+    let mut locators: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
+    let routes_v6 = mt != 0 || !info.mt_ipv6;
     for (v, k) in b.keys.iter().enumerate() {
         let (Some(dist), Some(node)) = (spf.distance(v), nodes.get(k)) else {
             continue;
         };
         if k.pseudonode != 0 || v == b.root {
             continue;
+        }
+        for x in node.locators(fad.algorithm, mt).filter(|_| routes_v6) {
+            let hops: BTreeSet<(IpAddr, u32)> = spf
+                .first_hops(v)
+                .iter()
+                .filter_map(|&i| b.hops.get(i))
+                .filter_map(|(_, a6, ifindex, _)| Some(((*a6)?.into(), *ifindex)))
+                .collect();
+            if let Some(r) = locator_route(&x, dist, hops.into_iter().collect(), level) {
+                offer(&mut locators, r);
+            }
         }
         let prefixes = if mt == 0 {
             &node.prefixes
@@ -818,6 +899,7 @@ pub fn run_flex(
     }
     SpfResult {
         routes: best.into_values().flatten().collect(),
+        locators: locators.into_values().flatten().collect(),
         ..SpfResult::default()
     }
 }
@@ -1017,8 +1099,13 @@ fn offer(best: &mut BTreeMap<IpNet, Vec<Route>>, r: Route) {
 /// external), equal ones joined.
 #[must_use]
 pub fn merge(results: &[&SpfResult]) -> Vec<Route> {
+    merge_routes(results.iter().flat_map(|r| &r.routes))
+}
+
+/// [`merge`] of any routes.
+pub fn merge_routes<'a>(routes: impl Iterator<Item = &'a Route>) -> Vec<Route> {
     let mut best: BTreeMap<IpNet, Vec<Route>> = BTreeMap::new();
-    for r in results.iter().flat_map(|r| r.routes.iter()) {
+    for r in routes {
         offer(&mut best, r.clone());
     }
     best.into_values().flatten().collect()
@@ -1167,6 +1254,160 @@ mod tests {
         let mut tlvs = vec![reach(&[(lan(a, 0), m)])];
         tlvs.extend(pfx_b);
         vec![lsp(IsisLevel::L2, b, 0, 3, tlvs)]
+    }
+
+    fn loc(mt: u16, metric: u32, flags: u8, algorithm: u8, p: &str) -> Tlv {
+        Tlv::Srv6Locator(
+            mt,
+            vec![Srv6Loc {
+                metric,
+                flags,
+                algorithm,
+                prefix: p.parse().unwrap(),
+                sub_tlvs: vec![],
+            }],
+        )
+    }
+
+    fn shown(r: &[Route]) -> Vec<(String, u32, bool, String)> {
+        r.iter()
+            .map(|r| {
+                let hops: Vec<_> = r
+                    .next_hops
+                    .iter()
+                    .map(|(a, i)| format!("{a}%{i}"))
+                    .collect();
+                (r.prefix.to_string(), r.metric, r.up_down, hops.join(","))
+            })
+            .collect()
+    }
+
+    /// RFC 9352 section 5: a locator without a prefix reachability entry is
+    /// routed from TLV 27, one with an entry at the metric of that entry, a
+    /// locator of another topology or algorithm not at all.
+    #[test]
+    fn an_algorithm_0_locator_is_routed_and_a_prefix_entry_wins() {
+        let mut n2 = lsp(
+            IsisLevel::L2,
+            2,
+            0,
+            3,
+            vec![
+                reach(&[(lan(1, 0), 10)]),
+                loc(0, 7, srv6::LOC_D, 0, "fc00:0:2::/48"),
+                loc(0, 1, 0, 0, "fc00:0:3::/48"),
+                loc(0, 0xfe00_0001, 0, 0, "fc00:0:4::/48"),
+                loc(0, 1, 0, 128, "fc00:0:5::/48"),
+                loc(MT_IPV6, 1, 0, 0, "fc00:0:6::/48"),
+            ],
+        );
+        n2.tlvs.push(Tlv::Ipv6Reach(vec![crate::packet::IpReach6 {
+            metric: 50,
+            up_down: false,
+            external: false,
+            prefix: "fc00:0:3::/48".parse().unwrap(),
+            sub_tlvs: vec![],
+        }]));
+        let mut i = info(vec![circuit(2, 10, &[(2, 2)])]);
+        let got = run(&l2(vec![n2.clone()]), &i, IsisLevel::L2);
+        let hop = "fe80::2%2".to_string();
+        assert_eq!(
+            shown(&got.routes),
+            [
+                ("fc00:0:2::/48".into(), 17, true, hop.clone()),
+                ("fc00:0:3::/48".into(), 60, false, hop.clone()),
+            ]
+        );
+        // With RFC 5120 on, only the locators of MT 2.
+        i.mt_ipv6 = true;
+        n2.tlvs.push(Tlv::MtIsReach(
+            MT_IPV6,
+            vec![IsReach {
+                neighbor: lan(1, 0),
+                metric: 10,
+                sub_tlvs: vec![],
+            }],
+        ));
+        let d = l2(vec![n2]);
+        assert_eq!(run(&d, &i, IsisLevel::L2).routes, []);
+        let got = run_mt(&d, &i, IsisLevel::L2, MT_IPV6);
+        assert_eq!(
+            shown(&got.routes),
+            [("fc00:0:6::/48".into(), 11, false, hop)]
+        );
+    }
+
+    /// 1-2 at metric 10 directly, 1-3-2 at 20: the definition excludes the
+    /// group of the direct link, so the locator goes over 3.
+    #[test]
+    fn a_flexible_locator_follows_the_links_of_its_definition() {
+        use crate::packet::{encode_link_attrs, RouterCap, SrCapabilities};
+        let red = LinkAttrs {
+            admin_groups: vec![1],
+            ..LinkAttrs::default()
+        };
+        let is = |to: u8, attrs: Option<&LinkAttrs>| IsReach {
+            neighbor: lan(to, 0),
+            metric: 10,
+            sub_tlvs: attrs.map_or_default(encode_link_attrs),
+        };
+        let cap = || {
+            let caps = SrCapabilities {
+                flags: 0,
+                srgb: vec![],
+            };
+            Tlv::RouterCapability(RouterCap::sr(Ipv4Addr::UNSPECIFIED, 0, &caps, &[0, 128]))
+        };
+        let d = l2(vec![
+            lsp(
+                IsisLevel::L2,
+                2,
+                0,
+                3,
+                vec![
+                    cap(),
+                    Tlv::ExtendedIsReach(vec![is(1, Some(&red)), is(3, None)]),
+                    loc(0, 1, 0, 128, "fc00:0:128::/48"),
+                    loc(0, 1, 0, 0, "fc00:0:2::/48"),
+                ],
+            ),
+            lsp(
+                IsisLevel::L2,
+                3,
+                0,
+                3,
+                vec![cap(), Tlv::ExtendedIsReach(vec![is(1, None), is(2, None)])],
+            ),
+        ]);
+        let mut i = info(vec![circuit(2, 10, &[(2, 2)]), circuit(3, 10, &[(3, 3)])]);
+        i.circuits[0].attrs = red;
+        let fad = Fad {
+            algorithm: 128,
+            metric_type: FAD_METRIC_IGP,
+            calc_type: 0,
+            priority: 128,
+            exclude: vec![1],
+            include_any: vec![],
+            include_all: vec![],
+            flags: vec![],
+            unsupported: false,
+        };
+        let (nodes, sr) = (parse_nodes(&d), SrDb::from_lsdb(&d));
+        let base = run(&d, &i, IsisLevel::L2);
+        assert_eq!(
+            shown(&base.routes),
+            [("fc00:0:2::/48".into(), 11, false, "fe80::2%2".into())]
+        );
+        let flex = run_flex(&nodes, &i, IsisLevel::L2, 0, &sr, &fad, &base);
+        assert_eq!(flex.routes, [], "no prefix-sid, nothing for the ilm");
+        assert_eq!(
+            shown(&flex.locators),
+            [("fc00:0:128::/48".into(), 21, false, "fe80::3%3".into())]
+        );
+        // MT 0 has no IPv6 with RFC 5120 on.
+        i.mt_ipv6 = true;
+        let flex = run_flex(&nodes, &i, IsisLevel::L2, 0, &sr, &fad, &base);
+        assert_eq!(flex.locators, []);
     }
 
     #[test]

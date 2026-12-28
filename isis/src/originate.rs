@@ -6,17 +6,18 @@
 //! fragments 1 to 255. A DIS also originates one pseudonode LSP per LAN and
 //! level (neighbors at metric 0), unchanged by RFC 5120 multi-topology.
 
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::IpNet;
 use nos_proto::schema::{IsisNetworkType, IsisType};
-use nos_proto::IsisLevel;
+use nos_proto::{IsisLevel, Srv6Locator};
 use nos_spf::flex::LinkAttrs;
 
 use crate::packet::{
-    encode_link_attrs, sr, AdjSid, IpReach4, IpReach6, IsReach, LanId, Lsp, LspId, MtEntry,
-    PrefixSid, RouterCap, SidLabel, SrCapabilities, SystemId, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
+    self, encode_link_attrs, sr, AdjSid, EndX, IpReach4, IpReach6, IsReach, LanId, Lsp, LspId,
+    MtEntry, PrefixSid, RouterCap, SidLabel, SrCapabilities, Srv6Loc, SystemId, Tlv, MT_IPV6,
+    NLPID_IPV4, NLPID_IPV6,
 };
 
 /// LSP flags (ISO 10589 section 9.8): overload.
@@ -147,8 +148,8 @@ pub struct OwnInfo {
     /// The flexible algorithms we take part in, per level: configured, with a
     /// winning definition we support (RFC 9350 section 5.3).
     pub algorithms: [Vec<u8>; 2],
-    /// `SRv6` locators (RFC 9352): TLV 27 and an IPv6 reachability entry each.
-    pub srv6_locators: Vec<ipnet::Ipv6Net>,
+    /// `SRv6` locators (RFC 9352), with their static End.X SIDs.
+    pub srv6_locators: Vec<Srv6Locator>,
 }
 
 impl OwnInfo {
@@ -185,19 +186,119 @@ pub fn idx(level: IsisLevel) -> usize {
 }
 
 /// The metric of an `SRv6` locator.
+/// `ponytail:` one fixed metric; per-locator metric when asked for.
 const SRV6_LOCATOR_METRIC: u32 = 10;
 
-/// TLV 27, `SRv6` Locator (RFC 9352 section 7.1): MT 0, then per locator its
-/// metric, flags 0, algorithm 0, prefix and no sub-TLV.
-fn srv6_locator_tlv(locators: &[ipnet::Ipv6Net]) -> Tlv {
-    let mut data = vec![0, 0];
-    for l in locators {
-        data.extend_from_slice(&SRV6_LOCATOR_METRIC.to_be_bytes());
-        data.extend_from_slice(&[0, 0, l.prefix_len()]);
-        data.extend_from_slice(&l.network().octets()[..usize::from(l.prefix_len()).div_ceil(8)]);
-        data.push(0);
+/// The TLV 27 entry of `l` (RFC 9352 section 7.1), with its End SID.
+fn srv6_loc(l: &Srv6Locator) -> Srv6Loc {
+    Srv6Loc {
+        metric: SRV6_LOCATOR_METRIC,
+        flags: 0,
+        algorithm: l.algorithm,
+        prefix: l.prefix,
+        sub_tlvs: l
+            .end_sid()
+            .map_or_default(|s| packet::encode_end_sid(&s.sid)),
     }
-    Tlv::Unknown { ty: 27, data }
+}
+
+/// Adjacencies are up on the interface of an `end-x` entry and its next hop is
+/// none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAdjacency;
+
+/// The adjacency of `c` at `level` that `next_hop` of an `end-x` entry leads
+/// to: the one with that link-local address, or the only one of the circuit
+/// for a global address. With RFC 5120 on (`mt`), only one in MT 2 counts.
+/// `Err`: adjacencies are up and none of them is identified.
+///
+/// # Errors
+/// See above; the SID is then not advertised.
+pub fn end_x_neighbor(
+    c: &CircuitInfo,
+    level: IsisLevel,
+    mt: bool,
+    next_hop: IpAddr,
+) -> Result<Option<&AdjInfo>, NoAdjacency> {
+    let IpAddr::V6(hop) = next_hop else {
+        return Ok(None);
+    };
+    let ups: Vec<&AdjInfo> = c
+        .adjacencies
+        .iter()
+        .filter(|a| a.level == level && (!mt || a.mt_ipv6))
+        .collect();
+    if ups.is_empty() {
+        return Ok(None);
+    }
+    if hop.is_unicast_link_local() {
+        return ups
+            .into_iter()
+            .find(|a| a.nh6 == Some(hop))
+            .map(Some)
+            .ok_or(NoAdjacency);
+    }
+    match ups[..] {
+        [one] => Ok(Some(one)),
+        _ => Err(NoAdjacency),
+    }
+}
+
+impl OwnInfo {
+    /// The locators our LSP of `level` carries: at the highest level we run,
+    /// one of a flexible algorithm only while we take part in it.
+    fn locators(&self, level: IsisLevel) -> impl Iterator<Item = &Srv6Locator> {
+        let top = self.top_level() == Some(level);
+        self.srv6_locators.iter().filter(move |l| {
+            top && (l.algorithm == 0 || self.algorithms[idx(level)].contains(&l.algorithm))
+        })
+    }
+
+    /// The End.X SIDs of circuit `c` at `level` with their neighbor.
+    fn end_xs(&self, c: &CircuitInfo, level: IsisLevel) -> Vec<(SystemId, EndX)> {
+        let lan = c.network == IsisNetworkType::Broadcast;
+        let mut out = Vec::new();
+        for l in self.locators(level) {
+            for (i, x) in l.end_x.iter().enumerate() {
+                if x.interface != c.name {
+                    continue;
+                }
+                let Ok(Some(a)) = end_x_neighbor(c, level, self.mt_ipv6, x.next_hop) else {
+                    continue;
+                };
+                out.extend(l.end_x_sid(i).map(|s| {
+                    let end_x = EndX {
+                        neighbor: lan.then_some(a.system_id),
+                        algorithm: l.algorithm,
+                        sid: s.sid,
+                    };
+                    (a.system_id, end_x)
+                }));
+            }
+        }
+        out
+    }
+
+    /// The `(locator, interface)` of every `end-x` entry left out because its
+    /// next hop identifies no adjacency.
+    #[must_use]
+    pub fn end_x_unidentified(&self) -> BTreeSet<(String, String)> {
+        let mut out = BTreeSet::new();
+        let Some(level) = self.top_level() else {
+            return out;
+        };
+        for l in self.locators(level) {
+            for x in &l.end_x {
+                if self.circuits.iter().any(|c| {
+                    c.name == x.interface
+                        && end_x_neighbor(c, level, self.mt_ipv6, x.next_hop).is_err()
+                }) {
+                    out.insert((l.name.clone(), x.interface.clone()));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The desired content of one LSP: flags and TLVs.
@@ -210,6 +311,7 @@ enum Item {
     MtIs(IsReach),
     MtIp6(IpReach6),
     Cap(RouterCap),
+    Loc(u16, Srv6Loc),
 }
 
 fn encoded_len(level: IsisLevel, tlvs: &[Tlv]) -> usize {
@@ -257,6 +359,13 @@ fn push_item(tlvs: &mut Vec<Tlv>, item: Item) {
         }) {
             Some(v) => v.push(x),
             None => tlvs.push(Tlv::MtIsReach(MT_IPV6, vec![x])),
+        },
+        Item::Loc(mt, x) => match tlvs.iter_mut().find_map(|t| match t {
+            Tlv::Srv6Locator(m, v) if *m == mt => Some(v),
+            _ => None,
+        }) {
+            Some(v) => v.push(x),
+            None => tlvs.push(Tlv::Srv6Locator(mt, vec![x])),
         },
         Item::MtIp6(x) => match tlvs.iter_mut().find_map(|t| match t {
             Tlv::MtIpv6Reach(MT_IPV6, v) => Some(v),
@@ -361,18 +470,43 @@ fn router_id(info: &OwnInfo) -> Ipv4Addr {
 /// TLV 242 for segment routing (RFC 8667 sections 3.1 and 3.2): S and D
 /// clear (both sub-TLVs say S MUST be unset), MPLS for IPv4 and IPv6, our
 /// SRGB, algorithm 0 and the flexible `algorithms` we take part in.
-fn router_cap(info: &OwnInfo, srgb: (u32, u32), algorithms: &[u8]) -> Tlv {
-    let mut all = vec![0];
-    all.extend_from_slice(algorithms);
-    Tlv::RouterCapability(RouterCap::sr(
-        router_id(info),
-        0,
-        &SrCapabilities {
-            flags: sr::CAP_I | sr::CAP_V,
-            srgb: vec![srgb],
-        },
-        &all,
-    ))
+///
+/// With `SRv6` locators, the `SRv6` Capabilities too (RFC 9352 section 2), also
+/// without segment routing over MPLS. `None` with neither.
+fn router_cap(info: &OwnInfo, algorithms: &[u8]) -> Option<Tlv> {
+    let id = router_id(info);
+    let srv6 = !info.srv6_locators.is_empty();
+    let mut cap = match &info.sr {
+        Some(s) => {
+            let mut all = vec![0];
+            all.extend_from_slice(algorithms);
+            RouterCap::sr(
+                id,
+                0,
+                &SrCapabilities {
+                    flags: sr::CAP_I | sr::CAP_V,
+                    srgb: vec![s.srgb()],
+                },
+                &all,
+            )
+        }
+        None if srv6 => RouterCap::algorithm_0(id),
+        None => return None,
+    };
+    if srv6 {
+        cap.add_srv6();
+        let v6 = info.circuits.iter().flat_map(|c| &c.prefixes);
+        let v6 = v6.filter_map(|p| match p {
+            IpNet::V6(n) => Some((128 - n.prefix_len(), n.addr())),
+            IpNet::V4(_) => None,
+        });
+        if id.is_unspecified()
+            && let Some((_, a)) = v6.min()
+        {
+            cap.add_ipv6_router_id(a);
+        }
+    }
+    Some(Tlv::RouterCapability(cap))
 }
 
 /// Packs `base` plus `items` into fragments of at most `limit` bytes.
@@ -401,6 +535,7 @@ fn item_clone(i: &Item) -> Item {
         Item::MtIs(x) => Item::MtIs(x.clone()),
         Item::MtIp6(x) => Item::MtIp6(x.clone()),
         Item::Cap(x) => Item::Cap(x.clone()),
+        Item::Loc(mt, x) => Item::Loc(*mt, x.clone()),
     }
 }
 
@@ -456,9 +591,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
             },
         ]));
     }
-    if let Some(s) = &info.sr {
-        base.push(router_cap(info, s.srgb(), &info.algorithms[l]));
-    }
+    base.extend(router_cap(info, &info.algorithms[l]));
     let mut v4: Vec<Ipv4Addr> = Vec::new();
     let mut v6: Vec<Ipv6Addr> = Vec::new();
     for c in info.circuits.iter().filter(|c| c.levels[l]) {
@@ -497,6 +630,8 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         } else {
             Vec::new()
         };
+        // RFC 9352 section 8: they go with the IPv6 topology too.
+        let end_xs = info.end_xs(c, level);
         match c.network {
             IsisNetworkType::PointToPoint => {
                 for a in c.adjacencies.iter().filter(|a| a.level == level) {
@@ -511,12 +646,22 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                     // RFC 8667 section 2.2.1: the IPv6 Adj-SID goes with
                     // the IPv6 topology when MT is on.
                     let mt = info.mt_ipv6 && a.mt_ipv6;
+                    let srv6 = end_xs.iter().filter(|(n, _)| *n == a.system_id);
+                    let srv6: Vec<Vec<u8>> = srv6.map(|(_, x)| x.encode()).collect();
                     if mt {
                         let mut r6 = reach.clone();
                         push_sub(&mut r6, &adj_sid_subs(a, false, true, false));
+                        for x in &srv6 {
+                            push_sub(&mut r6, x);
+                        }
                         items.push(Item::MtIs(r6));
                     }
                     push_sub(&mut reach, &adj_sid_subs(a, true, !mt, false));
+                    if !info.mt_ipv6 {
+                        for x in &srv6 {
+                            push_sub(&mut reach, x);
+                        }
+                    }
                     items.push(Item::Is(reach));
                 }
             }
@@ -536,6 +681,9 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                         for a in ups.clone().filter(|a| a.mt_ipv6) {
                             push_sub(&mut r6, &adj_sid_subs(a, false, true, true));
                         }
+                        for (_, x) in &end_xs {
+                            push_sub(&mut r6, &x.encode());
+                        }
                         items.push(Item::MtIs(r6));
                     }
                     // RFC 8667 section 2.2.2: one LAN-Adj-SID per neighbor.
@@ -544,6 +692,11 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                             &mut reach,
                             &adj_sid_subs(a, true, !(info.mt_ipv6 && a.mt_ipv6), true),
                         );
+                    }
+                    if !info.mt_ipv6 {
+                        for (_, x) in &end_xs {
+                            push_sub(&mut reach, &x.encode());
+                        }
                     }
                     items.push(Item::Is(reach));
                 }
@@ -568,13 +721,15 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
         for r in &info.redistributed {
             add(r.prefix, r.metric, false, true, None);
         }
-        // RFC 9352 section 7.1: a locator is also an ordinary prefix, which is
-        // what the SPF installs (TLV 27 is for the SRv6 nodes' own use).
-        // ponytail: one fixed metric; per-locator metric when asked for.
-        for l in &info.srv6_locators {
-            add(IpNet::V6(*l), SRV6_LOCATOR_METRIC, false, false, None);
+        // RFC 9352 section 5: a locator of algorithm 0 is also an ordinary
+        // prefix, for the routers without SRv6; one of a flexible algorithm
+        // never is.
+        for l in info.locators(level).filter(|l| l.algorithm == 0) {
+            add(IpNet::V6(l.prefix), SRV6_LOCATOR_METRIC, false, false, None);
         }
     }
+    let mt = if info.mt_ipv6 { MT_IPV6 } else { 0 };
+    items.extend(info.locators(level).map(|l| Item::Loc(mt, srv6_loc(l))));
     for lk in &info.leaked[l] {
         add(lk.prefix, lk.metric, lk.up_down, false, lk.sid);
     }
@@ -595,10 +750,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
             None => {}
         }
     }
-    for (n, mut tlvs) in pack(level, base, items, limit).into_iter().enumerate() {
-        if n == 0 && info.top_level() == Some(level) && !info.srv6_locators.is_empty() {
-            tlvs.push(srv6_locator_tlv(&info.srv6_locators));
-        }
+    for (n, tlvs) in pack(level, base, items, limit).into_iter().enumerate() {
         let id = LspId {
             system_id: sid,
             pseudonode: 0,
@@ -836,27 +988,197 @@ mod tests {
     #[test]
     fn an_srv6_locator_is_tlv_27_and_a_reachability_entry() {
         let mut i = info(circuit(IsisNetworkType::PointToPoint, false));
-        i.srv6_locators = vec!["fc00:0:1::/48".parse().unwrap()];
+        i.srv6_locators = vec![locator("fc00:0:1::/48", 0)];
+        i.srv6_locators[0].end = false;
         let all: Vec<Tlv> = build(&i, IsisLevel::L2)
             .into_values()
             .flat_map(|(_, t)| t)
             .collect();
-        let tlv = all
-            .iter()
-            .find_map(|t| match t {
-                Tlv::Unknown { ty: 27, data } => Some(data.clone()),
-                _ => None,
-            })
-            .unwrap();
-        // MT 0, metric 10, flags, algorithm, 48 bits, fc00:0:1, no sub-TLV
-        assert_eq!(tlv, [0, 0, 0, 0, 0, 10, 0, 0, 48, 0xfc, 0, 0, 0, 0, 1, 0]);
+        let want = Srv6Loc {
+            metric: 10,
+            flags: 0,
+            algorithm: 0,
+            prefix: "fc00:0:1::/48".parse().unwrap(),
+            sub_tlvs: vec![],
+        };
+        assert!(all.contains(&Tlv::Srv6Locator(0, vec![want])));
         assert!(all
             .iter()
             .any(|t| matches!(t, Tlv::Ipv6Reach(r) if r.iter().any(|x| x.prefix.to_string() == "fc00:0:1::/48"))));
         assert!(!build(&i, IsisLevel::L1)
             .values()
             .flat_map(|(_, t)| t)
-            .any(|t| matches!(t, Tlv::Unknown { ty: 27, .. })));
+            .any(|t| matches!(t, Tlv::Srv6Locator(..))));
+    }
+
+    fn locator(prefix: &str, algorithm: u8) -> Srv6Locator {
+        use nos_proto::{Srv6EndX, Srv6LocatorBehavior};
+        let end_x = |interface: &str, next_hop: &str, function| Srv6EndX {
+            interface: interface.into(),
+            next_hop: next_hop.parse().unwrap(),
+            function: Some(function),
+        };
+        Srv6Locator {
+            name: format!("l{algorithm}"),
+            prefix: prefix.parse().unwrap(),
+            block_len: 32,
+            node_len: 16,
+            function_len: Some(16),
+            argument_len: None,
+            behavior: Srv6LocatorBehavior::Usid,
+            algorithm,
+            end: true,
+            end_x: vec![
+                end_x("eth1", "fe80::2", 0xE100),
+                end_x("eth9", "fe80::9", 0xE101),
+            ],
+        }
+    }
+
+    fn tlvs_of(i: &OwnInfo) -> Vec<Tlv> {
+        build(i, IsisLevel::L2)
+            .into_values()
+            .flat_map(|(_, t)| t)
+            .collect()
+    }
+
+    fn end_xs_of(all: &[Tlv]) -> (Vec<EndX>, Vec<EndX>) {
+        let mut out = (vec![], vec![]);
+        for t in all {
+            let (to, r) = match t {
+                Tlv::ExtendedIsReach(r) => (&mut out.0, r),
+                Tlv::MtIsReach(MT_IPV6, r) => (&mut out.1, r),
+                _ => continue,
+            };
+            to.extend(r.iter().flat_map(|x| packet::end_xs(&x.sub_tlvs)));
+        }
+        out
+    }
+
+    /// The capability without SR-MPLS, uN in TLV 27, uA on the adjacency;
+    /// with RFC 5120 on, both in MT 2.
+    #[test]
+    fn a_usid_locator_is_advertised_with_its_un_and_ua() {
+        for network in [IsisNetworkType::PointToPoint, IsisNetworkType::Broadcast] {
+            let mut i = info(circuit(network, false));
+            for a in &mut i.circuits[0].adjacencies {
+                a.nh6 = Some("fe80::2".parse().unwrap());
+                a.mt_ipv6 = true;
+            }
+            i.srv6_locators = vec![locator("fc00:0:a::/48", 0), locator("fc00:0:c::/48", 128)];
+            let all = tlvs_of(&i);
+            let cap = all.iter().find_map(|t| match t {
+                Tlv::RouterCapability(c) => Some(c),
+                _ => None,
+            });
+            assert!(cap.unwrap().srv6());
+            assert_eq!(cap.unwrap().sr_algorithms(), Some(vec![0]));
+            assert_eq!(cap.unwrap().sr_capabilities(), None);
+            let locs: Vec<_> = all
+                .iter()
+                .filter_map(|t| match t {
+                    Tlv::Srv6Locator(mt, l) => Some((*mt, l.clone())),
+                    _ => None,
+                })
+                .collect();
+            let [(0, l)] = &locs[..] else {
+                panic!("algorithm 128 is not ours: {locs:?}");
+            };
+            let sids = packet::end_sids(&l[0]);
+            assert_eq!(sids[0].sid.to_string(), "fc00:0:a::");
+            assert_eq!(
+                (sids[0].behavior, sids[0].structure()),
+                (43, [32, 16, 0, 80])
+            );
+            let (plain, mt) = end_xs_of(&all);
+            let ua = plain[0];
+            assert_eq!((plain.len(), mt.len()), (1, 0));
+            assert_eq!(ua.sid.sid.to_string(), "fc00:0:a:e100::");
+            assert_eq!(
+                (ua.sid.behavior, ua.sid.structure()),
+                (52, [32, 16, 16, 64])
+            );
+            let lan = network == IsisNetworkType::Broadcast;
+            assert_eq!(ua.neighbor.is_some(), lan);
+            assert_eq!(i.end_x_unidentified(), BTreeSet::new());
+
+            // Taking part in 128: its locator and uA too, no reachability entry.
+            i.algorithms = [vec![128], vec![128]];
+            let all = tlvs_of(&i);
+            assert!(all.iter().any(
+                |t| matches!(t, Tlv::Srv6Locator(0, l) if l.len() == 2 && l[1].algorithm == 128)
+            ));
+            assert!(!all.iter().any(
+                |t| matches!(t, Tlv::Ipv6Reach(r) if r.iter().any(|x| x.prefix.to_string() == "fc00:0:c::/48"))
+            ));
+            assert_eq!(end_xs_of(&all).0.len(), 2);
+
+            i.mt_ipv6 = true;
+            let all = tlvs_of(&i);
+            assert!(all
+                .iter()
+                .any(|t| matches!(t, Tlv::Srv6Locator(MT_IPV6, _))));
+            let (plain, mt) = end_xs_of(&all);
+            assert_eq!((plain.len(), mt.len()), (0, 2));
+        }
+    }
+
+    #[test]
+    fn an_end_x_next_hop_must_identify_an_adjacency() {
+        let mut c = circuit(IsisNetworkType::PointToPoint, false);
+        let hop = |s: &str| s.parse::<IpAddr>().unwrap();
+        let l2 = IsisLevel::L2;
+        c.adjacencies.retain(|a| a.level == l2);
+        c.adjacencies.truncate(1);
+        c.adjacencies[0].nh6 = Some("fe80::2".parse().unwrap());
+        c.adjacencies[0].mt_ipv6 = false;
+        assert!(end_x_neighbor(&c, l2, false, hop("fe80::2"))
+            .unwrap()
+            .is_some());
+        assert!(end_x_neighbor(&c, l2, false, hop("2001:db8::2"))
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            end_x_neighbor(&c, l2, false, hop("fe80::3")),
+            Err(NoAdjacency)
+        );
+        assert_eq!(end_x_neighbor(&c, l2, false, hop("192.0.2.1")), Ok(None));
+        assert_eq!(end_x_neighbor(&c, l2, true, hop("fe80::2")), Ok(None));
+        assert_eq!(
+            end_x_neighbor(&c, IsisLevel::L1, false, hop("fe80::2")),
+            Ok(None)
+        );
+        let mut other = c.adjacencies[0].clone();
+        other.nh6 = Some("fe80::3".parse().unwrap());
+        c.adjacencies.push(other);
+        assert_eq!(
+            end_x_neighbor(&c, l2, false, hop("2001:db8::2")),
+            Err(NoAdjacency)
+        );
+        let mut i = info(c);
+        i.srv6_locators = vec![locator("fc00:0:a::/48", 0)];
+        i.srv6_locators[0].end_x[0].next_hop = hop("fe80::7");
+        let want = BTreeSet::from([("l0".to_string(), "eth1".to_string())]);
+        assert_eq!(i.end_x_unidentified(), want);
+        assert_eq!(end_xs_of(&tlvs_of(&i)).0, []);
+    }
+
+    #[test]
+    fn a_router_capability_without_an_ipv4_id_has_an_ipv6_one() {
+        let mut i = info(circuit(IsisNetworkType::PointToPoint, false));
+        i.circuits[0].prefixes = vec![
+            "2001:db8:1::1/64".parse().unwrap(),
+            "2001:db8::1/128".parse().unwrap(),
+        ];
+        assert_eq!(router_cap(&i, &[]), None, "neither sr nor srv6");
+        i.srv6_locators = vec![locator("fc00:0:a::/48", 0)];
+        let Some(Tlv::RouterCapability(c)) = router_cap(&i, &[]) else {
+            panic!("no capability");
+        };
+        assert!(c.router_id.is_unspecified());
+        let id = packet::sub_tlvs(&c.sub_tlvs).find(|(t, _)| *t == 12);
+        let want: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        assert_eq!(id.unwrap().1, want.octets());
     }
 
     #[test]

@@ -18,6 +18,7 @@ use nos_ospf_common::sr::{
 use crate::link::{LinkConfig, LinkStatus};
 use crate::lsa::{self, Lsa, LsaBody, RouterLsaLink};
 use crate::spf::{PathClass, RouteEntry, Topology, Vertex};
+use crate::srv6;
 
 /// One Prefix-SID's flags and index as configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,11 +302,20 @@ pub struct SrDb {
     /// Router to the Adj-SIDs it advertises, each with its link's neighbour
     /// interface id and neighbour (on a transit link: the DR's).
     pub adj_sids: HashMap<Ipv4Addr, Vec<(u32, Ipv4Addr, AdjSid)>>,
+    /// The routers with the `SRv6` Capabilities TLV (RFC 9513).
+    pub srv6: Vec<Ipv4Addr>,
+    /// Every Locator TLV with its router.
+    pub locators: Vec<(Ipv4Addr, srv6::Locator)>,
+    /// Every End.X and LAN End.X SID: router, the link's neighbour, SID.
+    pub end_xs: Vec<(Ipv4Addr, Ipv4Addr, srv6::EndX)>,
 }
 
 impl SrDb {
     pub fn from_lsas(lsas: &[Arc<Lsa>]) -> Self {
-        let mut db = SrDb::default();
+        let mut db = SrDb {
+            locators: srv6::parse_locators(lsas),
+            ..Default::default()
+        };
         for l in lsas.iter().filter(|l| l.header.age < lsa::MAX_AGE) {
             let router = l.header.advertising_router;
             let mut put = |prefix: &Ipv6Net, sub_tlvs: &[u8]| {
@@ -317,6 +327,9 @@ impl SrDb {
             };
             match &l.body {
                 LsaBody::Opaque(b) if l.header.lsa_type == lsa::LSA_TYPE_ROUTER_INFO => {
+                    if srv6::has_capabilities(b) {
+                        db.srv6.push(router);
+                    }
                     if let Some(RouterInfoSr {
                         algorithms,
                         srgb,
@@ -339,6 +352,11 @@ impl SrDb {
                 LsaBody::AsExternal(e) => put(&e.prefix, &e.sub_tlvs),
                 LsaBody::Router(r) => {
                     for link in &r.links {
+                        db.end_xs.extend(
+                            srv6::end_xs(&link.sub_tlvs)
+                                .into_iter()
+                                .map(|x| (router, link.neighbor_router_id, x)),
+                        );
                         let attrs = sr::decode_aslas(V3, &link.sub_tlvs);
                         if !attrs.is_empty() {
                             db.link_attrs.insert((router, link.interface_id), attrs);
@@ -634,11 +652,17 @@ pub fn attach_labels(
 /// RFC 9350 §13/§14 for one area: the paths of the flexible algorithm of `fad`
 /// over the [`Topology`] pruned by it, and one pseudo route per Prefix-SID of
 /// the algorithm whose router is reachable. These feed the ILM only, never an
-/// IP route.
+/// IP route. The second list is the IP routes: one per `SRv6` locator of the
+/// algorithm (RFC 9513 section 5), intra-area only.
 ///
 /// `ponytail:` a Prefix-SID is trusted without checking that its router
 /// advertises the prefix; no FAPM/FAAM, no SRLG, no backup per algorithm.
-pub fn compute_flex(root: Ipv4Addr, lsas: &[Arc<Lsa>], db: &SrDb, fad: &Fad) -> Vec<RouteEntry> {
+pub fn compute_flex(
+    root: Ipv4Addr,
+    lsas: &[Arc<Lsa>],
+    db: &SrDb,
+    fad: &Fad,
+) -> (Vec<RouteEntry>, Vec<RouteEntry>) {
     let live: Vec<Arc<Lsa>> = lsas
         .iter()
         .filter(|l| l.header.age < lsa::MAX_AGE)
@@ -647,7 +671,7 @@ pub fn compute_flex(root: Ipv4Addr, lsas: &[Arc<Lsa>], db: &SrDb, fad: &Fad) -> 
     let (routers, networks, link_locals) = crate::spf::routers_networks_links(&live);
     let topo = Topology::new(root, &routers, &networks, &link_locals, Some((fad, db)));
     let Some(&root_idx) = topo.index.get(&Vertex::Router(root)) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let spf = nos_spf::compute(&topo.graph, root_idx);
     let mut out = Vec::new();
@@ -688,7 +712,39 @@ pub fn compute_flex(root: Ipv4Addr, lsas: &[Arc<Lsa>], db: &SrDb, fad: &Fad) -> 
         out.push(r);
     }
     out.sort_by_key(|r| r.prefix);
-    out
+    let mut locators = HashMap::new();
+    for (owner, l) in &db.locators {
+        if l.algorithm != fad.algorithm
+            || l.route_type != srv6::RT_INTRA
+            || l.metric == srv6::METRIC_UNREACHABLE
+            || *owner == root
+        {
+            continue;
+        }
+        let Some((oi, dist)) = topo
+            .index
+            .get(&Vertex::Router(*owner))
+            .and_then(|&oi| Some((oi, spf.distance(oi)?)))
+        else {
+            continue;
+        };
+        let hops: Vec<_> = spf
+            .first_hops(oi)
+            .iter()
+            .map(|&h| topo.root_edges[h].hop)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if hops.is_empty() {
+            continue;
+        }
+        let metric = u32::try_from(dist + u64::from(l.metric)).unwrap_or(u32::MAX);
+        let r = RouteEntry::new(l.prefix, hops, metric, Vertex::Router(*owner));
+        crate::spf::insert_best(&mut locators, crate::spf::prefix_key(l.prefix), r);
+    }
+    let mut locators: Vec<RouteEntry> = locators.into_values().collect();
+    locators.sort_by_key(|r| r.prefix);
+    (out, locators)
 }
 
 /// The local ILM for `routes` (SPF-algorithm routes and flexible-algorithm
@@ -727,6 +783,37 @@ pub fn summary<S: std::hash::BuildHasher>(
 ) -> nos_proto::Ospfv3SrSummary {
     let mut out = nos_proto::Ospfv3SrSummary::default();
     for (db, near) in dbs {
+        let six = &mut out.srv6;
+        six.routers
+            .extend(db.srv6.iter().map(|r| nos_proto::Srv6RouterSummary {
+                router: r.to_string(),
+                level: None,
+            }));
+        for (r, l) in &db.locators {
+            six.locators.push(nos_proto::Srv6LocatorSummary {
+                router: r.to_string(),
+                level: None,
+                prefix: l.prefix.to_string(),
+                algorithm: l.algorithm,
+                metric: l.metric,
+            });
+            six.sids
+                .extend(l.end_sid.map(|sid| nos_proto::Srv6SidSummary {
+                    router: r.to_string(),
+                    level: None,
+                    algorithm: l.algorithm,
+                    neighbor: None,
+                    sid,
+                }));
+        }
+        six.sids
+            .extend(db.end_xs.iter().map(|(r, n, x)| nos_proto::Srv6SidSummary {
+                router: r.to_string(),
+                level: None,
+                algorithm: x.algorithm,
+                neighbor: Some(x.neighbor.unwrap_or(*n).to_string()),
+                sid: x.sid,
+            }));
         out.srgb.extend(
             db.srgb
                 .iter()
@@ -792,6 +879,14 @@ pub fn summary<S: std::hash::BuildHasher>(
             );
         }
     }
+    out.srv6.routers.sort();
+    out.srv6.routers.dedup();
+    out.srv6.locators.sort();
+    out.srv6.locators.dedup();
+    out.srv6.sids.sort_by(|a, b| {
+        (&a.router, a.sid.sid, &a.neighbor).cmp(&(&b.router, b.sid.sid, &b.neighbor))
+    });
+    out.srv6.sids.dedup();
     out.algorithms.sort_by_key(|s| s.router);
     out.algorithms.dedup();
     out.flex_definitions

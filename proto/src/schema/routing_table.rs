@@ -385,8 +385,22 @@ impl Default for Srv6EndX {
         Self {
             interface: String::new(),
             next_hop: IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            function: None,
         }
     }
+}
+
+/// How the SIDs of an `SRv6` locator are built.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+#[serde(rename_all = "lowercase")]
+pub enum Srv6LocatorBehavior {
+    /// RFC 8986 SIDs: `End`, `End.X` and `End.DT46`, each a /128.
+    #[default]
+    Standard,
+    /// Compressed SIDs (uSID, NEXT-C-SID of RFC 9800): uN, uA and uDT46.
+    Usid,
 }
 
 /// An `SRv6` locator (RFC 8986 section 3.1) of a routing table: a /N IPv6
@@ -422,10 +436,20 @@ pub struct Srv6Locator {
     #[serde(default)]
     #[cli(topic = RoutingTableSrv6Locator, words = "end")]
     pub end: bool,
-    /// Static `End.X` SIDs, one per adjacency (function 2 and up, in order).
+    /// Static `End.X` SIDs, one per adjacency. Without a `function`, an entry
+    /// takes its position (2 and up).
     #[serde(default)]
     #[cli(topic = RoutingTableSrv6EndX, words = "end-x")]
     pub end_x: Vec<Srv6EndX>,
+    /// Standard SIDs, or uSID (NEXT-C-SID).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6LocatorBehavior)]
+    pub behavior: Srv6LocatorBehavior,
+    /// The algorithm the IGP routes the locator with: 0, or a flexible
+    /// algorithm (128-255) of the table's IS-IS or `OSPFv3` instance.
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6LocatorAlgorithm)]
+    pub algorithm: u8,
 }
 
 impl Srv6Locator {
@@ -472,6 +496,11 @@ pub struct Srv6EndX {
     #[cfg_attr(feature = "openapi", schema(value_type = String))]
     #[cli(topic = RoutingTableSrv6EndX)]
     pub next_hop: IpAddr,
+    /// The function number of the SID: 0xE100-0xFDFF and mandatory on a uSID
+    /// locator, below 1000 on a standard one (default: the entry's position).
+    #[serde(default)]
+    #[cli(topic = RoutingTableSrv6EndXFunction)]
+    pub function: Option<u32>,
 }
 
 /// Administrative distance per route source (lower wins between sources of
@@ -1087,7 +1116,7 @@ fn valid_table_vpn(table: &RoutingTable, ctx: &Config) -> garde::Result {
 /// The table's `SRv6` locators (#1862): IPv6 prefix, the four lengths sum to
 /// at most 128 and `block + node` is the prefix length, no two locators
 /// overlap, every `End.X` names a distinct interface with an IPv6 next hop.
-fn valid_srv6_locators(table: &RoutingTable, _ctx: &Config) -> garde::Result {
+fn valid_srv6_locators(table: &RoutingTable, ctx: &Config) -> garde::Result {
     let err = |m: &str| Err(garde::Error::new(m.to_string()));
     for (i, l) in table.srv6_locators.iter().enumerate() {
         let net = l.prefix;
@@ -1127,8 +1156,71 @@ fn valid_srv6_locators(table: &RoutingTable, _ctx: &Config) -> garde::Result {
         if f < 32 && l.end_x.len() + 2 >= (1usize << f) {
             return err("srv6 end-x does not fit function-len");
         }
+        valid_srv6_functions(l)?;
+        if l.algorithm != 0 && !table_runs_flex(table, ctx, l.algorithm) {
+            return err("srv6 locator algorithm must be 0 or a flex-algorithm (128-255) of the segment-routing section of the table's isis or ospfv3 instance");
+        }
     }
     Ok(())
+}
+
+/// The shape of a uSID locator, and the function numbers of `end-x`.
+fn valid_srv6_functions(l: &Srv6Locator) -> garde::Result {
+    use crate::srv6::{STANDARD_VRF_BASE, USID_END_X};
+    let err = |m: &str| Err(garde::Error::new(m.to_string()));
+    let functions: Vec<u32> = (0..l.end_x.len())
+        .filter_map(|i| l.end_x_function(i))
+        .collect();
+    if l.behavior == Srv6LocatorBehavior::Usid {
+        if !matches!(l.block_len, 32 | 48)
+            || (l.node_len, l.function_bits(), l.argument_bits()) != (16, 16, 0)
+        {
+            return err("a usid srv6 locator needs block-len 32 or 48, node-len 16, function-len 16 and argument-len 0");
+        }
+        if l.end_x
+            .iter()
+            .any(|x| !x.function.is_some_and(|f| USID_END_X.contains(&f)))
+        {
+            return err(
+                "srv6 end-x on a usid locator needs a function of 57600-65023 (0xE100-0xFDFF)",
+            );
+        }
+    } else if l
+        .end_x
+        .iter()
+        .filter_map(|x| x.function)
+        .any(|f| !(2..STANDARD_VRF_BASE).contains(&f) || l.sid(f).is_none())
+    {
+        return err("srv6 end-x function on a standard locator must be 2-999 and fit function-len");
+    }
+    if functions
+        .iter()
+        .enumerate()
+        .any(|(i, f)| functions[..i].contains(f))
+    {
+        return err("srv6 end-x functions of one locator must be unique (an entry without one takes its position, from 2)");
+    }
+    Ok(())
+}
+
+/// Whether an IGP of `table` that can carry a locator (IS-IS, `OSPFv3`) has
+/// the flexible algorithm `id` configured.
+fn table_runs_flex(table: &RoutingTable, ctx: &Config, id: u8) -> bool {
+    let has = |on: bool, flex: &[super::FlexAlgorithm]| on && flex.iter().any(|a| a.id == id);
+    id >= 128
+        && (ctx.isis_instances.iter().any(|i| {
+            table.isis_instance.as_ref() == Some(&i.name)
+                && has(
+                    i.segment_routing.enabled,
+                    &i.segment_routing.flex_algorithms,
+                )
+        }) || ctx.ospfv3_instances.iter().any(|i| {
+            table.ospfv3_instances.contains(&i.name)
+                && has(
+                    i.segment_routing.enabled,
+                    &i.segment_routing.flex_algorithms,
+                )
+        }))
 }
 
 /// A table's `evpn`: nothing but an L3 VNI turns it on, and with one it
@@ -1242,6 +1334,8 @@ mod tests {
             argument_len: None,
             end: true,
             end_x: vec![],
+            behavior: Srv6LocatorBehavior::Standard,
+            algorithm: 0,
         }
     }
 
@@ -1282,6 +1376,112 @@ mod tests {
         let mut x = locator("a", "fc00:0:1::/48", 16);
         x.end_x = vec![Srv6EndX::default(), Srv6EndX::default()];
         assert!(bad(vec![x]), "same interface twice");
+    }
+
+    #[test]
+    fn usid_locators_and_functions_are_checked() {
+        let cfg = Config::default();
+        let ok = |l: Srv6Locator| {
+            let mut t = table("u", None, None);
+            t.srv6_locators = vec![l];
+            valid_srv6_locators(&t, &cfg).is_ok()
+        };
+        let x = |interface: &str, function| Srv6EndX {
+            interface: interface.into(),
+            next_hop: "fe80::2".parse().unwrap(),
+            function,
+        };
+        let usid = |f: Option<u32>| Srv6Locator {
+            behavior: Srv6LocatorBehavior::Usid,
+            end_x: vec![x("eth0", f)],
+            ..locator("a", "fc00:0:1::/48", 16)
+        };
+        assert!(ok(usid(Some(0xE100))) && ok(usid(Some(0xFDFF))));
+        assert!(!ok(usid(None)), "mandatory");
+        assert!(!ok(usid(Some(0xE0FF))) && !ok(usid(Some(0xFE00))), "range");
+        let mut l = usid(Some(0xE100));
+        l.end_x.push(x("eth1", Some(0xE100)));
+        assert!(!ok(l), "unique");
+        for l in [
+            Srv6Locator {
+                argument_len: Some(16),
+                ..usid(Some(0xE100))
+            },
+            Srv6Locator {
+                function_len: Some(32),
+                ..usid(Some(0xE100))
+            },
+            Srv6Locator {
+                block_len: 40,
+                prefix: "fc00:0:1::/56".parse().unwrap(),
+                ..usid(Some(0xE100))
+            },
+        ] {
+            assert!(!ok(l));
+        }
+
+        let std = |fs: &[Option<u32>]| Srv6Locator {
+            end_x: fs
+                .iter()
+                .enumerate()
+                .map(|(i, f)| x(&format!("eth{i}"), *f))
+                .collect(),
+            ..locator("a", "fc00:0:1::/48", 16)
+        };
+        assert!(ok(std(&[Some(900), None])));
+        assert!(!ok(std(&[Some(1)])), "End's own");
+        assert!(!ok(std(&[Some(1000)])), "the VRF pool");
+        assert!(!ok(std(&[Some(3), None])), "the second takes 3");
+    }
+
+    #[test]
+    fn a_locator_algorithm_needs_a_flex_algorithm_of_the_table_igp() {
+        let mut t = table("u", None, None);
+        t.srv6_locators = vec![Srv6Locator {
+            algorithm: 128,
+            ..locator("a", "fc00:0:1::/48", 16)
+        }];
+        let flex = vec![crate::schema::FlexAlgorithm {
+            id: 128,
+            ..Default::default()
+        }];
+        let mut cfg = Config::default();
+        assert!(valid_srv6_locators(&t, &cfg).is_err(), "no IGP");
+        cfg.isis_instances = vec![crate::schema::IsisInstance {
+            name: "i".into(),
+            ..Default::default()
+        }];
+        t.isis_instance = Some("i".into());
+        assert!(valid_srv6_locators(&t, &cfg).is_err(), "not configured");
+        cfg.isis_instances[0].segment_routing.flex_algorithms = flex.clone();
+        assert!(valid_srv6_locators(&t, &cfg).is_err(), "sr disabled");
+        cfg.isis_instances[0].segment_routing.enabled = true;
+        assert!(valid_srv6_locators(&t, &cfg).is_ok());
+        t.srv6_locators[0].algorithm = 129;
+        assert!(valid_srv6_locators(&t, &cfg).is_err(), "another one");
+        t.srv6_locators[0].algorithm = 128;
+        t.isis_instance = None;
+        let mut o = crate::schema::Ospfv3Instance {
+            name: "o".into(),
+            ..Default::default()
+        };
+        o.segment_routing.enabled = true;
+        o.segment_routing.flex_algorithms = flex;
+        cfg.ospfv3_instances = vec![o];
+        t.ospfv3_instances = vec!["o".into()];
+        assert!(valid_srv6_locators(&t, &cfg).is_ok());
+    }
+
+    #[test]
+    fn a_locator_saved_before_usid_still_loads() {
+        let l: Srv6Locator = serde_json::from_str(
+            r#"{"name":"a","prefix":"fc00:0:1::/48","block_len":32,"node_len":16,"end":true,
+                "end_x":[{"interface":"eth0","next_hop":"fe80::2"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(l.behavior, Srv6LocatorBehavior::Standard);
+        assert_eq!((l.algorithm, l.end_x[0].function), (0, None));
+        assert_eq!(l.end_x_function(0), Some(2));
     }
 
     fn ospf_instance(name: &str) -> OspfInstance {

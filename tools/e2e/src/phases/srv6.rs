@@ -14,7 +14,7 @@ use super::bgp::{dp_base, ping_until, vpn_dp_setup_with, vpn_dp_teardown};
 use super::capture::{open, parse_pcapng};
 use crate::consts::*;
 use crate::events::{milestone_matches, Cursor};
-use crate::router::{log, strings, Router, B};
+use crate::router::{log, strings, Router, A, B};
 use crate::world::World;
 
 /// The locators: `fc00:0::/32` is the block, the node part 16 bits.
@@ -143,7 +143,7 @@ pub(super) async fn wait_up(
 }
 
 /// The `SRv6` SID of `prefix`'s `Vpn` candidate in `VPN_TABLE`.
-async fn steered_sid(r: &Router, prefix: &str) -> anyhow::Result<String> {
+pub(super) async fn steered_sid(r: &Router, prefix: &str) -> anyhow::Result<String> {
     let rows = r.routes_walk(VPN_TABLE, None).await?;
     let row = rows
         .iter()
@@ -163,7 +163,7 @@ async fn steered_sid(r: &Router, prefix: &str) -> anyhow::Result<String> {
         .with_context(|| format!("{prefix} has no srv6_sid: {cand}"))
 }
 
-async fn ip6_routes(w: &World, router: &str) -> anyhow::Result<String> {
+pub(super) async fn ip6_routes(w: &World, router: &str) -> anyhow::Result<String> {
     let (_, out) = w
         .dock
         .exec_root(
@@ -176,6 +176,46 @@ async fn ip6_routes(w: &World, router: &str) -> anyhow::Result<String> {
         )
         .await?;
     Ok(out)
+}
+
+/// `End.X` of a standard locator (#2058): function 2 to router-b's link-local
+/// address over `eth0`, a /128 without the NEXT-C-SID flavor.
+async fn end_x_standard(w: &World, a: &Router, b: &Router) -> anyhow::Result<()> {
+    log("a standard End.X SID to router-b's link-local address over eth0");
+    let status = b
+        .wait_state("/v1/interfaces/eth0", 60, |v| {
+            v["subinterfaces"][0]["link_local_address"].is_string()
+        })
+        .await?;
+    let nh = status["subinterfaces"][0]["link_local_address"]
+        .as_str()
+        .context("link-local")?;
+    let mut flags = dp_base(A);
+    flags.extend(pe_flags(0, Underlay::Isis));
+    flags.extend(strings(&["--srv6-end-x", &format!("eth0={nh}")]));
+    let cursor = a.events.cursor();
+    a.provision_flags(&flags).await?;
+    a.events
+        .next(cursor, "router-a installs the End.X SID", 60, |e| {
+            milestone_matches(
+                e,
+                "srv6-sid-installed",
+                &[("sid".to_string(), "fc00:0:a:2::".to_string())],
+            )
+        })
+        .await?;
+    let ka = ip6_routes(w, "router-a").await?;
+    let line = ka
+        .lines()
+        .find(|l| l.starts_with("fc00:0:a:2::") && l.contains("seg6local"))
+        .with_context(|| format!("no End.X route:\n{ka}"))?;
+    ensure!(
+        line.contains(&format!("action End.X nh6 {nh} oif eth0"))
+            && !line.contains("next-csid")
+            && !line.starts_with("fc00:0:a:2::/"),
+        "not a /128 End.X: {line}"
+    );
+    Ok(())
 }
 
 pub async fn srv6_l3vpn(w: &mut World) -> anyhow::Result<()> {
@@ -241,6 +281,8 @@ pub async fn srv6_l3vpn(w: &mut World) -> anyhow::Result<()> {
         "no IPv4-in-IPv6 frame to {sid_b} on eth0: {} frames",
         pkts.len()
     );
+
+    end_x_standard(w, a, b).await?;
 
     log("router-b's vpn unset: the steering route and the ping go away");
     let ca = a.events.cursor();

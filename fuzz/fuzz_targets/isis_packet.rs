@@ -8,7 +8,8 @@ use nos_isis::engine::{CircuitView, Engine, InstanceCfg};
 use nos_isis::lsdb::Timers;
 use nos_isis::originate::{AdjInfo, CircuitInfo, OwnInfo};
 use nos_isis::packet::{
-    adj_sids, decode, link_attrs, merge_fad, prefix_sids, LanId, Pdu, SystemId, Tlv,
+    adj_sids, decode, end_sids, end_xs, link_attrs, merge_fad, prefix_sids, LanId, Pdu, SystemId,
+    Tlv,
 };
 use nos_proto::schema::{
     FlexAlgorithm, IsisAuthAlgorithm, IsisNetworkType, IsisRestartMode, IsisSegmentRouting,
@@ -43,7 +44,7 @@ fuzz_target!(|data: &[u8]| {
         match t {
             Tlv::ExtendedIsReach(n) | Tlv::MtIsReach(_, n) => {
                 n.iter()
-                    .for_each(|x| drop((adj_sids(&x.sub_tlvs), link_attrs(&x.sub_tlvs))));
+                    .for_each(|x| drop((adj_sids(&x.sub_tlvs), link_attrs(&x.sub_tlvs), end_xs(&x.sub_tlvs))));
             }
             Tlv::ExtendedIpReach(p) | Tlv::MtIpReach(_, p) => {
                 p.iter().for_each(|x| drop(prefix_sids(&x.sub_tlvs)));
@@ -51,8 +52,9 @@ fuzz_target!(|data: &[u8]| {
             Tlv::Ipv6Reach(p) | Tlv::MtIpv6Reach(_, p) => {
                 p.iter().for_each(|x| drop(prefix_sids(&x.sub_tlvs)));
             }
+            Tlv::Srv6Locator(_, l) => l.iter().for_each(|x| drop(end_sids(x))),
             Tlv::RouterCapability(c) => {
-                let _ = (c.sr_capabilities(), c.sr_algorithms());
+                let _ = (c.sr_capabilities(), c.sr_algorithms(), c.srv6());
                 let mut fads = c.fads().into_iter();
                 if let Some(mut first) = fads.next() {
                     fads.for_each(|f| merge_fad(&mut first, f));

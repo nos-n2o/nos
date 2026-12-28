@@ -45,6 +45,7 @@ mod redistribute;
 mod restconf;
 mod sflow;
 mod srv6;
+mod srv6_usid;
 mod ssh;
 mod stp_interop;
 mod syslog_dns;
@@ -141,6 +142,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "srv6-l3vpn" => srv6::srv6_l3vpn(w).await,
         "srv6-ospfv3" => srv6::srv6_ospfv3(w).await,
         "srv6-ospfv3-abr" => srv6::srv6_ospfv3_abr(w).await,
+        "srv6-usid" => srv6_usid::srv6_usid(w).await,
+        "srv6-frr" => srv6_usid::srv6_frr(w).await,
         "evpn-fdb" => bgp::evpn_fdb(w).await,
         "evpn-qinvni" => bgp::evpn_qinvni(w).await,
         "rtc" => bgp::rtc(w).await,
@@ -759,6 +762,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-remote-lfa",
             "isis-remote-lfa-sr",
             "isis-ti-lfa",
+            "srv6-usid",
+            "srv6-frr",
         ],
         // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR.
         "multicast" => &[
@@ -1041,6 +1046,8 @@ pub const ALL: &[&str] = &[
     "isis-remote-lfa",
     "isis-remote-lfa-sr",
     "isis-ti-lfa",
+    "srv6-usid",
+    "srv6-frr",
     "vrrp",
     "mroute",
     "pim-ssm",
