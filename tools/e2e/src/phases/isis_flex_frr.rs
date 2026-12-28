@@ -136,7 +136,7 @@ async fn labelled_ping(
 ) -> anyhow::Result<()> {
     let rx = |r| async move { mpls_packets(w, r).await.map(|p| p.0) };
     let (o0, n0) = (rx(over).await?, rx(not).await?);
-    explicit_path(w, SRGB + 104, hop, &ring_loopback(4), true).await?;
+    explicit_path(w, "router-a", SRGB + 104, hop, &ring_loopback(4), true).await?;
     let (o1, n1) = (rx(over).await?, rx(not).await?);
     log(format!("mpls rx: {over} {o0}->{o1}, {not} {n0}->{n1}"));
     anyhow::ensure!(

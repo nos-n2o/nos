@@ -4,6 +4,12 @@
 //! then the kernel's ILM and MPLS counters, then `tcpdump`.
 
 use anyhow::Context;
+use nos_proto::schema::{
+    AddressFamily, Config, Interface, InterfaceAddress, OspfPrefixSid, PolicyDefinition,
+    Redistribute, RoutingTable, RoutingTableVpn, SourceAddress, SrCandidatePath, SrOnDemand,
+    SrPolicy, SrSegment, SrSegmentList, SrWeightedList, StaticRoute, StaticRoutingInstance,
+    Subinterface, TableSegmentRouting, Urpf,
+};
 use serde_json::Value;
 
 use super::bgp::frozen;
@@ -485,10 +491,53 @@ fn diamond_flags(id: Id, n: usize, iface: &str, fad: Option<&str>) -> Vec<String
     flags(id, n, (iface, address), profile, &extra)
 }
 
+/// What router-d's flexible algorithm 128 says: it avoids admin group 1.
+const FAD: &str = "128,advertise,priority=100,exclude=1";
+
+/// The diamond up: links, `OSPFv2` with [`FAD`], router-a Full with b and c, MPLS input.
+async fn diamond(w: &mut World) -> anyhow::Result<()> {
+    let routers = [A, B, C, D];
+    w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for (from, to) in [
+        (("router-a", "eth1"), ("router-b", "eth1")),
+        (("router-a", "eth2"), ("router-c", "eth1")),
+        (("router-b", "eth2"), ("router-d", "eth1")),
+        (("router-c", "eth2"), ("router-d", "eth2")),
+    ] {
+        pair_link(w, from, to).await?;
+    }
+    forwarding(w, &routers.map(|id| id.name)).await?;
+    let c_dia = w.a()?.events.cursor();
+    for (i, id) in routers.into_iter().enumerate() {
+        let r = w.get(id)?;
+        for iface in ["eth1", "eth2"] {
+            r.provision_flags(&diamond_flags(id, i + 1, iface, Some(FAD)))
+                .await?;
+        }
+    }
+    let a = w.a()?;
+    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
+        a.wait_pat(
+            c_dia,
+            pat(
+                "ospf-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &rid(neighbor))],
+            ),
+            90,
+        )
+        .await?;
+    }
+    super::bgp::mpls_ready(w, &routers.map(|id| id.name)).await
+}
+
 /// The kernel pushes `label` toward `via` for packets to `dst`, outside table
 /// 100 (nos-ribd owns it, #1512): table 200 and a rule at pref 900.
 pub(super) async fn explicit_path(
     w: &World,
+    from: &str,
     label: u32,
     (via, dev): (&str, &str),
     dst: &str,
@@ -497,7 +546,7 @@ pub(super) async fn explicit_path(
     let host = format!("{dst}/32");
     let run = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        w.dock.in_netns(NETNS_HELPER_IMAGE, "router-a", &args).await
+        w.dock.in_netns(NETNS_HELPER_IMAGE, from, &args).await
     };
     let ip = |a: &[&str]| -> Vec<String> {
         std::iter::once("ip")
@@ -525,7 +574,7 @@ pub(super) async fn explicit_path(
         }
     }
     if res.is_ok() && ping {
-        res = ping_a(w, dst, 10).await;
+        res = ping_from(w, from, &[RLFA_VRF], dst, 10).await;
     }
     for cmd in cleanup {
         let _ = run(cmd).await;
@@ -535,33 +584,42 @@ pub(super) async fn explicit_path(
 
 /// `ping -I vrf100` from router-a, requiring no loss.
 async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
+    ping_from(w, "router-a", &[RLFA_VRF], dst, count).await
+}
+
+/// `ping` from `from`, bound to each of `bind` (a VRF, then a source address), requiring no loss.
+async fn ping_from(
+    w: &World,
+    from: &str,
+    bind: &[&str],
+    dst: &str,
+    count: u32,
+) -> anyhow::Result<()> {
     let c = count.to_string();
+    let mut cmd = vec!["ping", "-c", &c, "-i", "0.3", "-W", "2"];
+    cmd.extend(bind.iter().flat_map(|b| ["-I", b]));
+    cmd.push(dst);
     // The label path programs router by router: a ping that loses everything just after
     // router-a's own ILM is up is the state still converging, so it is retried (#2035).
     let last = std::cell::RefCell::new(String::new());
-    crate::poll::until(60, &format!("router-a: lossless ping to {dst}"), || async {
-        let out = w
-            .dock
-            .in_netns(
-                HOST_IMAGE,
-                "router-a",
-                &[
-                    "ping", "-I", RLFA_VRF, "-c", &c, "-i", "0.3", "-W", "2", dst,
-                ],
-            )
-            .await;
-        match out {
-            Ok(o) if o.contains(" 0% packet loss") => Ok(Some(())),
-            Ok(o) => {
-                *last.borrow_mut() = o;
-                Ok(None)
+    Box::pin(crate::poll::until(
+        60,
+        &format!("{from}: lossless ping to {dst}"),
+        || async {
+            let out = w.dock.in_netns(HOST_IMAGE, from, &cmd).await;
+            match out {
+                Ok(o) if o.contains(" 0% packet loss") => Ok(Some(())),
+                Ok(o) => {
+                    *last.borrow_mut() = o;
+                    Ok(None)
+                }
+                Err(e) => {
+                    *last.borrow_mut() = format!("{e:#}");
+                    Ok(None)
+                }
             }
-            Err(e) => {
-                *last.borrow_mut() = format!("{e:#}");
-                Ok(None)
-            }
-        }
-    })
+        },
+    ))
     .await
     .map_err(|e| anyhow::anyhow!("{e:#}; last ping: {}", last.borrow()))
 }
@@ -577,42 +635,8 @@ async fn ping_a(w: &World, dst: &str, count: u32) -> anyhow::Result<()> {
 #[allow(clippy::too_many_lines)]
 // start-ok: fresh lab: flex-algo participation, labelled routes and Full are first events of this phase
 pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
-    let routers = [A, B, C, D];
-    w.start_many(routers.map(|id| (id, None, &[][..])).to_vec())
-        .await?;
-    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
-    w.dock.ensure_helper_image(HOST_IMAGE).await?;
-    for (from, to) in [
-        (("router-a", "eth1"), ("router-b", "eth1")),
-        (("router-a", "eth2"), ("router-c", "eth1")),
-        (("router-b", "eth2"), ("router-d", "eth1")),
-        (("router-c", "eth2"), ("router-d", "eth2")),
-    ] {
-        pair_link(w, from, to).await?;
-    }
-    forwarding(w, &routers.map(|id| id.name)).await?;
-    let fad = "128,advertise,priority=100,exclude=1";
-    let c_dia = w.a()?.events.cursor();
-    for (i, id) in routers.into_iter().enumerate() {
-        let r = w.get(id)?;
-        for iface in ["eth1", "eth2"] {
-            r.provision_flags(&diamond_flags(id, i + 1, iface, Some(fad)))
-                .await?;
-        }
-    }
+    diamond(w).await?;
     let a = w.a()?;
-    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 3)] {
-        a.wait_pat(
-            c_dia,
-            pat(
-                "ospf-neighbor-reached-full",
-                &[kv("link", link), kv("neighbor", &rid(neighbor))],
-            ),
-            90,
-        )
-        .await?;
-    }
-    super::bgp::mpls_ready(w, &routers.map(|id| id.name)).await?;
 
     log("the winning definition and every router's flexible SID in router-a's view");
     let d_rid = rid(4);
@@ -679,7 +703,7 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,
     );
-    explicit_path(w, l128, (c_addr, "eth2"), &d_lo, true).await?;
+    explicit_path(w, "router-a", l128, (c_addr, "eth2"), &d_lo, true).await?;
     let (b_rx1, c_rx1) = (
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,
@@ -691,7 +715,7 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         c_rx1 >= c_rx0 + 5 && b_rx1 == b_rx0,
         "algorithm 128 did not cross router-c only"
     );
-    explicit_path(w, l0, (b_addr, "eth1"), &d_lo, true).await?;
+    explicit_path(w, "router-a", l0, (b_addr, "eth1"), &d_lo, true).await?;
     let (b_rx2, c_rx2) = (
         mpls_packets(w, "router-b").await?.0,
         mpls_packets(w, "router-c").await?.0,
@@ -727,6 +751,613 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
     ping_a(w, &d_lo, 3).await?;
     w.remove(D).await;
     w.remove(C).await;
+    Ok(())
+}
+
+// --- sr-policy ---
+
+/// Prefixes per colour class; class `k` is `100.k.0.0/16`.
+const SRP_PREFIXES: usize = 200;
+/// The classes: no colour, colour 100 (policy `GOLD`), colour 200 (on demand).
+const SRP_PLAIN: u8 = 64;
+const SRP_GOLD: u8 = 65;
+const SRP_FLEX: u8 = 66;
+const SRP_BINDING_SID: u32 = 15100;
+/// Pings (one each 50 ms) a change may lose: a transit router drops a label
+/// whose SID went before router-a moved. The first runs lost 0 to 1.
+const SRP_MAX_LOSS: u32 = 20;
+
+/// The /24 `i` of class `k`.
+fn srp_prefix(k: u8, i: usize) -> String {
+    format!("100.{k}.{i}.0/24")
+}
+
+/// The address of router-d a ping to class `k` answers from.
+fn srp_host(k: u8) -> String {
+    format!("100.{k}.0.1")
+}
+
+/// The loopback of router `n`'s VRF: `100.<k>.255.<n>`.
+fn srp_vrf_host(k: u8, n: usize) -> String {
+    format!("100.{k}.255.{n}")
+}
+
+fn host_address(ip: &str) -> anyhow::Result<InterfaceAddress> {
+    Ok(InterfaceAddress {
+        address: format!("{ip}/32").parse()?,
+        label: None,
+    })
+}
+
+/// iBGP between the loopbacks of router-a and router-d (`n` 1 and 4), VPNv4
+/// included, and a VRF with a loopback on each. Router-d exports the classes:
+/// static /24s through a veth of its own, and a loopback address in the first
+/// /24 of each, for the pings.
+fn srp_bgp(c: &mut Config, n: usize) -> anyhow::Result<()> {
+    let bgp = c.bgp_instances.first_mut().context("no bgp instance")?;
+    let name = bgp.name.clone();
+    bgp.asn = 65000;
+    bgp.router_id = rid(n).parse()?;
+    bgp.peers.truncate(1);
+    bgp.peers[0].remote_address = ring_loopback(5 - n).parse()?;
+    let group = &mut bgp.peer_groups[0];
+    group.remote_as = 65000;
+    group.source_address = Some(SourceAddress::Loopback { label: None });
+    group.address_families = vec![AddressFamily::Ipv4Unicast, AddressFamily::Vpnv4Unicast];
+    group.connect_retry_time = Some(3);
+    group.import_policy = Some("accept-all".into());
+    group.export_policy = Some("accept-all".into());
+    let mut red = vec![host_address(&srp_vrf_host(SRP_PLAIN, n))?];
+    if n == 4 {
+        group.export_policy = Some("COLOR".into());
+        c.policy_definitions.push(PolicyDefinition {
+            name: "COLOR".into(),
+            source: format!(
+                "if this.prefix in 100.{SRP_GOLD}.0.0/16:\n    \
+                 this.bgp.extended_communities.add(color(100))\n\
+                 if this.prefix in 100.{SRP_FLEX}.0.0/16:\n    \
+                 this.bgp.extended_communities.add(color(200))\naccept\n"
+            ),
+        });
+        red.push(host_address(&srp_vrf_host(SRP_GOLD, n))?);
+        let lo = c
+            .interfaces
+            .iter_mut()
+            .find(|i| i.name == "loopback-rt1")
+            .context("no loopback")?;
+        for k in [SRP_PLAIN, SRP_GOLD, SRP_FLEX] {
+            lo.addresses.push(host_address(&srp_host(k))?);
+        }
+        for (name, address) in [("eth3", "10.63.9.1/24"), ("eth4", "")] {
+            let mut sub = Subinterface::default();
+            if !address.is_empty() {
+                sub.routing_table = Some("rt1".into());
+                sub.addresses = vec![InterfaceAddress {
+                    address: address.parse()?,
+                    label: None,
+                }];
+            }
+            c.interfaces.push(Interface {
+                name: name.into(),
+                subinterfaces: vec![sub],
+                ..Interface::default()
+            });
+        }
+        let routes = [SRP_PLAIN, SRP_GOLD, SRP_FLEX]
+            .into_iter()
+            .flat_map(|k| (0..SRP_PREFIXES).map(move |i| srp_prefix(k, i)))
+            .map(|p| {
+                Ok(StaticRoute {
+                    subnet: p.parse()?,
+                    gateway: "10.63.9.2".parse()?,
+                    ..StaticRoute::default()
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+        c.static_routing_instances.push(StaticRoutingInstance {
+            name: "classes".into(),
+            routes,
+        });
+        let rt1 = srp_table(c)?;
+        rt1.static_routing_instance = Some("classes".into());
+        rt1.redistribute.push(Redistribute::default());
+    }
+    c.routing_tables.push(RoutingTable {
+        name: VPN_TABLE.into(),
+        vpn: RoutingTableVpn {
+            rd: Some(format!("65000:{n}")),
+            route_targets_import: vec![VPN_RT.into()],
+            route_targets_export: vec![VPN_RT.into()],
+            bgp_instance: Some(name),
+            ..RoutingTableVpn::default()
+        },
+        ..RoutingTable::default()
+    });
+    c.interfaces.push(Interface {
+        name: format!("loopback-{VPN_TABLE}"),
+        addresses: red,
+        routing_table: Some(VPN_TABLE.into()),
+        ..Interface::default()
+    });
+    Ok(())
+}
+
+fn srp_table(c: &mut Config) -> anyhow::Result<&mut RoutingTable> {
+    c.routing_tables
+        .iter_mut()
+        .find(|t| t.name == "rt1")
+        .context("no rt1")
+}
+
+/// Router-a's policies. `GOLD`: preference 200 over router-c by two lists of
+/// weights 3 and 1, preference 100 over router-b. `broken`: one list whose
+/// label no router gave, and `drop-upon-invalid` as said.
+fn srp_policies(broken: Option<bool>) -> TableSegmentRouting {
+    let list = |name: &str, hops: &[(usize, u8)]| SrSegmentList {
+        name: name.into(),
+        segments: hops
+            .iter()
+            .zip(1..)
+            .map(|((n, algorithm), seq)| SrSegment {
+                seq: seq * 10,
+                prefix: ring_loopback(*n).parse().ok(),
+                algorithm: (*algorithm != 0).then_some(*algorithm),
+                ..SrSegment::default()
+            })
+            .collect(),
+        ..SrSegmentList::default()
+    };
+    let path = |preference, lists: &[(&str, u32)]| SrCandidatePath {
+        preference,
+        segment_lists: lists
+            .iter()
+            .map(|(name, weight)| SrWeightedList {
+                name: (*name).into(),
+                weight: *weight,
+            })
+            .collect(),
+        algorithm: None,
+    };
+    let mut unknown = list("UNKNOWN", &[]);
+    unknown.segments = vec![SrSegment {
+        seq: 10,
+        label: Some(900),
+        ..SrSegment::default()
+    }];
+    TableSegmentRouting {
+        segment_lists: vec![
+            list("VIA-C", &[(3, 0), (4, 0)]),
+            list("FLEX", &[(4, 128)]),
+            list("VIA-B", &[(2, 0), (4, 0)]),
+            unknown,
+        ],
+        policies: vec![SrPolicy {
+            name: "GOLD".into(),
+            color: 100,
+            endpoint: ring_loopback(4).parse().ok(),
+            binding_sid: Some(SRP_BINDING_SID),
+            drop_upon_invalid: broken == Some(true),
+            candidate_paths: if broken.is_some() {
+                vec![path(200, &[("UNKNOWN", 1)])]
+            } else {
+                vec![
+                    path(200, &[("VIA-C", 3), ("FLEX", 1)]),
+                    path(100, &[("VIA-B", 1)]),
+                ]
+            },
+        }],
+        on_demand: vec![SrOnDemand {
+            color: 200,
+            algorithm: 128,
+        }],
+    }
+}
+
+/// Router-a's `GOLD` runs on the candidate path `preference` (`None`: down).
+async fn srp_active(a: &Router, preference: Option<u32>) -> anyhow::Result<Value> {
+    a.wait_state("/v1/segment-routing/policies?table=rt1", 90, |v| {
+        let p = &v[0]["state"]["policies"][0];
+        p["name"] == "GOLD"
+            && p["up"] == preference.is_some()
+            && p["active_preference"] == serde_json::json!(preference)
+    })
+    .await
+}
+
+/// The hops of `GOLD`'s first candidate path are `want`.
+async fn srp_hops(a: &Router, want: &[&str]) -> anyhow::Result<()> {
+    a.wait_state("/v1/segment-routing/policies?table=rt1", 90, |v| {
+        v[0]["state"]["policies"][0]["candidate_paths"][0]["next_hops"] == serde_json::json!(want)
+    })
+    .await
+    .map(drop)
+}
+
+/// Router `n` takes back its Prefix-SID of algorithm 0, or gives it again.
+async fn srp_sid(w: &World, id: Id, n: u32, on: bool) -> anyhow::Result<()> {
+    let sid = OspfPrefixSid {
+        prefix: format!("{RLFA_LOOPBACK_PREFIX}.{n}/32").parse()?,
+        index: n,
+        ..OspfPrefixSid::default()
+    };
+    w.get(id)?
+        .edit(|c| {
+            let sids = &mut c.ospf_instances[0].segment_routing.prefix_sids;
+            *sids = if on { vec![sid] } else { vec![] };
+            Ok(())
+        })
+        .await
+        .map(drop)
+}
+
+/// The MPLS packets routers b and c received while `traffic` ran.
+async fn srp_rx(
+    w: &World,
+    traffic: impl std::future::Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<(u64, u64)> {
+    let rx = || async {
+        anyhow::Ok((
+            mpls_packets(w, "router-b").await?.0,
+            mpls_packets(w, "router-c").await?.0,
+        ))
+    };
+    let (b0, c0) = rx().await?;
+    traffic.await?;
+    let (b1, c1) = rx().await?;
+    log(format!(
+        "mpls rx: router-b +{}, router-c +{}",
+        b1 - b0,
+        c1 - c0
+    ));
+    Ok((b1 - b0, c1 - c0))
+}
+
+/// 30 pings cross router-c only (`over_c`), or router-b only. The other
+/// router may see the BGP session and the replies' keepalives.
+async fn srp_crosses(
+    w: &World,
+    over_c: bool,
+    traffic: impl std::future::Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    let (b, c) = srp_rx(w, traffic).await?;
+    let (over, not) = if over_c { (c, b) } else { (b, c) };
+    anyhow::ensure!(
+        over >= 30 && not < 15,
+        "over_c={over_c}: router-b +{b}, router-c +{c} MPLS packets"
+    );
+    Ok(())
+}
+
+/// Shuts router-c's end of the a-c link, or opens it again: by the
+/// configuration, `nos-interfaced` undoes a change made by hand.
+async fn srp_shut(w: &World, shutdown: bool) -> anyhow::Result<()> {
+    w.get(C)?
+        .edit(|c| {
+            let eth1 = c.interfaces.iter_mut().find(|i| i.name == "eth1");
+            eth1.context("no eth1")?.shutdown = shutdown;
+            Ok(())
+        })
+        .await
+        .map(drop)
+}
+
+/// One change while a ping to the colour 100 class runs: router-a replaces the
+/// `groups` nexthop groups of 200 routes each once, replaces no route of the
+/// class by itself and removes none; the ping loses at most [`SRP_MAX_LOSS`] of its
+/// packets (one each 50 ms). `groups` `None`: a local link went down, the
+/// kernel itself flushed the groups over it and the backup slot carried the
+/// traffic, so the routes are installed again one by one.
+async fn srp_change(
+    w: &World,
+    what: &str,
+    groups: Option<usize>,
+    change: impl std::future::Future<Output = anyhow::Result<()>>,
+) -> anyhow::Result<()> {
+    log(what);
+    let a = w.a()?;
+    // The key of this per-item event is its whole log line.
+    let replaced =
+        crate::events::RouteQ::keys("replaced-nexthop-group", [format!("slots={SRP_PREFIXES} ")]);
+    let groups0 = a.count_route(&replaced);
+    // The VRF's coloured route (table 101) is not in the class.
+    let primary = [
+        kv("prefix", &format!("~100.{SRP_GOLD}.")),
+        kv("table_id", "100"),
+        kv("backup", "false"),
+    ];
+    let cur = a.events.cursor();
+    let dst = srp_host(SRP_GOLD);
+    let ping = [
+        "ping", "-I", RLFA_VRF, "-c", "300", "-i", "0.05", "-W", "1", &dst,
+    ];
+    // The change waits for three pings on the wire, not for time.
+    let flowing = ["timeout", "30", "tcpdump", "-c", "3", "-ni", "any", "icmp"];
+    let dock = &w.dock;
+    let (pinged, changed) = tokio::join!(dock.in_netns(HOST_IMAGE, "router-a", &ping), async {
+        dock.in_netns(HOST_IMAGE, "router-a", &flowing).await?;
+        let t0 = std::time::Instant::now();
+        change.await?;
+        if groups.is_some_and(|g| g > 0) {
+            a.wait_n_route(&replaced, groups0, 60).await?;
+        }
+        anyhow::Ok(t0.elapsed())
+    });
+    let elapsed = changed?;
+    let pinged = pinged?;
+    let summary = pinged
+        .lines()
+        .find(|l| l.contains("packet loss"))
+        .context("no ping summary")?;
+    let sent_received: Vec<u32> = summary
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .take(2)
+        .collect();
+    let lost = sent_received[0] - sent_received[1];
+    let n = a.count_route(&replaced) - groups0;
+    let routes = a.count_pat(cur, pat("installed-labelled-route", &primary));
+    let removed = a.count_pat(cur, pat("removed-labelled-route", &primary));
+    log(format!(
+        "{what}: {n} group replace(s), done {} ms after the change, \
+         {routes} routes of the class installed by themselves; ping lost {lost} of {}",
+        elapsed.as_millis(),
+        sent_received[0]
+    ));
+    if let Some(groups) = groups {
+        anyhow::ensure!(
+            n == groups,
+            "{n} groups of 200 routes replaced, not {groups}"
+        );
+        anyhow::ensure!(routes == 0, "{routes} routes replaced by themselves");
+    }
+    anyhow::ensure!(removed == 0, "{removed} routes of the class removed");
+    anyhow::ensure!(
+        lost <= SRP_MAX_LOSS,
+        "the ping lost {lost} packets: {summary}"
+    );
+    Ok(())
+}
+
+/// RFC 9256 SR policies over SR-MPLS (#2059, self-contained), on the diamond
+/// of `ospf-flex-algo` with iBGP between the loopbacks of a and d.
+pub async fn sr_policy(w: &mut World) -> anyhow::Result<()> {
+    diamond(w).await?;
+    pair_link(w, ("router-d", "eth3"), ("router-d", "eth4")).await?;
+    for (id, n) in [(D, 4), (A, 1)] {
+        w.get(id)?.edit(|c| srp_bgp(c, n)).await?;
+    }
+    // Routers b and c have no BGP: even loose uRPF would drop the replies.
+    for id in [B, C] {
+        w.get(id)?
+            .edit(|c| {
+                for i in c
+                    .interfaces
+                    .iter_mut()
+                    .filter(|i| i.name.starts_with("eth"))
+                {
+                    i.l3.urpf = Some(Urpf::Off);
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    let steps = srp_steps(w).await;
+    if steps.is_err() {
+        let dump = "ip route show vrf vrf100 | grep -v '^100.6[456].[1-9]'; ip nexthop; \
+                    ip -f mpls route; ip rule";
+        for r in ["router-a", "router-b", "router-c", "router-d"] {
+            let out = w
+                .dock
+                .in_netns(NETNS_HELPER_IMAGE, r, &["sh", "-c", dump])
+                .await;
+            log(format!("{r}:\n{}", out.unwrap_or_default()));
+        }
+    }
+    steps
+}
+
+#[allow(clippy::too_many_lines)]
+async fn srp_steps(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let policy = |a: &Value| a["sr_policy"].clone();
+    let host = |k| srp_host(k);
+    // The last prefix of a class: the whole class is in the table.
+    let last = |k| srp_prefix(k, SRP_PREFIXES - 1);
+
+    log("no policy: the three classes use the IGP path of the BGP next hop");
+    for k in [SRP_PLAIN, SRP_GOLD, SRP_FLEX] {
+        wait_candidate(a, &last(k), 120, |c| {
+            c["source"] == "Bgp" && c["installed"] == true
+        })
+        .await?;
+    }
+    srp_crosses(w, false, ping_a(w, &host(SRP_GOLD), 30)).await?;
+
+    log("the policies: colour 100 on GOLD, colour 200 on algorithm 128");
+    a.edit(|c| {
+        srp_table(c)?.segment_routing = srp_policies(None);
+        Ok(())
+    })
+    .await?;
+    let state = srp_active(a, Some(200)).await?;
+    log(format!("router-a: {}", state[0]["state"]));
+    for (k, name) in [(SRP_GOLD, "GOLD"), (SRP_FLEX, "on-demand 200")] {
+        let c = wait_candidate(a, &last(k), 60, |c| {
+            policy(c) == serde_json::json!([name]) && c["installed"] == true
+        })
+        .await?;
+        log(format!("{}: {c}", last(k)));
+    }
+    let c = wait_candidate(a, &last(SRP_PLAIN), 30, |c| c["installed"] == true).await?;
+    anyhow::ensure!(policy(&c) == serde_json::json!([]), "no colour, but {c}");
+    let (d_sid, d_flex) = (SRGB + 4, SRGB + 104);
+    let nh = w
+        .dock
+        .in_netns(NETNS_HELPER_IMAGE, "router-a", &["ip", "nexthop"])
+        .await?
+        .replace("  ", " ");
+    log(format!("router-a's nexthops:\n{nh}"));
+    // Router-c is the penultimate hop of its own SID: only router-d's is left.
+    let id_of = |encap: String| {
+        nh.lines()
+            .find(|l| l.contains(&encap) && l.contains("via 10.63.2.2"))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .with_context(|| format!("no nexthop with {encap}"))
+    };
+    let (via_c, flex) = (
+        id_of(format!("encap mpls {d_sid} "))?,
+        id_of(format!("encap mpls {d_flex} "))?,
+    );
+    anyhow::ensure!(
+        [format!("{via_c},3/{flex}"), format!("{flex}/{via_c},3")]
+            .iter()
+            .any(|g| nh.contains(&format!("group {g} "))),
+        "no group of weights 3 and 1"
+    );
+    srp_crosses(w, true, ping_a(w, &host(SRP_GOLD), 30)).await?;
+    srp_crosses(w, true, ping_a(w, &host(SRP_FLEX), 30)).await?;
+    srp_crosses(w, false, ping_a(w, &host(SRP_PLAIN), 30)).await?;
+
+    log("binding SID: router-b pushes 15100 toward router-a, which sends it over router-c");
+    ilm_until(w, "router-a", 30, |o| {
+        ilm_line(o, SRP_BINDING_SID).is_some()
+    })
+    .await?;
+    let (_, c_rx) = srp_rx(
+        w,
+        explicit_path(
+            w,
+            "router-b",
+            SRP_BINDING_SID,
+            ("10.63.1.1", "eth1"),
+            &host(SRP_GOLD),
+            true,
+        ),
+    )
+    .await?;
+    anyhow::ensure!(c_rx >= 10, "router-c saw {c_rx} packets of the binding SID");
+
+    // Router-c stays in reach, around the ring: the path keeps its first list.
+    srp_change(
+        w,
+        "link a-c down: GOLD reaches router-c over router-b",
+        None,
+        async {
+            srp_shut(w, true).await?;
+            srp_hops(a, &["10.63.1.2 16003/16004 weight 1"]).await
+        },
+    )
+    .await?;
+    srp_change(
+        w,
+        "router-c drops its SID: the second path",
+        Some(1),
+        async {
+            srp_sid(w, C, 3, false).await?;
+            srp_active(a, Some(100)).await.map(drop)
+        },
+    )
+    .await?;
+    srp_change(w, "router-b drops its SID: the IGP path", Some(0), async {
+        srp_sid(w, B, 2, false).await?;
+        srp_active(a, None).await.map(drop)
+    })
+    .await?;
+    wait_candidate(a, &last(SRP_GOLD), 30, |c| {
+        policy(c) == serde_json::json!([]) && c["installed"] == true
+    })
+    .await?;
+    srp_change(w, "router-b's SID back", Some(0), async {
+        srp_sid(w, B, 2, true).await?;
+        srp_active(a, Some(100)).await.map(drop)
+    })
+    .await?;
+    srp_change(w, "router-c's SID back", Some(1), async {
+        srp_sid(w, C, 3, true).await?;
+        srp_active(a, Some(200)).await.map(drop)
+    })
+    .await?;
+    srp_change(
+        w,
+        "link a-c back: both lists over router-c",
+        Some(2),
+        async {
+            srp_shut(w, false).await?;
+            srp_hops(a, &["10.63.2.2 16004 weight 3", "10.63.2.2 16104 weight 1"]).await
+        },
+    )
+    .await?;
+
+    log("drop-upon-invalid: a policy with no valid path drops its traffic");
+    let discarded = crate::events::RouteQ::new(&last(SRP_GOLD), true).discard(true);
+    let cur = a.events.cursor();
+    a.edit(|c| {
+        srp_table(c)?.segment_routing = srp_policies(Some(true));
+        Ok(())
+    })
+    .await?;
+    srp_active(a, None).await?;
+    a.wait_ev(cur, &discarded, 60).await?;
+    let dst = host(SRP_GOLD);
+    let gone = [
+        "sh",
+        "-c",
+        &format!("! ping -I {RLFA_VRF} -c 3 -i 0.2 -W 1 {dst}"),
+    ];
+    w.dock.in_netns(HOST_IMAGE, "router-a", &gone).await?;
+    log("without the option the traffic is back, on the IGP path");
+    a.edit(|c| {
+        srp_table(c)?.segment_routing = srp_policies(Some(false));
+        Ok(())
+    })
+    .await?;
+    srp_crosses(w, false, ping_a(w, &dst, 30)).await?;
+
+    log("L3VPN between a and d, not adjacent: transport label under the policy stack");
+    a.edit(|c| {
+        srp_table(c)?.segment_routing = srp_policies(None);
+        Ok(())
+    })
+    .await?;
+    srp_active(a, Some(200)).await?;
+    let (vrf, _) = super::leak::vrf_of(a, VPN_TABLE).await?;
+    let src = srp_vrf_host(SRP_PLAIN, 1);
+    for (k, over_c, name) in [(SRP_PLAIN, false, vec![]), (SRP_GOLD, true, vec!["GOLD"])] {
+        let dst = srp_vrf_host(k, 4);
+        let prefix = format!("{dst}/32");
+        let row = crate::poll::until(
+            90,
+            &format!("router-a: {prefix} in {VPN_TABLE}"),
+            || async {
+                let rows = a.routes_walk(VPN_TABLE, None).await.unwrap_or_default();
+                Ok(rows
+                    .iter()
+                    .find(|p| p["prefix"] == prefix.as_str())
+                    .map(|p| p["candidates"][0].clone())
+                    .filter(|c| c["sr_policy"] == serde_json::json!(name)))
+            },
+        )
+        .await?;
+        log(format!("{prefix}: {row}"));
+        anyhow::ensure!(
+            row["mpls_labels"][0]
+                .as_array()
+                .is_some_and(|l| l.len() == 2),
+            "{prefix}: not a transport and a VPN label"
+        );
+        // The replies always come back over router-b, with labels of their own.
+        let bind = [vrf.as_str(), src.as_str()];
+        let ping = ping_from(w, "router-a", &bind, &dst, 30);
+        let (b, c) = srp_rx(w, ping).await?;
+        anyhow::ensure!(
+            if over_c {
+                c >= 30 && b < 50
+            } else {
+                b >= 60 && c < 15
+            },
+            "{prefix} over_c={over_c}: router-b +{b}, router-c +{c} MPLS packets"
+        );
+    }
     Ok(())
 }
 
