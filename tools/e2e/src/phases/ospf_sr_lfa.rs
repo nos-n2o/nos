@@ -1165,6 +1165,15 @@ async fn srp_steps(w: &World) -> anyhow::Result<()> {
     let last = |k| srp_prefix(k, SRP_PREFIXES - 1);
 
     log("no policy: the three classes use the IGP path of the BGP next hop");
+    // OSPF first settles at both ends: until the last SPF the path may be router-c's.
+    let ends = [(A, 4, "10.63.1.2"), (D, 1, "10.63.3.1")];
+    for (id, n, over_b) in ends {
+        wait_candidate(w.get(id)?, &format!("10.62.0.{n}/32"), 60, |c| {
+            c["gateways"] == serde_json::json!([over_b])
+                && c["mpls_labels"] == serde_json::json!([[SRGB + n]])
+        })
+        .await?;
+    }
     for k in [SRP_PLAIN, SRP_GOLD, SRP_FLEX] {
         wait_candidate(a, &last(k), 120, |c| {
             c["source"] == "Bgp" && c["installed"] == true
