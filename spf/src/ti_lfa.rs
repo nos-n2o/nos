@@ -392,6 +392,16 @@ impl<'a> Planner<'a> {
         self.base.work == 0
     }
 
+    /// The root edge of the only shortest path to `dest`; `None` when it is
+    /// unreachable or has several.
+    #[must_use]
+    pub fn primary(&self, dest: usize) -> Option<usize> {
+        match *self.base.pre.first_hops(dest) {
+            [hop] => Some(hop),
+            _ => None,
+        }
+    }
+
     /// The failure of root edge `i` alone: on a LAN the whole LAN first, then
     /// only this router's interface to it.
     fn link_failures(&self, i: usize) -> Vec<Protect> {
@@ -461,9 +471,7 @@ impl<'a> Planner<'a> {
     }
 
     fn search(&mut self, dest: usize, sids: &Labels<'_>) -> Option<Plan> {
-        let [hop] = *self.base.pre.first_hops(dest) else {
-            return None;
-        };
+        let hop = self.primary(dest)?;
         for (protects, failure) in self.failures(hop) {
             let (graph, root) = (self.base.graph, self.base.root);
             let target = self

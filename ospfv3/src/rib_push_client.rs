@@ -193,6 +193,8 @@ struct Pushed {
     /// One label stack per next hop, in next-hop order (RFC 8660, #1815);
     /// empty for a route with no labelled hop.
     labels: Vec<Vec<u32>>,
+    /// The TI-LFA stack toward the backup (#2060).
+    backup_labels: Vec<u32>,
 }
 
 impl Pushed {
@@ -209,7 +211,7 @@ impl Pushed {
             discard: self.next_hops.is_empty(),
             backup_tunnel: None,
             next_hop_labels: self.labels.clone(),
-            backup_next_hop_labels: Vec::new(),
+            backup_next_hop_labels: self.backup_labels.clone(),
         }
     }
 }
@@ -322,6 +324,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> (HashMap<IpNet, Pushed>, Ve
                     metric: e.metric,
                     tag: e.tag,
                     labels,
+                    backup_labels: e.backup_labels,
                     class: match e.class {
                         crate::spf::PathClass::Intra => RoutePathClass::IntraArea,
                         crate::spf::PathClass::Inter => RoutePathClass::InterArea,
@@ -407,10 +410,27 @@ mod tests {
                         class: RoutePathClass::IntraArea,
                         tag: None,
                         labels: Vec::new(),
+                        backup_labels: Vec::new(),
                     },
                 )
             })
             .collect()
+    }
+
+    /// #2060: the TI-LFA stack travels with its backup, and a change of the
+    /// stack alone is sent again.
+    #[test]
+    fn a_ti_lfa_stack_is_pushed_and_a_labels_only_change_is_resent() {
+        let p: IpNet = "2001:db8:1::/64".parse().unwrap();
+        let old = routes(&[("2001:db8:1::/64", "fe80::1")]);
+        let mut new = old.clone();
+        new.get_mut(&p).unwrap().backup_labels = vec![21004, 24043];
+        let updates = diff_routes(&old, &new);
+        assert!(
+            matches!(&updates[..], [OspfRouteUpdate::Add(r)]
+                if r.backup_next_hop_labels == [21004, 24043]),
+            "{updates:?}"
+        );
     }
 
     #[test]

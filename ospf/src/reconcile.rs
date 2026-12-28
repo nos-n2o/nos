@@ -232,6 +232,8 @@ struct Wanted {
     bfd_wants: HashMap<String, nos_proto::schema::BfdProfile>,
     /// Attach points whose profile has flexible-algorithm link attributes (#1823).
     flex_attrs: HashMap<String, crate::lsa::LinkAttrs>,
+    /// Attach points whose profile has shared risk link groups (#2060).
+    srlg: HashMap<String, Vec<u32>>,
     /// Attach points whose profile has `oob-resync` on.
     oob_wants: HashSet<String>,
     desired_stubs: HashMap<Ipv4Addr, Vec<(Ipv4Net, u16)>>,
@@ -269,6 +271,7 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         desired_links,
         bfd_wants,
         flex_attrs,
+        srlg,
         oob_wants,
         ..
     } = d;
@@ -346,6 +349,9 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         let attrs = link_attrs(profile);
         if !attrs.is_empty() {
             flex_attrs.insert(link_name.clone(), attrs);
+        }
+        if !profile.srlg.is_empty() {
+            srlg.insert(link_name.clone(), profile.srlg.clone());
         }
         if profile.oob_resync {
             oob_wants.insert(link_name.clone());
@@ -429,6 +435,7 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         desired_links,
         bfd_wants,
         flex_attrs,
+        srlg,
         oob_wants,
         ..
     } = d;
@@ -505,6 +512,9 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         let attrs = link_attrs(profile);
         if !attrs.is_empty() {
             flex_attrs.insert(link_name.clone(), attrs);
+        }
+        if !profile.srlg.is_empty() {
+            srlg.insert(link_name.clone(), profile.srlg.clone());
         }
         if profile.oob_resync {
             oob_wants.insert(link_name.clone());
@@ -640,6 +650,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_links: Vec::new(),
         bfd_wants: HashMap::new(),
         flex_attrs: HashMap::new(),
+        srlg: HashMap::new(),
         oob_wants: HashSet::new(),
         desired_stubs: HashMap::new(),
     };
@@ -708,10 +719,12 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_links,
         bfd_wants,
         flex_attrs,
+        srlg,
         oob_wants,
         desired_stubs,
     } = wanted;
     links.set_bfd(bfd_wants);
+    links.set_srlg(srlg);
     links.set_flex(
         if own.segment_routing.enabled {
             own.segment_routing.flex_algorithms.clone()

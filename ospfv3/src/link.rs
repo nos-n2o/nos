@@ -3589,7 +3589,12 @@ impl LinkManager {
             // RFC 8666 §4 (RFC 7770): the SR-Algorithm, SID/Label Range and
             // FAD TLVs, one RI LSA per area.
             // RFC 9513 section 3: the SRv6 Capabilities TLV rides in the same LSA.
-            let mut ri = sr_on.then(|| sr.ri_body(self.ri_capabilities())).flatten();
+            let mut ri = sr_on
+                .then(|| {
+                    let algos = sr.announced_algorithms(local_router_id, &lsdb.all());
+                    sr.ri_body(self.ri_capabilities(), &algos)
+                })
+                .flatten();
             if !self.srv6_locators().is_empty() {
                 let body = ri.get_or_insert_with(|| {
                     let mut b = Vec::new();
@@ -4944,6 +4949,9 @@ impl LinkManager {
         let mut merged: HashMap<Ipv6Net, spf::RouteEntry> = HashMap::new();
         let backbone_abr = self.is_backbone_abr().await;
         let virtual_hops = self.virtual_next_hops(router_id).await;
+        let sr = self.sr_settings();
+        let ti_lfa = sr.ti_lfa.filter(|_| self.sr_on());
+        let srlg = self.srlg_by_interface(&sr).await;
         // The prefixes whose route is the backbone's, which §16.3 may improve.
         let mut backbone_routes: HashSet<Ipv6Net> = HashSet::new();
         let mut transit: Vec<spf::RouteEntry> = Vec::new();
@@ -4970,6 +4978,8 @@ impl LinkManager {
                 skip_summaries: backbone_abr && !backbone,
                 virtual_links: &virtual_hops,
                 nssa,
+                ti_lfa,
+                srlg: &srlg,
             };
             if ctx.skip_summaries {
                 transit.extend(spf::transit_summaries(router_id, &lsas));

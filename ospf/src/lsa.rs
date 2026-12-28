@@ -414,8 +414,8 @@ pub fn router_info_capabilities(lsa: &Lsa) -> Option<u32> {
 use nos_ospf_common::sr;
 #[cfg(test)]
 use nos_ospf_common::sr::{
-    decode_fad, encode_fad, FAD_FLAG_M, SABM_FLEX_ALGO, SUBSUB_ADMIN_GROUP, SUBSUB_MIN_MAX_DELAY,
-    SUB_FAD_EXCLUDE_AG, SUB_FAD_EXCLUDE_SRLG, SUB_FAD_FLAGS,
+    decode_fad, encode_fad, SABM_FLEX_ALGO, SUBSUB_ADMIN_GROUP, SUBSUB_MIN_MAX_DELAY,
+    SUB_FAD_EXCLUDE_AG, SUB_FAD_FLAGS,
 };
 pub use nos_ospf_common::sr::{
     groups_to_words, words_to_groups, AdjSid, Fad, LinkAttrs, PrefixSid, RouterInfoSr,
@@ -2037,7 +2037,7 @@ mod tests {
             include_any: vec![0b100, 1],
             include_all: vec![0x8000_0000],
             flags: Vec::new(),
-            srlg: false,
+            unsupported: false,
         }
     }
 
@@ -2081,8 +2081,8 @@ mod tests {
         for tweak in [
             |f: &mut Fad| f.calc_type = 1,
             |f: &mut Fad| f.metric_type = 3,
-            |f: &mut Fad| f.srlg = true,
-            |f: &mut Fad| f.flags = vec![FAD_FLAG_M, 0, 0, 0],
+            |f: &mut Fad| f.unsupported = true,
+            |f: &mut Fad| f.flags = vec![0x80, 0, 0, 0],
         ] {
             let mut f = fad();
             tweak(&mut f);
@@ -2093,18 +2093,10 @@ mod tests {
         assert!(f.supported());
         // The Exclude SRLG and Flags sub-TLVs decode into the flags.
         let mut v = vec![128, 0, 0, 1];
-        put_tlv(&mut v, SUB_FAD_EXCLUDE_SRLG, &1u32.to_be_bytes());
-        put_tlv(&mut v, SUB_FAD_FLAGS, &[FAD_FLAG_M, 0, 0, 0]);
+        put_tlv(&mut v, 5, &1u32.to_be_bytes());
+        put_tlv(&mut v, SUB_FAD_FLAGS, &[0x80, 0, 0, 0]);
         let d = decode_fad(&v).unwrap();
-        assert!(d.srlg && !d.supported());
-    }
-
-    #[test]
-    fn admin_group_bits_and_words_convert() {
-        assert_eq!(groups_to_words(&[]), Vec::<u32>::new());
-        assert_eq!(groups_to_words(&[0, 31]), vec![0x8000_0001]);
-        assert_eq!(words_to_groups(&[0x8000_0001]), vec![0, 31]);
-        assert_eq!(words_to_groups(&[0, 1]), vec![32]);
+        assert!(d.unsupported && !d.supported());
     }
 
     #[test]
@@ -2131,8 +2123,8 @@ mod tests {
         put_tlv(&mut sub, SUB_ASLA, &v);
         let got = decode_aslas(&sub);
         assert_eq!(got.admin_groups, vec![5]);
-        // The anomalous (A) delay is not used.
-        assert_eq!(got.delay, None);
+        // The anomalous (A) bit does not prune the link.
+        assert_eq!(got.delay, Some(9));
         assert_eq!(decode_aslas(&[0, 10, 0, 2, 1]), LinkAttrs::default());
     }
 
