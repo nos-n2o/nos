@@ -13,6 +13,8 @@ use std::ops::RangeInclusive;
 use nos_nexthop::NexthopRecord;
 use nos_proto::IpNet;
 
+use crate::rib::Via;
+
 /// Bits of an id below the table id.
 const SEQ_BITS: u32 = 20;
 const SEQ_MAX: u32 = (1 << SEQ_BITS) - 1;
@@ -27,10 +29,10 @@ pub type HopKey = (IpAddr, Option<u32>, bool, Vec<u32>);
 /// sorted. Hop objects are shared; only the group differs per weight vector.
 pub type Members = Vec<(HopKey, u16)>;
 /// What a group is addressed by: the BGP next hops it stands for (#2071,
-/// `RibEntry.via`; empty: a plain content-addressed group) and its members.
+/// with their colours, `RibEntry.via`; empty: a plain content-addressed group) and its members.
 /// A BGP gateway set has a group of its own even when another set resolves
 /// to the same hops, so an IGP move of one is one replace of its group.
-pub type GroupKey = (Vec<IpAddr>, Members);
+pub type GroupKey = (Vec<Via>, Members);
 
 /// The ids `ensure` reserved: what `linux.rs` must still create, in order
 /// (hops first, the group last).
@@ -43,6 +45,16 @@ pub struct Plan {
     pub members: Vec<u32>,
     /// The hops to create.
     pub new_hops: Vec<(u32, HopKey)>,
+}
+
+/// The labels of a dumped nexthop as a `NextHop` has them: `SRv6` segments
+/// are encoded as labels there.
+pub fn encap_labels(r: &NexthopRecord) -> Vec<u32> {
+    if r.segments.is_empty() {
+        r.labels.clone()
+    } else {
+        nos_proto::srv6_labels(&r.segments)
+    }
 }
 
 #[derive(Debug)]
@@ -317,12 +329,12 @@ impl NexthopTable {
         let mut hop_of: HashMap<u32, HopKey> = HashMap::new();
         for r in records.iter().filter(|r| range.contains(&r.id)) {
             if let (Some(gw), false) = (r.gateway, r.fdb) {
-                hop_of.insert(r.id, (gw, r.oif, r.onlink, r.labels.clone()));
+                hop_of.insert(r.id, (gw, r.oif, r.onlink, encap_labels(r)));
             }
         }
         self.hops = hop_of.iter().map(|(id, h)| (h.clone(), *id)).collect();
         // The kernel keeps no BGP gateway set: the known ones stay (#2071).
-        let mut vias: HashMap<u32, Vec<IpAddr>> = self
+        let mut vias: HashMap<u32, Vec<Via>> = self
             .groups
             .drain()
             .map(|((via, _), id)| (id, via))
@@ -650,7 +662,8 @@ mod tests {
     fn a_bgp_gateway_set_has_its_own_group_and_moves_alone() {
         let mut t = table();
         let (a, b) = (hop("10.0.0.1", 2), hop("10.0.0.2", 3));
-        let via = |g: &str, h: &[HopKey]| -> GroupKey { (vec![g.parse().unwrap()], key(h).1) };
+        let via =
+            |g: &str, h: &[HopKey]| -> GroupKey { (vec![(g.parse().unwrap(), vec![])], key(h).1) };
         let g1 = t
             .ensure(&via("203.0.113.1", std::slice::from_ref(&a)))
             .unwrap();
@@ -668,6 +681,14 @@ mod tests {
         let want: HashMap<Slot, Option<GroupKey>> =
             slots.iter().map(|s| (*s, Some(moved.clone()))).collect();
         assert_eq!(t.plan_repoints(&want), vec![(g1.group, moved)]);
+        // Labelled and coloured (#2059): the key moves as well.
+        let mut stack = b.clone();
+        stack.3 = vec![18004];
+        let mut steered = via("203.0.113.1", &[stack]);
+        steered.0[0].1 = vec![nos_proto::SrColor { color: 100, co: 0 }];
+        let want: HashMap<Slot, Option<GroupKey>> =
+            slots.iter().map(|s| (*s, Some(steered.clone()))).collect();
+        assert_eq!(t.plan_repoints(&want), vec![(g1.group, steered)]);
         // A plain one-hop key never repoints (it is inline).
         let plain: HashMap<Slot, Option<GroupKey>> = slots
             .iter()
@@ -685,7 +706,7 @@ mod tests {
         let a = hop("10.0.0.1", 2);
         let via = |g: &str| -> GroupKey {
             let members = key(std::slice::from_ref(&a)).1;
-            (vec![g.parse().unwrap()], members)
+            (vec![(g.parse().unwrap(), vec![])], members)
         };
         let (k1, k2) = (via("203.0.113.1"), via("203.0.113.2"));
         let (g1, g2) = (t.ensure(&k1).unwrap(), t.ensure(&k2).unwrap());

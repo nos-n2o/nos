@@ -66,6 +66,34 @@ pub enum LocalAction {
     },
 }
 
+/// The `SEG6_IPTUNNEL_SRH` value (`struct seg6_iptunnel_encap`) of
+/// `encap.red` over `segments`, in travel order: the mode, then an SRH that
+/// lists them last first. The kernel takes the first segment as the outer
+/// destination and sends the others in the SRH (none for one segment).
+pub(crate) fn encap_red(segments: &[Ipv6Addr]) -> Vec<u8> {
+    let n = u8::try_from(segments.len()).unwrap_or(u8::MAX);
+    let last = n.saturating_sub(1);
+    let mut v = SEG6_IPTUN_MODE_ENCAP_RED.to_ne_bytes().to_vec();
+    // nexthdr (the kernel's), hdrlen in 8 octets, routing type 4, segments
+    // left, last entry, flags, tag.
+    v.extend([0, n.saturating_mul(2), 4, last, last, 0, 0, 0]);
+    v.extend(segments.iter().rev().flat_map(Ipv6Addr::octets));
+    v
+}
+
+/// The segments of a dumped `encap_red` value, in travel order; `None` for
+/// another mode or a truncated one.
+pub(crate) fn parse_encap_red(v: &[u8]) -> Option<Vec<Ipv6Addr>> {
+    let (mode, rest) = v.split_first_chunk::<4>()?;
+    if u32::from_ne_bytes(*mode) != SEG6_IPTUN_MODE_ENCAP_RED {
+        return None;
+    }
+    let (chunks, []) = rest.get(8..)?.as_chunks::<16>() else {
+        return None;
+    };
+    Some(chunks.iter().rev().map(|c| Ipv6Addr::from(*c)).collect())
+}
+
 /// Appends one netlink attribute, padded to 4 bytes.
 fn put(out: &mut Vec<u8>, kind: u16, value: &[u8]) {
     let len = u16::try_from(4 + value.len()).unwrap_or(u16::MAX);
@@ -195,6 +223,26 @@ mod tests {
         assert_eq!(a[0].1, 2u32.to_ne_bytes().to_vec());
         assert_eq!(a[1], (5, nh6.octets().to_vec()));
         assert_eq!(a.len(), 2);
+    }
+
+    #[test]
+    fn encap_red_lists_the_segments_last_first() {
+        let s: Vec<Ipv6Addr> = ["fc00:0:1::", "fc00:0:2::", "fc00:0:3::"]
+            .map(|s| s.parse().unwrap())
+            .to_vec();
+        let v = encap_red(&s);
+        assert_eq!(v.len(), 4 + 8 + 48);
+        assert_eq!(v[..4], 3u32.to_ne_bytes());
+        // hdrlen 6 (3 segments of 16 octets), type 4, left 2, last entry 2.
+        assert_eq!(v[4..12], [0, 6, 4, 2, 2, 0, 0, 0]);
+        assert_eq!(v[12..28], s[2].octets());
+        assert_eq!(v[44..60], s[0].octets());
+        assert_eq!(parse_encap_red(&v), Some(s.clone()));
+        assert_eq!(encap_red(&s[..1])[4..12], [0, 2, 4, 0, 0, 0, 0, 0]);
+        // Truncated, or `encap` (mode 1).
+        assert_eq!(parse_encap_red(&v[..20]), None);
+        assert_eq!(parse_encap_red(&v[..3]), None);
+        assert_eq!(parse_encap_red(&[1, 0, 0, 0, 0, 0, 0, 0]), None);
     }
 
     #[test]

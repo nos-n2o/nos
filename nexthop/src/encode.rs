@@ -1,9 +1,10 @@
 //! Building the request bytes. Pure: no I/O.
 
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 
 use crate::consts::*;
+use crate::seg6::encap_red;
 
 /// The kernel's `MAX_NEW_LABELS` (`net/mpls/internal.h`).
 pub const MAX_LABELS: usize = 30;
@@ -19,6 +20,9 @@ pub struct Gateway {
     pub onlink: bool,
     /// MPLS label stack, outermost first; empty means no encap.
     pub labels: Vec<u32>,
+    /// `SRv6` segments (H.Encaps.Red) in travel order; empty means no encap.
+    /// Excludes `labels`.
+    pub segments: Vec<Ipv6Addr>,
     /// An FDB nexthop (a bare VTEP): excludes `oif`, `onlink`, `labels`.
     pub fdb: bool,
     /// Replace an existing nexthop of that id in place (else `EEXIST`).
@@ -34,6 +38,7 @@ impl Gateway {
             oif: None,
             onlink: false,
             labels: Vec::new(),
+            segments: Vec::new(),
             fdb: true,
             replace: true,
         }
@@ -77,8 +82,16 @@ fn validate(nh: &Nexthop) -> io::Result<()> {
             if g.id == 0 {
                 return Err(invalid("nexthop id 0 would be auto-assigned"));
             }
-            if g.fdb && (g.oif.is_some() || g.onlink || !g.labels.is_empty()) {
-                return Err(invalid("an fdb nexthop takes no oif, onlink or labels"));
+            if g.fdb
+                && (g.oif.is_some() || g.onlink || !g.labels.is_empty() || !g.segments.is_empty())
+            {
+                return Err(invalid("an fdb nexthop takes no oif, onlink or encap"));
+            }
+            if !g.labels.is_empty() && !g.segments.is_empty() {
+                return Err(invalid("a nexthop has one encap: labels or segments"));
+            }
+            if g.segments.len() > MAX_LABELS {
+                return Err(invalid("too many SRv6 segments"));
             }
             if g.labels.len() > MAX_LABELS {
                 return Err(invalid("too many MPLS labels"));
@@ -165,6 +178,16 @@ pub fn encode(nh: &Nexthop, seq: u32) -> io::Result<Vec<u8>> {
                     .collect();
                 let mut inner = Vec::new();
                 nla(&mut inner, MPLS_IPTUNNEL_DST, &stack);
+                nla(&mut body, NHA_ENCAP | NLA_F_NESTED, &inner);
+            }
+            if !g.segments.is_empty() {
+                nla(
+                    &mut body,
+                    NHA_ENCAP_TYPE,
+                    &LWTUNNEL_ENCAP_SEG6.to_ne_bytes(),
+                );
+                let mut inner = Vec::new();
+                nla(&mut inner, SEG6_IPTUNNEL_SRH, &encap_red(&g.segments));
                 nla(&mut body, NHA_ENCAP | NLA_F_NESTED, &inner);
             }
             if g.fdb {

@@ -117,7 +117,11 @@ pub fn parse_ilm(s: &str) -> Result<IlmRoute, String> {
             }]
         }
     };
-    Ok(IlmRoute { label, hops })
+    Ok(IlmRoute {
+        label,
+        hops,
+        sid: None,
+    })
 }
 
 /// The protocol of every ILM route installed for the segment routing source:
@@ -226,40 +230,38 @@ pub fn pop_route_of(route: &RouteMessage) -> Option<(u32, Option<u32>)> {
     Some((label, oif))
 }
 
-/// The labels a route or one of its `RTA_MULTIPATH` next hops pushes
-/// (`RTA_ENCAP` of type MPLS in `attrs`), empty without. `netlink-packet-route`
-/// decodes a next hop's encap with the route-level `RTA_ENCAP_TYPE`, which a
-/// multipath route has none of, so a dumped hop's MPLS encap arrives as an
-/// opaque `Other` attribute: it is re-emitted and decoded as MPLS here.
+/// The labels (or encoded `SRv6` segments) a route or one of its
+/// `RTA_MULTIPATH` next hops pushes (`RTA_ENCAP` of type MPLS or seg6 in
+/// `attrs`), empty without. `netlink-packet-route` decodes a next hop's encap
+/// with the route-level `RTA_ENCAP_TYPE`, which a multipath route has none
+/// of, so a dumped hop's encap arrives as an opaque `Other` attribute: it is
+/// re-emitted and decoded by the hop's own type here.
 pub fn labels_of(attrs: &[RouteAttribute]) -> Vec<u32> {
-    let mpls = attrs
-        .iter()
-        .any(|a| matches!(a, RouteAttribute::EncapType(RouteLwEnCapType::Mpls)));
+    let kind = attrs.iter().find_map(|a| match a {
+        RouteAttribute::EncapType(t @ (RouteLwEnCapType::Mpls | RouteLwEnCapType::Seg6)) => {
+            Some(*t)
+        }
+        _ => None,
+    });
+    let decode = |e: &RouteLwTunnelEncap| match e {
+        RouteLwTunnelEncap::Seg6(RouteSeg6IpTunnel::Seg6(h)) => {
+            Some(nos_proto::srv6_labels(&h.segments))
+        }
+        RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l)) => {
+            Some(l.iter().map(|l| l.label).collect())
+        }
+        _ => None,
+    };
     attrs
         .iter()
         .find_map(|a| match a {
-            RouteAttribute::Encap(encaps) => encaps.iter().find_map(|e| match e {
-                RouteLwTunnelEncap::Seg6(RouteSeg6IpTunnel::Seg6(h)) => match h.segments[..] {
-                    [sid] => Some(nos_proto::srv6_labels(sid)),
-                    _ => None,
-                },
-                RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l)) => {
-                    Some(l.iter().map(|l| l.label).collect())
-                }
-                RouteLwTunnelEncap::Other(nla) if mpls => {
+            RouteAttribute::Encap(encaps) => encaps.iter().find_map(|e| match (e, kind) {
+                (RouteLwTunnelEncap::Other(nla), Some(kind)) => {
                     let mut buf = vec![0; nla.buffer_len()];
                     nla.emit(&mut buf);
-                    match RouteLwTunnelEncap::parse_with_param(
-                        &NlaBuffer::new(&buf),
-                        RouteLwEnCapType::Mpls,
-                    ) {
-                        Ok(RouteLwTunnelEncap::Mpls(RouteMplsIpTunnel::Destination(l))) => {
-                            Some(l.iter().map(|l| l.label).collect())
-                        }
-                        _ => None,
-                    }
+                    decode(&RouteLwTunnelEncap::parse_with_param(&NlaBuffer::new(&buf), kind).ok()?)
                 }
-                _ => None,
+                _ => decode(e),
             }),
             _ => None,
         })
@@ -273,8 +275,8 @@ pub fn hop_encap(labels: &[u32]) -> Vec<RouteAttribute> {
     if labels.is_empty() {
         return Vec::new();
     }
-    if let Some(sid) = nos_proto::srv6_sid_of(labels) {
-        return seg6_encap(sid);
+    if let Some(segments) = nos_proto::srv6_segments_of(labels) {
+        return seg6_encap(segments);
     }
     vec![
         RouteAttribute::EncapType(RouteLwEnCapType::Mpls),
@@ -284,12 +286,12 @@ pub fn hop_encap(labels: &[u32]) -> Vec<RouteAttribute> {
     ]
 }
 
-/// The `RTA_ENCAP_TYPE` + `RTA_ENCAP` of H.Encaps.Red toward `sid` (RFC 8986
-/// section 5.2): one segment, so the kernel sends no SRH.
-pub fn seg6_encap(sid: std::net::Ipv6Addr) -> Vec<RouteAttribute> {
+/// The `RTA_ENCAP_TYPE` + `RTA_ENCAP` of H.Encaps.Red over `segments` in
+/// travel order (RFC 8986 section 5.2): for one the kernel sends no SRH.
+pub fn seg6_encap(segments: Vec<std::net::Ipv6Addr>) -> Vec<RouteAttribute> {
     let mut h = Seg6Header::default();
     h.mode = Seg6Mode::Other(nos_nexthop::SEG6_IPTUN_MODE_ENCAP_RED);
-    h.segments = vec![sid];
+    h.segments = segments;
     vec![
         RouteAttribute::EncapType(RouteLwEnCapType::Seg6),
         RouteAttribute::Encap(vec![RouteLwTunnelEncap::Seg6(RouteSeg6IpTunnel::Seg6(h))]),
@@ -446,6 +448,7 @@ mod tests {
             &IlmRoute {
                 label: 16004,
                 hops: Vec::new(),
+                sid: None,
             },
             7,
         );
@@ -548,6 +551,7 @@ mod tests {
         let swap = IlmRoute {
             label: 16001,
             hops: vec![hop("10.0.0.2", 4, vec![16002])],
+            sid: None,
         };
         let m = ilm_route_msg(&swap, 9);
         assert_eq!(m.header.destination_prefix_length, 20);
@@ -560,6 +564,7 @@ mod tests {
         let php = IlmRoute {
             label: 16001,
             hops: vec![hop("10.0.0.2", 4, vec![])],
+            sid: None,
         };
         assert!(!ilm_route_msg(&php, 9)
             .attributes
@@ -569,14 +574,28 @@ mod tests {
         let local = IlmRoute {
             label: 16001,
             hops: vec![],
+            sid: None,
         };
         assert_eq!(ilm_of(&ilm_route_msg(&local, 9)), Some((16001, vec![9])));
         // ECMP: one multipath attribute, every ifindex found.
         let ecmp = IlmRoute {
             label: 16001,
             hops: vec![hop("10.0.0.2", 4, vec![1000]), hop("10.0.1.2", 5, vec![])],
+            sid: None,
         };
         assert_eq!(ilm_of(&ilm_route_msg(&ecmp, 9)), Some((16001, vec![4, 5])));
+        // A binding SID repeats a hop by its weight (#2059).
+        let binding = IlmRoute {
+            label: 15100,
+            hops: vec![hop("10.0.0.2", 4, vec![1000]); 3],
+            sid: None,
+        };
+        let m = ilm_route_msg(&binding, 9);
+        assert!(m.attributes.iter().any(
+            |a| matches!(a, RouteAttribute::MultiPath(n) if n.len() == 3
+                && n.iter().all(|h| h.attributes.contains(
+                    &RouteAttribute::NewDestination(stack(&[1000])))))
+        ));
         // Not ours: the L3VPN pop route has the default protocol.
         assert_eq!(ilm_of(&pop_route_msg(1000, 7)), None);
 
@@ -586,6 +605,7 @@ mod tests {
         let bad = |label, out: Vec<u32>| IlmRoute {
             label,
             hops: vec![hop("10.0.0.2", 4, out)],
+            sid: None,
         };
         assert!(check_ilm(&bad(3, vec![])).is_err());
         assert!(check_ilm(&bad(16001, vec![3])).is_err());

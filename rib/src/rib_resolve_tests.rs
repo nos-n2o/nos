@@ -32,6 +32,7 @@ fn entry(prefix: &str, hops: Vec<NextHop>, source: RouteSource) -> RibEntry {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -84,7 +85,7 @@ fn a_loopback_next_hop_resolves_through_its_ecmp_cover() {
             hop("10.50.0.4", Some(3), &[16080], None)
         ]
     );
-    assert_eq!(k.via, vec![ip("203.0.113.80")]);
+    assert_eq!(k.via, vec![(ip("203.0.113.80"), vec![])]);
     // The raw entry stays as it is (`show route`, redistribution).
     assert!(rib.best_route(&net("198.51.100.0/24")).is_none());
 }
@@ -136,7 +137,7 @@ fn an_ipv6_labeled_route_over_an_ipv4_next_hop_resolves_through_the_ipv4_igp() {
         ]
     );
     assert!(k.next_hops.iter().all(|h| h.gateway.is_ipv4()));
-    assert_eq!(k.via, vec![ip("203.0.113.80")]);
+    assert_eq!(k.via, vec![(ip("203.0.113.80"), vec![])]);
     // Without a label the hops are the same IPv4 gateways: the driver, not the
     // resolution, keeps such a route out of the kernel (#623).
     let plain = rib
@@ -160,7 +161,10 @@ fn multipath_hops_over_one_cover_merge_and_sum_their_weights() {
     let k = rib.kernel_entry(&e).unwrap();
     assert_eq!(k.next_hops.len(), 2, "{:?}", k.next_hops);
     assert_eq!(k.next_hops[0].weight, None, "equal cost stays unweighted");
-    assert_eq!(k.via, vec![ip("203.0.113.80"), ip("203.0.113.81")]);
+    assert_eq!(
+        k.via,
+        vec![(ip("203.0.113.80"), vec![]), (ip("203.0.113.81"), vec![])]
+    );
     e.next_hops[0].weight = Some(2);
     e.next_hops[1].weight = Some(3);
     let k = rib.kernel_entry(&e).unwrap();
@@ -370,7 +374,7 @@ fn a_bgp_full_rebuilds_the_gateway_index() {
     rib.replace_source(RouteSource::Bgp, [bgp("10.2.0.0/16", &["10.50.0.9"])]);
     assert_eq!(
         rib.gw_index.keys().collect::<Vec<_>>(),
-        vec![&ip("10.50.0.9")]
+        vec![&(ip("10.50.0.9"), vec![])]
     );
 }
 

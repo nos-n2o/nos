@@ -13,6 +13,7 @@ pub mod push_client;
 pub mod reconcile;
 pub mod rib;
 pub mod server;
+pub mod sr_policy;
 pub mod vpn;
 pub mod vpn_client;
 

@@ -5,6 +5,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ops::RangeInclusive;
 
 use crate::consts::*;
+use crate::seg6::parse_encap_red;
 
 /// One nexthop as the kernel reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -14,6 +15,8 @@ pub struct NexthopRecord {
     pub oif: Option<u32>,
     pub onlink: bool,
     pub labels: Vec<u32>,
+    /// `SRv6` segments (`encap.red`), in travel order.
+    pub segments: Vec<Ipv6Addr>,
     /// `(nexthop id, weight)` for a group.
     pub group: Option<Vec<(u32, u16)>>,
     pub fdb: bool,
@@ -63,7 +66,7 @@ fn record(body: &[u8]) -> io::Result<NexthopRecord> {
         onlink: u32::from_ne_bytes(body[4..8].try_into().unwrap()) & RTNH_F_ONLINK != 0,
         ..Default::default()
     };
-    let mut encap_mpls = false;
+    let mut encap_type = 0;
     let mut encap: &[u8] = &[];
     for (kind, p) in attrs(&body[8..])? {
         match kind {
@@ -92,16 +95,15 @@ fn record(body: &[u8]) -> io::Result<NexthopRecord> {
             NHA_FDB => r.fdb = true,
             NHA_BLACKHOLE => r.blackhole = true,
             NHA_ENCAP_TYPE => {
-                encap_mpls =
-                    p.len() == 2 && u16::from_ne_bytes([p[0], p[1]]) == LWTUNNEL_ENCAP_MPLS;
+                encap_type = p.try_into().map_or(0, u16::from_ne_bytes);
             }
             NHA_ENCAP => encap = p,
             _ => {}
         }
     }
-    if encap_mpls {
-        for (kind, p) in attrs(encap)? {
-            if kind == MPLS_IPTUNNEL_DST {
+    for (kind, p) in attrs(encap)? {
+        match (encap_type, kind) {
+            (LWTUNNEL_ENCAP_MPLS, MPLS_IPTUNNEL_DST) => {
                 r.labels = p
                     .as_chunks::<4>()
                     .0
@@ -109,6 +111,10 @@ fn record(body: &[u8]) -> io::Result<NexthopRecord> {
                     .map(|e| u32::from_be_bytes(*e) >> 12)
                     .collect();
             }
+            (LWTUNNEL_ENCAP_SEG6, SEG6_IPTUNNEL_SRH) => {
+                r.segments = parse_encap_red(p).unwrap_or_default();
+            }
+            _ => {}
         }
     }
     Ok(r)

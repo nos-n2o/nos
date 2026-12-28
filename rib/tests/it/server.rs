@@ -22,6 +22,7 @@ fn sample_rib() -> Rib {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -37,6 +38,7 @@ fn sample_rib() -> Rib {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -51,6 +53,7 @@ fn sample_rib() -> Rib {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -402,6 +405,7 @@ async fn push_bgp_routes_full_inserts_into_shared_rib_and_applies_to_driver() {
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Full(vec![nos_proto::BgpRoute {
                 next_hop_weights: Vec::new(),
+                next_hop_colors: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -454,6 +458,7 @@ async fn push_bgp_full_past_max_frame_is_chunked_and_applied_atomically() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -479,6 +484,7 @@ async fn push_bgp_full_past_max_frame_is_chunked_and_applied_atomically() {
     let routes: Vec<BgpRoute> = (0..N)
         .map(|i| BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -549,6 +555,7 @@ async fn push_vpn_full_past_max_frame_is_chunked_and_applied_atomically() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -578,10 +585,16 @@ async fn push_vpn_full_past_max_frame_is_chunked_and_applied_atomically() {
                 srv6_sid: None,
                 pe_next_hop: v6(N + 1),
                 rd: "4294967295:65535".into(),
-                gateway: v6(N + 2),
-                interface_id: Some(7),
-                labels: vec![0x000F_FFFF; 28],
+                hop: nos_proto::NextHop {
+                    gateway: v6(N + 2),
+                    interface_id: Some(7),
+                    labels: vec![0x000F_FFFF; 28],
+                    weight: None,
+                },
             }],
+            backup: None,
+            discard: false,
+            sr_policy: Vec::new(),
         })
         .collect();
     let whole = RibRequest::PushVpnRoutes(vec![VpnRouteUpdate::Full(routes.clone())]);
@@ -597,7 +610,7 @@ async fn push_vpn_full_past_max_frame_is_chunked_and_applied_atomically() {
     assert!(frames.len() > 1);
     let (mut reader, mut writer) = connect_as(&path, "bgpd", "r1").await;
     // `ResolveNextHop`'s reply is the barrier: every earlier frame was handled.
-    let barrier = || RibRequest::ResolveNextHop { addrs: vec![] };
+    let barrier = || RibRequest::ResolveNextHop { queries: vec![] };
     for frame in frames {
         writer.feed(RibRequest::PushVpnRoutes(frame)).await.unwrap();
     }
@@ -648,6 +661,7 @@ async fn push_ospf_full_past_max_frame_is_chunked_and_applied_atomically() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -754,6 +768,7 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
     let next_hop: IpAddr = "203.0.113.1".parse().unwrap();
     let route = nos_proto::BgpRoute {
         next_hop_weights: Vec::new(),
+        next_hop_colors: Vec::new(),
         interfaces: std::collections::BTreeMap::new(),
         next_hop_labels: Vec::new(),
         tag: None,
@@ -795,6 +810,7 @@ async fn push_bgp_routes_add_only_calls_apply_delta_when_the_winner_changes() {
         .send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
                 next_hop_weights: Vec::new(),
+                next_hop_colors: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -844,6 +860,7 @@ async fn route_pushes_from_the_wrong_role_are_refused() {
             .send(RibRequest::PushBgpRoutes(vec![
                 nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
                     next_hop_weights: Vec::new(),
+                    next_hop_colors: Vec::new(),
                     interfaces: std::collections::BTreeMap::new(),
                     next_hop_labels: Vec::new(),
                     tag: None,
@@ -1096,6 +1113,7 @@ async fn bgp_pushes_are_refused_to_every_other_role() {
         w.send(RibRequest::PushBgpRoutes(vec![
             nos_proto::BgpRouteUpdate::Add(nos_proto::BgpRoute {
                 next_hop_weights: Vec::new(),
+                next_hop_colors: Vec::new(),
                 interfaces: std::collections::BTreeMap::new(),
                 next_hop_labels: Vec::new(),
                 tag: None,
@@ -1277,6 +1295,7 @@ async fn subscribe_best_streams_a_snapshot_then_deltas() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: Some(4),
         interfaces: std::collections::BTreeMap::new(),
