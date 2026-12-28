@@ -100,6 +100,18 @@ The rules are in `nos-spf`, once for the three IGPs; a daemon supplies a graph a
 - `spf/src/ti_lfa.rs`: `Planner` gives the repair of a destination: node, then link and local SRLG, then link; for a LAN the whole LAN, then our interface. `Labels.node` and `Labels.adj` turn segments into labels. One reverse Dijkstra per target and destination vertex, cached. One `Budget` per SPF run (all levels, topologies, areas) bounds the search on a large LSDB; an answer found on a used up budget is refused, because a path over the failed link may have gone unseen.
 - Each daemon builds the graph of both features in one place: `spf::Topology` in `nos-ospfd` and `nos-ospfv3d`, `spf::build` in `nos-isisd`. LAN neighbours are direct root edges.
 
+## SR policies (#2059)
+
+- Owner: the `nos-ribd` of the table. It has the routes, the ILM set of each IGP, the nexthop groups and the kernel gate; there is no new process or socket. `rib/src/sr_policy.rs` is pure: configuration, ILM set and a route lookup in, `Steering` and `SrPolicies` out.
+- A segment is resolved from the ILM set. `IlmRoute.sid` (`IlmSid`: prefix, algorithm, index, SRGB of the owner) links a label to its prefix. The stack at ingress is the ILM hop's stack, then the other segments, then the service label (RFC 9256 section 8.3). A later segment is the SRGB base of the router that pops the one before it, plus the index.
+- The labels of a flexible algorithm are in the same set, so an `algorithm` path and `on-demand` need nothing more from an IGP.
+- `nos-bgpd` sends the colours of each path (`BgpRoute.next_hop_colors`, `NextHopQuery.colors`) and decides nothing. It leaves out the colours that a peer may not use (`color-steering`).
+- Kernel: a coloured or recursive route has the group key of #2071 with the colours added (gateways and colours), so one change of a policy is one group replace. Details: [RIB internals](../internals/rib.md#sr-policies-and-colour-steering-2059).
+- Binding SID: one more ILM owner, installed last; a label that another owner has stays with that owner (log `binding sid is another source's label, not installed`, evt `sr-binding-sid-conflict`). `AF_MPLS` takes no weights and no nexthop id, so each hop is repeated by its reduced weight, at most 32 hops.
+- SRv6: `sr_policy::pack` builds the carriers. A segment list travels in `NextHop.labels` in the coded form of `nos_proto::srv6_labels`.
+- The candidate paths are compared by RFC 9256 section 2.9 with their Protocol-Origin, so a BGP source (SAFI 73, #2061) needs no change here.
+- e2e: `sr-policy`, `srv6-usid`.
+
 ## Not here
 
-SR-MS (mapping server), transit (ILM) protection, TI-LFA for a flexible algorithm, SRLG exclusion in a flexible algorithm. TI-LFA (ingress, algorithm 0) and flexible algorithms (RFC 9350, ILM only) are built for OSPFv2, OSPFv3 and IS-IS. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.
+SR-MS (mapping server), transit (ILM) protection (a segment of an SR policy is not protected in the middle of the path), TI-LFA for a flexible algorithm, SRLG exclusion in a flexible algorithm. TI-LFA (ingress, algorithm 0) and flexible algorithms (RFC 9350, ILM only) are built for OSPFv2, OSPFv3 and IS-IS. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.

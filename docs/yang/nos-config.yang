@@ -453,6 +453,10 @@ module nos-config {
         type boolean;
         description "Keep the peer-group's received routes so import-policy changes apply without a reset.";
       }
+      leaf color_steering {
+        type boolean;
+        description "Let the colors of an eBGP peer steer its routes onto SR policies.";
+      }
       leaf graceful_shutdown {
         type boolean;
         description "Drain traffic from this router before maintenance (RFC 8326).";
@@ -1149,6 +1153,103 @@ module nos-config {
       leaf port {
         type uint16;
         description "Serve gNMI on an address inside this routing table.";
+      }
+    }
+    container segment_routing {
+      description "Configure the SR policies of the table (RFC 9256).";
+      list segment_lists {
+        key "name";
+        description "Define a segment list.";
+        leaf name {
+          type string;
+        }
+        list segments {
+          key "seq";
+          description "Add a segment to the list, by number.";
+          leaf seq {
+            type uint32;
+          }
+          leaf prefix {
+            type inet:ip-address;
+            description "Go through the router that owns this address (its Prefix-SID).";
+          }
+          leaf algorithm {
+            type uint8;
+            description "Use the Prefix-SID of a flexible algorithm for `prefix`.";
+          }
+          leaf label {
+            type uint32;
+            description "Push a raw MPLS label.";
+          }
+          leaf sid {
+            type inet:ip-address;
+            description "Go through a full SRv6 SID, as a segment of its own.";
+          }
+          leaf usid {
+            type inet:ip-address;
+            description "Go through a compressed SRv6 SID (uN, uA or uDT46).";
+          }
+        }
+        leaf usid_block_length {
+          type uint8;
+          description "Set the length of the locator block of the list's `usid` entries.";
+        }
+      }
+      list policies {
+        key "name";
+        description "Define an SR policy.";
+        leaf name {
+          type string;
+        }
+        leaf color {
+          type uint32;
+          description "Set the color of the policy.";
+        }
+        leaf endpoint {
+          type inet:ip-address;
+          description "Set the endpoint of the policy.";
+        }
+        leaf binding_sid {
+          type uint32;
+          description "Set an MPLS label that steers onto the policy.";
+        }
+        leaf drop_upon_invalid {
+          type boolean;
+          description "Drop the traffic while no candidate path is valid.";
+        }
+        list candidate_paths {
+          key "preference";
+          description "Add a candidate path, by preference.";
+          leaf preference {
+            type uint32;
+          }
+          list segment_lists {
+            key "name";
+            description "Use a segment list in the candidate path.";
+            leaf name {
+              type string;
+            }
+            leaf weight {
+              type uint32;
+              description "Set the share of the traffic of the segment list.";
+            }
+          }
+          leaf algorithm {
+            type uint8;
+            description "Follow the endpoint's Prefix-SID of an algorithm.";
+          }
+        }
+      }
+      list on_demand {
+        key "color";
+        description "Steer every next hop with this color onto an algorithm.";
+        leaf color {
+          type uint32;
+        }
+        leaf algorithm {
+          type uint8;
+          description "Set the algorithm of the on-demand color.";
+        }
       }
     }
   }

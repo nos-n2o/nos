@@ -115,6 +115,8 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show dhcp-relay` | any | Show the DHCP relay counters per link. |
 | `show ntp` | any | Show the NTP/NTS time status. |
 | `show sflow` | any | Show the sFlow agent status. |
+| `show segment-routing policy` | any | Show the segment routing policies of every routing table. |
+| `show segment-routing policy table <table>` | any | Show the segment routing policies of one routing table. |
 | `show qos` | any | Show the egress QoS of every interface with a qos-profile. |
 | `show qos interface <name>` | any | Show the egress QoS of one interface. |
 | `show macsec` | any | Show every MACsec link. |

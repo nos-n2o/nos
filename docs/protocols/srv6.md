@@ -7,10 +7,11 @@ NOS forwards VPN traffic with IPv6 Segment Routing instead of MPLS. A PE owns a 
 - Locators per routing table, each `standard` (RFC 8986) or `usid` (NEXT-C-SID, RFC 9800), for algorithm 0 or a flexible algorithm (128 to 255).
 - SIDs: `End`, one static `End.X` for each configured neighbour, and `End.DT46` for each VRF.
 - BGP L3VPN (VPNv4 and VPNv6) over SRv6: the SID travels in the BGP Prefix-SID attribute (type 40) as an SRv6 L3 Service TLV, with SID Structure. A SID that a peer transposes into the label field (RFC 9252 section 4, FRR does) is read; NOS never transposes.
-- Ingress encapsulation `H.Encaps.Red`: one segment, so the kernel adds no SRH.
+- Ingress encapsulation `H.Encaps.Red`: one segment without an SR policy, so the kernel adds no SRH.
 - IS-IS (RFC 9352): SRv6 Capabilities, locators (TLV 27, and an IPv6 reachability entry for algorithm 0), `End` SIDs and `End.X` SIDs with their SID Structure.
 - OSPFv3 (RFC 9513): Capabilities, a Locator LSA per area with the `End` SID, re-originated by an ABR, and `End.X` SIDs; see [OSPFv3](ospfv3.md#advertise-an-srv6-locator-rfc-9513).
-- Not built: packing of several uSIDs in one carrier by NOS itself, SRH or SR policy, TI-LFA over SRv6, REPLACE-C-SID, automatic `End.X` per adjacency, End.DT4 and End.DT6 as separate SIDs (End.DT46 serves both), an NSSA translation of OSPFv3 locators.
+- SR policies: segment lists of `sid` and `usid` entries, packed in carriers, steer coloured VPN routes. See [SR policies](segment-routing.md#steer-an-l3vpn).
+- Not built: TI-LFA over SRv6, REPLACE-C-SID, automatic `End.X` per adjacency, End.DT4 and End.DT6 as separate SIDs (End.DT46 serves both), an NSSA translation of OSPFv3 locators.
 
 ## Configure
 

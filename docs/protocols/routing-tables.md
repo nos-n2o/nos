@@ -377,7 +377,7 @@ NOS programs the MPLS routes itself; the host must provide the rest.
 - `net.ipv4.ip_forward=1` (and `net.ipv6.conf.all.forwarding=1` for IPv6 customers). NOS does not set it.
 - Docker's defaults do not let a container write these settings. `docker-compose.yml` makes `/proc/sys/net` writable in the router container (`security_opt`: `systempaths=unconfined` and `apparmor=unconfined`); `docker run` can do it with narrower read-only paths. See the [security warning](system.md#security-warning).
 - Set what NOS does not set (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`) with `--sysctl` (or `sysctls:` in compose). In a container without those two `security_opt` entries, set the `net.mpls` settings the same way.
-- The PEs must be directly connected or reach each other through the underlay IGP. Only the VPN label is pushed (no transport label), so the link to the next PE must be MPLS-enabled end to end.
+- The PEs must be directly connected, or reach each other through an underlay IGP with [segment routing](segment-routing.md): the PE then pushes the label of the other PE above the VPN label. Every link between them must accept MPLS.
 - If pings die after the label is popped, check `rp_filter` on the CE-facing interface: strict reverse-path filtering (`1`) drops traffic whose source is reached through the core. Use loose (`2`) or off.
 - Check it: `ip -f mpls route` lists `<label> dev <vrf device>`, and `ip route show vrf <vrf device>` lists the remote CE subnet as `encap mpls <label> via <PE> dev <core interface> onlink`.
 
