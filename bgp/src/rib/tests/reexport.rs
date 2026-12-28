@@ -40,27 +40,27 @@ fn tighten_withdraws_loosen_announces_unchanged_sends_nothing() {
     let mut rx = register_peer(&mut rib, obs, false, addr("10.0.0.253"));
     assert_eq!(announced(&recv_all(&mut rx)).len(), 2);
 
-    rib.reexport_peer(obs, deny_all_policy(), None);
+    rib.reexport_peer(obs, deny_all_policy(), None, None);
     let sent = recv_all(&mut rx);
     assert_eq!(withdrawn(&sent).len(), 2);
     assert_eq!(announced(&sent).len(), 0);
 
     // Same policy again: nothing was sent, nothing to withdraw.
-    rib.reexport_peer(obs, deny_all_policy(), None);
+    rib.reexport_peer(obs, deny_all_policy(), None, None);
     assert_eq!(recv_all(&mut rx).len(), 0);
 
-    rib.reexport_peer(obs, accept_all_policy(), None);
+    rib.reexport_peer(obs, accept_all_policy(), None, None);
     assert_eq!(announced(&recv_all(&mut rx)).len(), 2);
 
     // An equivalent policy: identical advertisements are not re-sent.
-    rib.reexport_peer(obs, accept_all_policy(), None);
+    rib.reexport_peer(obs, accept_all_policy(), None, None);
     assert_eq!(recv_all(&mut rx).len(), 0);
 }
 
 #[test]
 fn a_peer_not_established_is_ignored() {
     let mut rib = new_rib(65000);
-    rib.reexport_peer(addr("10.0.0.9"), deny_all_policy(), None);
+    rib.reexport_peer(addr("10.0.0.9"), deny_all_policy(), None, None);
 }
 
 #[test]
@@ -79,9 +79,9 @@ fn add_path_peer_gives_up_the_refused_paths() {
     );
     assert_eq!(announced(&recv_all(&mut rx)).len(), 2);
 
-    rib.reexport_peer(obs, deny_all_policy(), None);
+    rib.reexport_peer(obs, deny_all_policy(), None, None);
     assert_eq!(withdrawn(&recv_all(&mut rx)).len(), 2);
 
-    rib.reexport_peer(obs, accept_all_policy(), None);
+    rib.reexport_peer(obs, accept_all_policy(), None, None);
     assert_eq!(announced(&recv_all(&mut rx)).len(), 2);
 }

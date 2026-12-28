@@ -595,6 +595,41 @@ fn evpn_local_routes_follow_membership_but_type_4_is_never_filtered() {
     );
 }
 
+/// #2057: a reflected EVPN route follows the receiver's RT membership too;
+/// a Type 4 is never held back.
+#[test]
+fn a_reflected_evpn_route_follows_membership() {
+    let mut rib = new_rib_with_identity(65000, v4("1.1.1.1"), v4("9.9.9.9"));
+    let mut src = reg(&mut rib, "10.0.0.9", true, true, rtc_afs());
+    let _ = recv_all(&mut src);
+    let mut obs = reg(&mut rib, EBGP, true, true, rtc_afs());
+    let _ = recv_all(&mut obs);
+    let rd = [0, 0, 0xfd, 0xe8, 0, 0, 0, 1];
+    let imet = EvpnNlri::InclusiveMulticast {
+        rd,
+        tag: 0,
+        origin: addr("192.0.2.9"),
+    };
+    let mut u = evpn_reach(vec![imet], vec![]);
+    u.attributes.as_mut().unwrap().extended_communities = vec![RT];
+    rib.handle_update(
+        addr("10.0.0.9"),
+        true,
+        v4("10.0.0.9"),
+        &u,
+        &nos_rpl::ACCEPT_ALL,
+    );
+    let evpns = |rx: &mut mpsc::Receiver<OutboundUpdate>| {
+        recv_all(rx)
+            .iter()
+            .filter(|u| matches!(u, OutboundUpdate::AnnounceEvpn(_)))
+            .count()
+    };
+    assert_eq!(evpns(&mut obs), 0, "no membership, nothing");
+    feed_rtc(&mut rib, vec![exact(RT)]);
+    assert_eq!(evpns(&mut obs), 1);
+}
+
 #[test]
 fn the_max_prefix_count_includes_membership() {
     let (mut rib, _rx) = setup();
@@ -897,4 +932,41 @@ fn rtc_gates_each_add_path_copy_on_its_own_rts() {
         })
         .collect();
     assert_eq!(got, [Some(1)]);
+}
+
+/// #2057: the origin AS of the membership we originate follows a live change
+/// of ASN (or confederation id): the old key is withdrawn, the new one sent.
+/// Left stale, two PEs that took new AS numbers kept originating the same
+/// `{old AS, RT}` key and the spine could not tell them apart.
+#[test]
+fn an_asn_change_reoriginates_the_membership_under_the_new_origin_as() {
+    let (mut rib, mut rx) = setup();
+    rib.set_rtc_membership(std::collections::BTreeSet::from([RT]));
+    let sent = |rx: &mut mpsc::Receiver<OutboundUpdate>| -> Vec<(bool, u32)> {
+        rtcs(rx)
+            .into_iter()
+            .map(|u| match u {
+                OutboundUpdate::AnnounceRtc(a) => (true, a.key.origin_as),
+                OutboundUpdate::WithdrawRtc(k) => (false, k.origin_as),
+                _ => unreachable!(),
+            })
+            .collect()
+    };
+    assert_eq!(sent(&mut rx[1]), vec![(true, 65000)]);
+    rib.set_local_identity(65010, v4("1.1.1.1"), v4("1.1.1.1"));
+    let got = sent(&mut rx[1]);
+    assert!(
+        got.contains(&(false, 65000)) && got.contains(&(true, 65010)),
+        "{got:?}"
+    );
+    // The same identity again changes nothing.
+    rib.set_local_identity(65010, v4("1.1.1.1"), v4("1.1.1.1"));
+    assert_eq!(sent(&mut rx[1]), vec![]);
+    // A confederation identifier is the origin AS too.
+    rib.set_confederation(Some(65099));
+    let got = sent(&mut rx[1]);
+    assert!(
+        got.contains(&(false, 65010)) && got.contains(&(true, 65099)),
+        "{got:?}"
+    );
 }

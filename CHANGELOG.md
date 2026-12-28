@@ -21,6 +21,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **OSPF flood counters**: `show ospf interface` and `show ospfv3 interface` (and `GET /v1/ospf/interfaces`, `/v1/ospfv3/interfaces`) list `lsu_floods` and `lsas_flooded`, monotonic counts of the LSU flood operations a link sent and the LSAs they carried (#2035).
 - **`GET /v1/events`**: a typed, ordered event stream (Server-Sent Events, `id:` = `seq`, resume with `Last-Event-ID` or `?after=`; `?source=`, `?kind=`). It starts with config commits, daemon start-up, BGP session changes and the BGP send-hold timer; a lost event is reported as `Dropped` or `Lagged`, never silent (#2035). Bursts of kernel route changes and per-item milestones are sent in batches (`RouteChangedBatch`, `evt_key`): a 75,000-route install is a few hundred events and none is shed.
 
+- **EVPN route reflection** (#2057): a `route-reflector-client` peer-group now gets the EVPN routes of the other iBGP peers (RFC 4456: `ORIGINATOR_ID`, `CLUSTER_LIST`, next hop and every other attribute unchanged), so a NOS router can be the spine of an EVPN fabric with no domain of its own. `nos-bgpd` keeps an EVPN Loc-RIB (best copy per route key, MAC Mobility sequence first), `show bgp evpn` and `GET /v1/bgp/evpn` mark the best copy and list `as_path`, `originator_id` and `cluster_list`, and the peer-group takes `evpn-export-policy` (accept or reject, standard and large communities; changed in place). A received EVPN route crosses an eBGP session, either way, only when the destination group sets it. See [EVPN](docs/protocols/evpn-vxlan.md#route-reflection).
 - **OSPFv3 SRv6 locators** (RFC 9513): `nos-ospfv3d` advertises the `srv6-locator` of the routing tables that name the instance (Locator LSA, SRv6 Capabilities TLV, a router prefix), installs the locator routes of its neighbours and re-originates them across an ABR. See [OSPFv3](docs/protocols/ospfv3.md#advertise-an-srv6-locator-rfc-9513).
 - **`GET /v1/events` milestones**: every daemon emits `config-applied{commit}` once it reconciled a committed config, `nos-bgpd` emits `refresh-dropped{peer,afi}` when its ROUTE-REFRESH limiter drops a request, and `show bgp neighbor` (and `GET /v1/bgp/...`) lists `refresh_tokens`, the limiter tokens left (#2051)
 
@@ -34,9 +35,14 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Per-port MAC limit** is exact after one tick: a burst of new sources that overshoots `mac-limit` has its newest extra dynamic entries deleted (not for `shutdown`). See [L2 switching](docs/protocols/l2-switching.md).
 - **OSPF and OSPFv3 Loading**: a neighbor in Loading whose last requested LSA arrived by flooding from another neighbor now reaches Full; before, it stayed in Loading until the adjacency restarted.
 
+- **BGP RT-Constraint**: the membership a router originates follows a live change of its AS number or confederation identifier (the old `{AS, RT}` keys are withdrawn); before, two routers that took new AS numbers kept originating the same stale key and the spine could not tell them apart.
+- **EVPN Type 7 and 8 without their EVI-RT** are now held, shown and reflected, and withheld from `nos-fdbd` only (RFC 9251 section 9.5 binds an importing PE); before they were dropped on receipt. The log line is `evpn route kept but not imported`. A received iBGP `LOCAL_PREF` now ranks EVPN Type 5 copies (it was read as 100).
+
 ### Upgrade notes
 
 - **BGP `role` changed meaning: do this BEFORE the first start of the new version, or the router starts with a blank configuration.** Stop the router, swap every saved role in `config.yaml` and `config.yaml.bak` (`Provider` and `Customer`, `RouteServer` and `RouteServerClient`; `Peer` stays), start the new image. Steps: [`docs/upgrade.md`](docs/upgrade.md#before-you-start) (#2070).
+
+- **EVPN reflection starts on upgrade**: a router that already has `route-reflector-client` and `l2vpn-evpn` on the same peer-group now reflects EVPN routes between its iBGP peers (RFC 4456); before, it kept them to itself. Check that every client really is one, and that an EVPN route through your reflector is wanted, before upgrading.
 
 ## 0.1.0 - 2026-12-16
 

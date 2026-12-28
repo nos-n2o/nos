@@ -475,6 +475,21 @@ pub struct EvpnRouteSummary {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     #[serde(default)]
     pub tunnel_endpoint: Option<IpAddr>,
+    /// Whether this copy is the selected one for its route key (#2057): the
+    /// copy `nos-bgpd` sends on. Other copies stay visible.
+    #[serde(default)]
+    pub best: bool,
+    /// The `AS_PATH`, rendered as `show bgp` renders it (empty from iBGP).
+    #[serde(default)]
+    pub as_path: String,
+    /// RFC 4456 `ORIGINATOR_ID`, when the route was reflected.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[serde(default)]
+    pub originator_id: Option<std::net::Ipv4Addr>,
+    /// RFC 4456 `CLUSTER_LIST`, nearest reflector first.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    #[serde(default)]
+    pub cluster_list: Vec<std::net::Ipv4Addr>,
 }
 
 /// IANA well-known community names (RFC 1997, 3765, 7611, 7999, 8326, 9494), the

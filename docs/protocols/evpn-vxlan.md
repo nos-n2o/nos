@@ -532,7 +532,22 @@ For each domain with `redistribute from mac`, a router advertises:
 
 All carry the domain's export route targets and the VXLAN encapsulation community, with the tunnel address as BGP next hop. They are advertised to every peer whose peer-group has `l2vpn-evpn`.
 
-EVPN routes a router receives are used, never passed on to other peers. So EVPN does not go through a route reflector or route server built with NOS: each router must peer with every other router that has the domain, or with a reflector that is not NOS.
+Received EVPN routes are used for forwarding and, under the rules in [Route reflection](#route-reflection), passed on.
+
+### Route reflection
+
+A NOS router can be the route reflector (spine) of an EVPN fabric. It needs no broadcast domain, VNI or IP-VRF, and runs no `nos-fdbd`.
+
+- Mark the VTEPs' peer-group `route-reflector-client` and give the instance a `cluster-id` (see [Route reflection](bgp.md#route-reflection-rfc-4456)); enable `l2vpn-evpn` on it. RFC 4456 decides who gets a route: from a client to every iBGP peer, from a non-client to the clients only, never back to its source.
+- Every route type passes (1 to 8 and 10; 9 and 11 as opaque bodies) with every attribute as received, `ORIGINATOR_ID` and `CLUSTER_LIST` added. The next hop stays the VTEP, also with `next-hop self` and toward eBGP. A Type 5 with a gateway or ESI overlay index is reflected even though this router cannot resolve it. Any other unknown type is shown and logged (`evpn route type not reflected`), never passed on (RFC 7606 section 5.4).
+- Two VTEPs with two RDs are two routes: both go out. One route key (same RD) from two peers is one route: the best copy goes out (the static bit and the MAC Mobility sequence first, then the unicast decision process) and the other takes over when it is withdrawn, with no withdrawal on the wire. `show bgp evpn` marks the selected copy with `>` (`best` over REST) and prints `as-path`, `originator-id` and `cluster-list`.
+- The feed to `nos-fdbd` and `nos-ribd` is not the Loc-RIB: multihoming, aliasing, mass withdrawal and DF election need every VTEP's route, so it still reads every received copy.
+- **MAC mobility**: the reflector never changes a sequence number and never freezes a MAC it reflects. A client with two reflectors gets one route twice with the same VTEP, which is no move.
+- **RT-Constraint**: with `rtc` on, a reflected route follows the receiver's route-target membership. Types 4, 7 and 8 carry no route target and are never held back. A Type 7 or 8 without its EVI-RT is held, shown and reflected: RFC 9251 section 9.5 binds a PE that imports the segment, not a reflector; `nos-fdbd` never gets it (`evpn route kept but not imported`).
+- **Graceful restart**: a stale copy stays a candidate, so a client sees no withdrawal while its source restarts.
+- **eBGP**: a received EVPN route is passed to an eBGP peer, or from one, only when the destination peer-group sets `evpn-export-policy` (RFC 8212's idea). Local routes are sent as always. A group that sets a policy only to filter its own routes must also reject the transit routes.
+- **`evpn-export-policy`** (`set evpn-export-policy <policy>` on the peer-group; REST `…/evpn-export-policy`): accept or reject, plus standard and large communities, on local and received routes; it sees the real attributes and `this.bgp.rd`. A change is applied in place, no session reset. Type 4, 7 and 8 bypass it. Other rewrites (next hop, `AS_PATH`, `LOCAL_PREF`, `MED`) are ignored (RFC 4456 section 10).
+- Limits: no ADD-PATH for EVPN (two VTEPs that share an RD hide each other); the policy cannot rewrite attributes; a route of an unknown type other than 9 and 11 is not reflected.
 
 ### Multicast routes (RFC 9251)
 
@@ -642,7 +657,7 @@ For a segment that is attached to other routers, not this one:
 - A symmetric IRB host route or Type 5 prefix of IPv6 over IPv4 tunnel addresses is installed via the tunnel address's IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, a neighbour entry with the Router's MAC on `brv<l3-vni>`); IPv4 over IPv6 tunnel addresses is not installed. Only routers that advertise the MAC+IP route become next hops: a router that advertises just the segment's Ethernet A-D route is not used (no aliasing).
 - A Type 5 route is installed only in its interface-less form: one with a gateway IP or an ESI as overlay index (RFC 9136 §4.3) is ignored. When several routers advertise one prefix the one with the lowest tunnel address is used, unless ECMP is on (below).
 - **ECMP over several routers** (Type 5 and symmetric IRB host routes): set `maximum-paths N` on the `bgp-instance` the routing table's `evpn` names. The route then gets up to N next hops, the lowest tunnel addresses first, one per router, as one kernel nexthop group (`via <vtep> onlink dev vx<vni>`); a withdrawn router shrinks the group without removing the route. Default (unset) is 1: the lowest tunnel address only. The knob is the same BGP `maximum-paths`; `show route` prints the first next hop only, the `nos-ribd` log shows the whole group.
-- Only an inbound policy applies to EVPN routes (`evpn-import-policy`). There is no EVPN export policy, and `import-policy` and `export-policy` do not apply to EVPN routes.
+- `evpn-import-policy` filters received EVPN routes and `evpn-export-policy` the ones sent ([Route reflection](#route-reflection)); `import-policy` and `export-policy` do not apply to EVPN routes.
 - ARP and ND suppression is opt-in (`neigh-suppress`, off by default, see [ARP and ND suppression](#arp-and-nd-suppression)). It answers only for a host whose MAC+IP route was received: an unknown target is still flooded, and requests that arrive from the VXLAN side are not touched. Gratuitous ARP is not flooded into the tunnel, so a moved IP (a VRRP address) leaves remote caches stale until they expire; NOS's own VRRP sends a gratuitous ARP from the virtual MAC on takeover, which reaches the local segment only. NOS does not signal the RFC 9047 flags. ARP is proven by the `evpn-dataplane` e2e phase; IPv6 ND uses the same flag but no phase proves it.
 
 How NOS programs VXLAN devices, forwarding entries and the DF on Linux is described in [the implementation notes below](#implementation-notes-nos-fdbd).

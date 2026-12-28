@@ -96,6 +96,7 @@ async fn two_real_instances_establish_a_session() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -146,6 +147,7 @@ async fn two_real_instances_establish_a_session() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -283,6 +285,7 @@ async fn established_session_honors_configured_non_default_hold_time() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -390,6 +393,7 @@ async fn established_session_reports_status_via_peer_slot() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -529,6 +533,7 @@ async fn collision_leaves_exactly_one_side_running() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -696,6 +701,7 @@ async fn fake_evpn_peer(
             large_communities: vec![],
             ipv6_extended_communities: Vec::new(),
             pmsi: None,
+            pmsi_raw: None,
         }),
         mp_reach: vec![message::MpReachNlri {
             labeled: Vec::new(),
@@ -765,6 +771,7 @@ async fn evpn_routes_from_a_real_session_are_stored_and_cleared_on_close() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -851,7 +858,7 @@ async fn evpn_routes_from_a_real_session_are_stored_and_cleared_on_close() {
     let routes = guard.evpn_routes();
     assert_eq!(routes[0].0, peer_addr);
     assert_eq!(
-        routes[0].2.next_hop,
+        routes[0].2.vtep(),
         "192.0.2.2".parse::<std::net::IpAddr>().unwrap()
     );
     assert_eq!(
@@ -923,6 +930,7 @@ async fn fake_refresh_peer(stream: TcpStream, asn: u32, eorr: bool) {
                 large_communities: vec![],
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
             }),
             mp_reach: vec![],
             mp_unreach: vec![],
@@ -981,6 +989,7 @@ async fn refresh_case(stale_time: Duration, eorr: bool) -> u32 {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -1111,6 +1120,7 @@ async fn unknown_message_type_is_answered_with_bad_message_type() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,
@@ -1261,6 +1271,7 @@ async fn received_cease_counts_a_flap_and_the_notification() {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,

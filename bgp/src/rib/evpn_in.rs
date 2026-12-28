@@ -51,6 +51,9 @@ pub struct EvpnIn {
     /// `(VNI, tag, MAC)` of every Type-2 removed since `take_vanished`: the
     /// mobility entry of each must be re-elected (#1785).
     vanished: Vec<(u32, u32, [u8; 6])>,
+    /// Route keys changed since `take_touched`: the keys the EVPN Loc-RIB
+    /// must re-select (#2057), so a change costs its key, never the table.
+    touched: HashSet<EvpnNlri>,
 }
 
 impl Deref for EvpnIn {
@@ -77,6 +80,7 @@ impl EvpnIn {
     /// route (its mobility candidate may have moved).
     pub fn insert(&mut self, peer: IpAddr, key: EvpnNlri, route: EvpnRoute) -> Option<EvpnRoute> {
         let group = EvpnGroup::of(&key);
+        self.touched.insert(key.clone());
         self.groups
             .entry(group.clone())
             .or_default()
@@ -135,7 +139,24 @@ impl EvpnIn {
         v
     }
 
+    /// The route keys changed since the last call.
+    pub fn take_touched(&mut self) -> Vec<EvpnNlri> {
+        std::mem::take(&mut self.touched).into_iter().collect()
+    }
+
+    /// Every peer's copy of route key `key`, unordered.
+    pub fn copies(&self, key: &EvpnNlri) -> Vec<(IpAddr, &EvpnRoute)> {
+        self.groups
+            .get(&EvpnGroup::of(key))
+            .into_iter()
+            .flatten()
+            .filter(|(_, k)| k == key)
+            .filter_map(|(peer, k)| Some((*peer, self.peers.get(peer)?.get(k)?)))
+            .collect()
+    }
+
     fn unindex(&mut self, peer: IpAddr, key: &EvpnNlri) {
+        self.touched.insert(key.clone());
         let group = EvpnGroup::of(key);
         if let Some(members) = self.groups.get_mut(&group) {
             members.remove(&(peer, key.clone()));

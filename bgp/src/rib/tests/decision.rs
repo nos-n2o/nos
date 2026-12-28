@@ -57,6 +57,7 @@ fn higher_local_pref_wins_best_path() {
                 large_communities: Vec::new(),
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
             }),
             ..empty_update()
         },
@@ -87,6 +88,7 @@ fn higher_local_pref_wins_best_path() {
                 large_communities: Vec::new(),
                 ipv6_extended_communities: Vec::new(),
                 pmsi: None,
+                pmsi_raw: None,
             }),
             ..empty_update()
         },

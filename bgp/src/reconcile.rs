@@ -300,6 +300,10 @@ fn resolve_one(
             .flowspec_export_policy
             .as_deref()
             .map(|n| policy_cache.resolve(Some(n))),
+        evpn_export_policy: group
+            .evpn_export_policy
+            .as_deref()
+            .map(|n| policy_cache.resolve(Some(n))),
         shutdown: shutdown.or_else(|| group.shutdown.clone()),
         maximum_prefix: group.maximum_prefix,
         announce_rpki_state: group.announce_rpki_state,

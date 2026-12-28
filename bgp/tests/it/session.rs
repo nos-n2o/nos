@@ -46,6 +46,7 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         evpn_import_policy: None,
         flowspec_import_policy: None,
         flowspec_export_policy: None,
+        evpn_export_policy: None,
         enforce_first_as: true,
         flowspec_validation: nos_proto::BgpFlowspecValidation::default(),
         shutdown: None,

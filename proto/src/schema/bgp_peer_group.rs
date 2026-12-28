@@ -717,6 +717,16 @@ pub struct BgpPeerGroup {
     #[cli(topic = BgpPeerGroupEvpnImportPolicy)]
     pub evpn_import_policy: Option<String>,
 
+    /// Filter for the EVPN routes sent to this group's peers: local and
+    /// received alike (#2057). `None` sends local routes and iBGP-reflected
+    /// ones; a received route also leaves toward an eBGP peer, or arrives
+    /// from one, only when this is set. Type-4/7/8 bypass it. Only
+    /// accept/reject and standard and large communities count.
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| policy_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = BgpPeerGroupEvpnExportPolicy)]
+    pub evpn_export_policy: Option<String>,
+
     /// RFC 4271 §6.3 first-AS check: on an eBGP session, an UPDATE whose
     /// `AS_PATH` does not start with the peer's AS is treated as a withdraw.
     /// `None` is on. A `route_server_client` group is always exempt (RFC 7947
@@ -1354,6 +1364,7 @@ mod tests {
             import_policy: None,
             export_policy: None,
             evpn_import_policy: None,
+            evpn_export_policy: None,
             enforce_first_as: None,
             flowspec_validation: BgpFlowspecValidation::default(),
             flowspec_import_policy: None,

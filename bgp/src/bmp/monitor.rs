@@ -56,6 +56,7 @@ fn attributes_of(r: &RibRoute, next_hop: Ipv4Addr) -> PathAttributes {
         large_communities: r.large_communities.clone(),
         ipv6_extended_communities: Vec::new(),
         pmsi: None,
+        pmsi_raw: None,
         atomic_aggregate: r.atomic_aggregate,
         aggregator: r.aggregator,
         otc: r.otc,
@@ -94,36 +95,25 @@ fn unreach(afi: u16, safi: u8) -> MpUnreachNlri {
     }
 }
 
-/// The UPDATE announcing a stored EVPN route. The store keeps neither
-/// `ORIGIN` nor `AS_PATH`, so the PDU says IGP and an empty path.
+/// The UPDATE announcing a stored EVPN route, with the attributes it was
+/// received with (#2057).
 pub fn evpn_to_update(r: &EvpnRoute) -> UpdateMessage {
-    let pmsi = r.pmsi.filter(|_| {
+    let mut mp = reach(AFI_L2VPN, SAFI_EVPN, r.vtep());
+    mp.evpn = vec![r.nlri.clone()];
+    let mut attributes = attributes_of(&r.route, Ipv4Addr::UNSPECIFIED);
+    attributes
+        .ipv6_extended_communities
+        .clone_from(&r.ipv6_extended_communities);
+    attributes.pmsi = r.pmsi.filter(|_| {
         matches!(
             r.nlri,
             EvpnNlri::InclusiveMulticast { .. } | EvpnNlri::SPmsiAd { .. }
         )
     });
-    let mut mp = reach(AFI_L2VPN, SAFI_EVPN, r.next_hop);
-    mp.evpn = vec![r.nlri.clone()];
+    attributes.pmsi_raw.clone_from(&r.pmsi_raw);
+    attributes.unknown = r.route.unknown.clone();
     UpdateMessage {
-        attributes: Some(PathAttributes {
-            origin: crate::message::Origin::Igp,
-            as_path: crate::as_path::AsPath::default(),
-            next_hop: Ipv4Addr::UNSPECIFIED,
-            local_pref: Some(r.local_pref),
-            med: None,
-            originator_id: None,
-            cluster_list: Vec::new(),
-            communities: r.communities.clone(),
-            extended_communities: r.extended_communities.clone(),
-            large_communities: Vec::new(),
-            ipv6_extended_communities: Vec::new(),
-            pmsi,
-            atomic_aggregate: false,
-            aggregator: None,
-            otc: None,
-            unknown: std::sync::Arc::default(),
-        }),
+        attributes: Some(attributes),
         mp_reach: vec![mp],
         ..Default::default()
     }
@@ -643,24 +633,43 @@ mod tests {
 
     #[test]
     fn evpn_round_trips_with_imet_pmsi() {
-        let m = EvpnRoute {
-            nlri: mac(1),
-            next_hop: "192.0.2.9".parse().unwrap(),
-            pmsi: None,
-            extended_communities: vec![0x0002_fde8_0000_2710],
-            communities: vec![0x0001_0002],
-            local_pref: 0,
-        };
+        let mut m = EvpnRoute::test(mac(1), "192.0.2.9".parse().unwrap());
+        m.extended_communities = vec![0x0002_fde8_0000_2710];
+        m.communities = vec![0x0001_0002];
+        m.local_pref = 0;
+        m.originator_id = Some("1.1.1.1".parse().unwrap());
+        m.cluster_list = vec!["2.2.2.2".parse().unwrap()].into();
+        m.large_communities = vec![(1, 2, 3)];
+        m.as_path = std::sync::Arc::new(vec![65001].into());
         let got = back(&evpn_to_update(&m));
         assert_eq!(got.mp_reach[0].evpn, vec![mac(1)]);
-        assert_eq!(got.mp_reach[0].next_hop, m.next_hop);
+        assert_eq!(Some(got.mp_reach[0].next_hop), m.next_hop);
         let a = got.attributes.unwrap();
         assert_eq!(
-            (a.extended_communities, a.communities, a.local_pref),
+            (
+                a.extended_communities.clone(),
+                a.communities.clone(),
+                a.local_pref
+            ),
             (
                 m.extended_communities.clone(),
                 m.communities.clone(),
                 Some(0)
+            )
+        );
+        // The PDU carries what was received (#2057), not IGP and an empty path.
+        assert_eq!(
+            (
+                a.originator_id,
+                a.cluster_list,
+                a.large_communities,
+                a.as_path
+            ),
+            (
+                m.originator_id,
+                vec!["2.2.2.2".parse().unwrap()],
+                vec![(1, 2, 3)],
+                (*m.as_path).clone()
             )
         );
         let origin: IpAddr = "192.0.2.9".parse().unwrap();

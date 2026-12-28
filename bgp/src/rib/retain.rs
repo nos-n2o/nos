@@ -505,7 +505,7 @@ impl BgpRib {
         for (vni, tag, mac) in macs {
             self.mac_mobility_recheck(vni, tag, mac);
         }
-        self.settle_mobility();
+        self.settle_evpn();
         if end >= pass.keys.len() {
             ChunkOutcome::Done
         } else {
@@ -594,12 +594,12 @@ impl BgpRib {
             warn!(peer = %peer, route_type = nlri.route_type(), route = %nlri, evt = "evpn-route-rejected-by-import-policy", "evpn route rejected by import policy");
         } else {
             self.retained.take_evpn(peer, k);
-            register_mobility(&mut self.mac_mobility, &route);
+            register_mobility(&mut self.mac_mobility, &self.evpn_adj_rib_in, peer, &route);
             macs.extend(evpn_mac_key(nlri).map(|(vni, tag, mac, _)| (vni, tag, mac)));
             if let Some(h) = bmp {
                 h.evpn_post(peer, k, Some(&route));
             }
-            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.next_hop, local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
+            info!(peer = %peer, route_type = nlri.route_type(), route = %nlri, next_hop = %route.vtep(), local_pref = route.local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&route.communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
             self.evpn_adj_rib_in.insert(peer, k.clone(), route);
         }
     }

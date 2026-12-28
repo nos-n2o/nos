@@ -5,9 +5,9 @@ use super::stats::bump;
 use super::PeerStats;
 use super::{
     apply_policy, debug, family_index, info, message, otc_leak, ov_state, warn, AddressFamily, Arc,
-    BgpRib, CompiledPolicy, Damping, EvpnNlri, EvpnRoute, FlowspecKey, FlowspecRoute, GsKnobs,
-    HashMap, HashSet, Instant, IpAddr, IpNet, Ipv4Addr, MacMobility, PolicyPeer, RibRoute,
-    RouteOrigin, SmallVec, UpdateMessage, CHANGE_PENALTY, DEFAULT_LOCAL_PREF, WITHDRAW_PENALTY,
+    BgpRib, CompiledPolicy, Damping, EvpnNlri, EvpnRoute, FlowspecKey, FlowspecRoute, HashMap,
+    HashSet, Instant, IpAddr, IpNet, Ipv4Addr, MacMobility, PolicyPeer, RibRoute, RouteOrigin,
+    SmallVec, UpdateMessage, CHANGE_PENALTY, DEFAULT_LOCAL_PREF, WITHDRAW_PENALTY,
 };
 use crate::as_path::SegKind;
 use nos_proto::BgpRole::{Peer, Provider, RouteServer};
@@ -69,7 +69,7 @@ pub(super) fn evpn_rejected(
             as_path_segments: &[],
             local_pref: DEFAULT_LOCAL_PREF,
             med: None,
-            next_hop: Some(route.next_hop),
+            next_hop: Some(route.vtep()),
             learned_via_ibgp: ibgp,
             router_id: None,
             originator_id: None,
@@ -94,18 +94,40 @@ pub(super) fn evpn_rejected(
 
 /// Registers a Type-2 route's `(VNI, MAC)` as a mobility candidate (nothing
 /// for other route types).
-pub(super) fn register_mobility(mac_mobility: &mut MacMobility, route: &EvpnRoute) {
+///
+/// One PE's route reaches a client from every reflector, and a late older
+/// copy must not set the PE's sequence back (#2057): the sequence registered
+/// is the highest among the copies of `from`'s other keys and peers with the
+/// same VTEP, and this one. A copy that replaces its own earlier one
+/// (`from`, same key) is not counted: a PE that restarted may start lower.
+pub(super) fn register_mobility(
+    mac_mobility: &mut MacMobility,
+    table: &super::evpn_in::EvpnIn,
+    from: IpAddr,
+    route: &EvpnRoute,
+) {
     if let Some((vni, tag, mac, esi)) = mobility_key(&route.nlri, &route.extended_communities) {
-        let (seq, sticky) = route
-            .extended_communities
-            .iter()
-            .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
-            .unwrap_or((0, false));
+        let seq_of = |ecs: &[u64]| {
+            ecs.iter()
+                .find_map(|c| nos_proto::evpn_id::parse_mac_mobility(*c))
+                .unwrap_or((0, false))
+        };
+        let (mut seq, sticky) = seq_of(&route.extended_communities);
+        let key = route.nlri.route_key();
+        for (peer, other) in table.members(&super::EvpnGroup::Mac { tag, mac }) {
+            if (peer, other.nlri.route_key()) != (from, key.clone())
+                && other.vtep() == route.vtep()
+                && mobility_key(&other.nlri, &other.extended_communities)
+                    .is_some_and(|(v, ..)| v == vni)
+            {
+                seq = seq.max(seq_of(&other.extended_communities).0);
+            }
+        }
         mac_mobility.candidate(
             vni,
             tag,
             mac,
-            route.next_hop,
+            route.vtep(),
             esi,
             seq,
             sticky,
@@ -126,35 +148,32 @@ pub(super) fn learn_evpn(
     mac_mobility: &mut MacMobility,
     from: IpAddr,
     mp: &message::MpReachNlri,
-    extended_communities: &[u64],
-    pmsi: Option<message::Pmsi>,
+    base: &super::RibRoute,
+    attrs: &message::PathAttributes,
     ctx: Option<(&CompiledPolicy, u32, bool)>,
-    communities: &[u32],
-    gs: Option<GsKnobs>,
     bmp: Option<&crate::bmp::Hub>,
     stats: &mut PeerStats,
 ) {
-    // RFC 8326, eBGP only (`gs` is `None` for iBGP/confed), before policy.
-    let mut communities = communities.to_vec();
-    let local_pref = if gs.is_some_and(|g| g.apply(&mut communities)) {
-        0
-    } else {
-        DEFAULT_LOCAL_PREF
-    };
+    // `base` carries RFC 8326's tag and `LOCAL_PREF` (received from iBGP, 0
+    // when demoted); the extended communities stay as received (#2057).
+    let local_pref = base.local_pref;
+    let communities = &base.communities;
     for nlri in &mp.evpn {
-        let route = EvpnRoute {
+        let mut route = EvpnRoute {
             nlri: nlri.clone(),
-            next_hop: mp.next_hop,
-            pmsi,
-            extended_communities: extended_communities.to_vec(),
-            communities: communities.clone(),
-            local_pref,
+            route: super::RibRoute {
+                next_hop: Some(mp.next_hop),
+                extended_communities: attrs.extended_communities.clone(),
+                ..base.clone()
+            },
+            pmsi: attrs.pmsi,
+            pmsi_raw: attrs.pmsi_raw.clone(),
+            ipv6_extended_communities: attrs.ipv6_extended_communities.clone(),
         };
-        // RFC 9251 §9.1/§9.5/§10: a malformed Type 6/7/8 is treated as withdrawn.
-        if let Some(reason) = nlri
-            .flags_malformed()
-            .or_else(|| nlri.ext_malformed(extended_communities))
-        {
+        // RFC 9251 §9.1/§10: a malformed Type 6/7/8 is treated as withdrawn.
+        // (§9.5's EVI-RT check applies to a PE that imports the route, not to
+        // a reflector: `evpn_select` withholds it from the feeds.)
+        if let Some(reason) = nlri.flags_malformed() {
             bump(&mut stats.tw_prefixes, 1);
             if table.remove(from, &nlri.route_key()).is_some()
                 && let Some(h) = bmp
@@ -185,12 +204,26 @@ pub(super) fn learn_evpn(
         if let Some(r) = retain.as_deref_mut() {
             r.remove(&nlri.route_key());
         }
-        register_mobility(mac_mobility, &route);
+        if !super::evpn_loc::reflectable(nlri) {
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, evt_key = "*", evt = "evpn-route-type-not-reflected", "evpn route of an unknown type is held and shown but not reflected (RFC 7606 section 5.4)");
+        }
+        // An unchanged re-announcement keeps its age (decision step 8).
+        if let Some(old) = table.get(&from).and_then(|t| t.get(&nlri.route_key())) {
+            let mut same = route.clone();
+            same.route.received_at = old.route.received_at;
+            if same == *old {
+                route = same;
+            }
+        }
+        if let Some(reason) = nlri.ext_malformed(&route.extended_communities) {
+            warn!(peer = %from, route_type = nlri.route_type(), route = %nlri, reason, evt_key = "*", evt = "evpn-route-not-imported", "evpn route kept but not imported (RFC 9251 §9.5)");
+        }
+        register_mobility(mac_mobility, table, from, &route);
         if table.insert(from, nlri.route_key(), route.clone()) != Some(route.clone()) {
             if let Some(h) = bmp {
                 h.evpn_post(from, nlri, Some(&route));
             }
-            info!(peer = %from, route_type = nlri.route_type(), route = %nlri, next_hop = %mp.next_hop, local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(&communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
+            info!(peer = %from, route_type = nlri.route_type(), route = %nlri, next_hop = %mp.next_hop, local_pref, communities = %format_args!("[{}]", nos_proto::bgp::fmt_communities(communities)), evt_key = "*", evt = "evpn-route-learned", "evpn route learned");
         }
     }
 }
@@ -878,7 +911,7 @@ impl BgpRib {
                 }
             }
         }
-        self.settle_mobility();
+        self.settle_evpn();
         self.drop_labeled_of(from, update, false);
         for u in &update.mp_unreach {
             self.drop_rtcs(from, &u.rtc);
@@ -1047,14 +1080,11 @@ impl BgpRib {
                     &mut self.mac_mobility,
                     from,
                     mp,
-                    &attrs.extended_communities,
-                    attrs.pmsi,
+                    &base_route,
+                    attrs,
                     self.evpn_import
                         .get(&from)
                         .map(|p| (p.as_ref(), peer_as, remote_is_ibgp)),
-                    &attrs.communities,
-                    (!remote_is_ibgp && !from_confed)
-                        .then(|| self.gs_peers.get(&from).copied().unwrap_or_default()),
                     bmp,
                     stats,
                 );
@@ -1107,7 +1137,7 @@ impl BgpRib {
         for (vni, tag, mac) in evpn_recheck {
             self.mac_mobility_recheck(vni, tag, mac);
         }
-        self.settle_mobility();
+        self.settle_evpn();
         self.learn_rtc(update, &base_route, from);
         self.learn_vpn(update, &base_route, (from, peer_as), import_policy);
         self.learn_labeled(update, &base_route, (from, peer_as), import_policy);
@@ -1171,6 +1201,7 @@ impl BgpRib {
                 }
             }
         }
+        self.settle_evpn();
     }
 
     /// Removes path `id` of `prefix` from `peer`'s Adj-RIB-In, keeping the

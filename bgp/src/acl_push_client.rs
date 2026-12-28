@@ -499,6 +499,7 @@ mod tests {
                     vec![]
                 },
                 pmsi: None,
+                pmsi_raw: None,
                 atomic_aggregate: false,
                 aggregator: None,
                 otc: None,

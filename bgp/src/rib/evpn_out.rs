@@ -22,10 +22,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Instant;
 
 use nos_proto::fdb::AD_TAG_ES;
-use nos_proto::{AddressFamily, EvpnKey, EvpnRoute as WireRoute, EvpnUpdate, McastAttrs};
+use nos_proto::{EvpnKey, EvpnRoute as WireRoute, EvpnUpdate, McastAttrs};
 use tracing::{debug, warn};
 
-use super::{BgpRib, OutboundUpdate, PeerOutbox};
+use super::{BgpRib, EvpnRoute, OutboundUpdate, PeerOutbox};
 use crate::as_path::AsPath;
 use crate::evpn::{EvpnNlri, McastGroup};
 use crate::mac_mobility::format_mac;
@@ -46,6 +46,47 @@ pub struct AdvertisedEvpn {
     pub extended_communities: Vec<u64>,
     /// Type-3 only.
     pub pmsi: Option<Pmsi>,
+    /// The rest of a reflected route's attributes (#2057); `Default` for a
+    /// local route, which carries none.
+    pub extra: EvpnAttrs,
+}
+
+/// The attributes of an advertised EVPN route beyond `AdvertisedEvpn`'s own:
+/// a reflector passes them on as received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvpnAttrs {
+    pub origin: crate::message::Origin,
+    pub med: Option<u32>,
+    /// RFC 4456, set only when reflecting.
+    pub originator_id: Option<Ipv4Addr>,
+    pub cluster_list: Vec<Ipv4Addr>,
+    pub large_communities: Vec<(u32, u32, u32)>,
+    pub ipv6_extended_communities: Vec<[u8; 20]>,
+    /// The PMSI Tunnel attribute as received (any tunnel type), preferred
+    /// over `AdvertisedEvpn::pmsi` on the wire.
+    pub pmsi_raw: Option<bytes::Bytes>,
+    pub atomic_aggregate: bool,
+    pub aggregator: Option<crate::message::Aggregator>,
+    pub otc: Option<u32>,
+    pub unknown: std::sync::Arc<[crate::message::RawAttribute]>,
+}
+
+impl Default for EvpnAttrs {
+    fn default() -> Self {
+        Self {
+            origin: crate::message::Origin::Igp,
+            med: None,
+            originator_id: None,
+            cluster_list: Vec::new(),
+            large_communities: Vec::new(),
+            ipv6_extended_communities: Vec::new(),
+            pmsi_raw: None,
+            atomic_aggregate: false,
+            aggregator: None,
+            otc: None,
+            unknown: std::sync::Arc::default(),
+        }
+    }
 }
 
 /// Send order of local EVPN routes: Type-4 first, then Type-1, then the rest.
@@ -214,28 +255,17 @@ pub(super) fn nlri_of(r: &WireRoute) -> EvpnNlri {
     }
 }
 
-fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<AdvertisedEvpn> {
-    if !outbox.negotiated_afs.contains(&AddressFamily::L2vpnEvpn) {
-        return None;
-    }
-    // RFC 4684 filters VPN NLRI; Type-4 (ES-Import) is never held back
-    // (RFC 7432 section 7.6, #875), nor are Types 7/8, which carry no domain
-    // RT either (RFC 9251 §9.5, #1788).
-    if !matches!(
-        r.key,
-        EvpnKey::EthernetSegment { .. }
-            | EvpnKey::McastMembershipSync { .. }
-            | EvpnKey::McastLeaveSync { .. }
-    ) && outbox
-        .rtc_interest
-        .as_ref()
-        .is_some_and(|i| !i.permits(&r.ext_communities))
-    {
-        return None;
-    }
-    Some(AdvertisedEvpn {
-        nlri: nlri_of(r),
-        next_hop: r.next_hop,
+/// A local route toward a peer without an `evpn-export-policy`: the bytes
+/// of every release before reflection (#2057): the VTEP verbatim, our ASN on
+/// eBGP, `LOCAL_PREF` 100 on iBGP.
+pub(super) fn advertise_local(
+    outbox: &PeerOutbox,
+    local_asn: u32,
+    r: &EvpnRoute,
+) -> AdvertisedEvpn {
+    AdvertisedEvpn {
+        nlri: r.nlri.clone(),
+        next_hop: r.vtep(),
         // RFC 5065 §4.1, as `rib::build_advertisement`.
         as_path: if outbox.is_ibgp {
             AsPath::default()
@@ -249,13 +279,25 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
             p
         },
         local_pref: (outbox.is_ibgp || outbox.is_confed).then_some(LOCAL_PREF),
-        // EVPN bypasses export policy, so the tag is unconditional.
         communities: if outbox.gs_send && !outbox.is_ibgp && !outbox.is_confed {
             vec![crate::message::COMMUNITY_GRACEFUL_SHUTDOWN]
         } else {
             Vec::new()
         },
-        extended_communities: r.ext_communities.clone(),
+        extended_communities: r.extended_communities.clone(),
+        pmsi: r.pmsi,
+        extra: EvpnAttrs::default(),
+    }
+}
+
+/// The local route `r` as the Loc-RIB candidate it competes as.
+pub(super) fn local_evpn(r: &WireRoute) -> EvpnRoute {
+    let mut route = super::decision::redistributed_route();
+    route.next_hop = Some(r.next_hop);
+    route.extended_communities.clone_from(&r.ext_communities);
+    EvpnRoute {
+        nlri: nlri_of(r),
+        route,
         pmsi: match &r.key {
             // RFC 9625 §5.2: the S-PMSI's IR label is the domain's second
             // VNI, its tunnel endpoint our VTEP (LIR clear).
@@ -263,16 +305,11 @@ fn advertise(outbox: &PeerOutbox, local_asn: u32, r: &WireRoute) -> Option<Adver
                 vni: r.vni,
                 tunnel_ip: *origin,
             }),
-            EvpnKey::Mac { .. }
-            | EvpnKey::MacIp { .. }
-            | EvpnKey::EthernetSegment { .. }
-            | EvpnKey::EthernetAd { .. }
-            | EvpnKey::IpPrefix { .. }
-            | EvpnKey::SelectiveMulticast { .. }
-            | EvpnKey::McastMembershipSync { .. }
-            | EvpnKey::McastLeaveSync { .. } => None,
+            _ => None,
         },
-    })
+        pmsi_raw: None,
+        ipv6_extended_communities: Vec::new(),
+    }
 }
 
 /// The wire key, VNI (always 0) and ESI of a received Type 6/7/8 route.
@@ -402,9 +439,10 @@ impl BgpRib {
                     .insert(source, new.clone())
                     .unwrap_or_default();
                 for (key, r) in &old {
-                    // The ESI is part of a Type-2's wire identity, so a route
-                    // that moved onto/off a segment withdraws its old NLRI.
-                    if new.get(key).map(nlri_of) != Some(nlri_of(r)) {
+                    // A changed ESI or label is one implicit replace (the
+                    // route key is the same): only a vanished key withdraws.
+                    if new.get(key).map(|n| nlri_of(n).route_key()) != Some(nlri_of(r).route_key())
+                    {
                         self.withdraw_evpn(&nlri_of(r));
                     }
                 }
@@ -421,7 +459,8 @@ impl BgpRib {
                     .entry(source)
                     .or_default()
                     .insert(r.key.clone(), r.clone());
-                if let Some(old) = old.filter(|o| nlri_of(o) != nlri_of(&r)) {
+                if let Some(old) = old.filter(|o| nlri_of(o).route_key() != nlri_of(&r).route_key())
+                {
                     self.withdraw_evpn(&nlri_of(&old));
                 }
                 if wins {
@@ -523,7 +562,7 @@ impl BgpRib {
             .filter_map(|(_, r)| {
                 let (v, _, _, esi) = super::mobility_key(&r.nlri, &r.extended_communities)?;
                 let (seq, sticky) = seq_of(&r.extended_communities);
-                (v == vni).then_some((r.next_hop, esi, seq, sticky))
+                (v == vni).then_some((r.vtep(), esi, seq, sticky))
             })
             .collect();
         let local: Vec<WireRoute> = self
@@ -562,91 +601,59 @@ impl BgpRib {
     }
 
     /// Re-elects every Type-2 removed from the Adj-RIB-In since the last
-    /// call. Call it after any batch of removals.
-    pub(super) fn settle_mobility(&mut self) {
+    /// call, then re-selects every key that changed. Call it after any batch
+    /// of changes.
+    pub(super) fn settle_evpn(&mut self) {
         for (vni, tag, mac) in self.evpn_adj_rib_in.take_vanished() {
             self.reelect_mac(vni, tag, mac);
         }
+        // Then the Loc-RIB, for the keys that changed only (#2057).
+        for key in self.evpn_adj_rib_in.take_touched() {
+            self.select_evpn(&key);
+        }
     }
 
+    /// A local route holds its MAC: it competes in the Loc-RIB.
     fn announce_evpn(&mut self, r: &WireRoute) {
-        // Deferring (graceful restart): `announce_evpn_to` sends it after.
-        if self.deferring() {
-            return;
-        }
-        for (peer, outbox) in &self.peer_outboxes {
-            let Some(adv) = advertise(outbox, self.local_asn, r) else {
-                continue;
-            };
-            let sent = self.evpn_adj_rib_out.entry(*peer).or_default();
-            if sent.get(&adv.nlri) != Some(&adv) {
-                sent.insert(adv.nlri.clone(), adv.clone());
-                outbox.tx.send(OutboundUpdate::AnnounceEvpn(adv));
-            }
-        }
+        let route = local_evpn(r);
+        let key = route.nlri.route_key();
+        self.evpn_local_idx.insert(key.clone(), route);
+        self.select_evpn(&key);
     }
 
+    /// A local route is gone, or lost its MAC: another copy may take over.
     fn withdraw_evpn(&mut self, nlri: &EvpnNlri) {
-        if self.deferring() {
-            return;
-        }
-        for (peer, outbox) in &self.peer_outboxes {
-            if self
-                .evpn_adj_rib_out
-                .get_mut(peer)
-                .is_some_and(|sent| sent.remove(nlri).is_some())
-            {
-                outbox.tx.send(OutboundUpdate::WithdrawEvpn(nlri.clone()));
-            }
-        }
+        let key = nlri.route_key();
+        self.evpn_local_idx.remove(&key);
+        self.select_evpn(&key);
     }
 
-    /// Initial advertisement of every local EVPN route to a just-established
-    /// peer (called by `peer_established`).
+    /// Initial advertisement of the EVPN Loc-RIB to a just-established peer
+    /// (called by `peer_established`): Type 4, Type 1, then the rest.
     pub(super) fn announce_evpn_to(&mut self, peer: IpAddr) {
-        let Some(outbox) = self.peer_outboxes.get(&peer) else {
-            return;
-        };
-        let sent = self.evpn_adj_rib_out.entry(peer).or_default();
-        sent.clear();
-        let mut local: Vec<&WireRoute> =
-            self.evpn_local.values().flat_map(HashMap::values).collect();
-        local.sort_by_key(|r| evpn_send_rank(&nlri_of(r)));
-        for r in local {
-            if let Some(adv) = advertise(outbox, self.local_asn, r) {
-                sent.insert(adv.nlri.clone(), adv.clone());
-                outbox.tx.send(OutboundUpdate::AnnounceEvpn(adv));
-            }
+        self.evpn_adj_rib_out.entry(peer).or_default().clear();
+        let mut keys: Vec<EvpnNlri> = self.evpn_loc.keys().cloned().collect();
+        keys.sort_by_key(evpn_send_rank);
+        for k in keys {
+            self.sync_evpn_to(peer, &k, false);
         }
     }
 
     /// RT-Constraint membership of `peer` changed at `keys`: announce the
-    /// local routes they newly cover, withdraw those no longer wanted.
+    /// routes they newly cover, withdraw those no longer wanted.
     pub(super) fn resync_evpn(&mut self, peer: IpAddr, keys: &[super::RtcKey]) {
-        let Some(outbox) = self.peer_outboxes.get(&peer) else {
-            return;
-        };
-        let sent = self.evpn_adj_rib_out.entry(peer).or_default();
-        let mut local: Vec<&WireRoute> =
-            self.evpn_local.values().flat_map(HashMap::values).collect();
-        local.sort_by_key(|r| evpn_send_rank(&nlri_of(r)));
-        for r in local {
-            if !keys.iter().any(|k| k.covers_any(&r.ext_communities)) {
-                continue;
-            }
-            let nlri = nlri_of(r);
-            match advertise(outbox, self.local_asn, r) {
-                Some(adv) if sent.get(&nlri) != Some(&adv) => {
-                    sent.insert(nlri, adv.clone());
-                    outbox.tx.send(OutboundUpdate::AnnounceEvpn(adv));
-                }
-                Some(_) => {}
-                None => {
-                    if sent.remove(&nlri).is_some() {
-                        outbox.tx.send(OutboundUpdate::WithdrawEvpn(nlri));
-                    }
-                }
-            }
+        let mut covered: Vec<EvpnNlri> = self
+            .evpn_loc
+            .keys()
+            .filter(|k| {
+                self.evpn_best(k)
+                    .is_some_and(|r| keys.iter().any(|c| c.covers_any(&r.extended_communities)))
+            })
+            .cloned()
+            .collect();
+        covered.sort_by_key(evpn_send_rank);
+        for k in covered {
+            self.sync_evpn_to(peer, &k, false);
         }
     }
 
@@ -742,8 +749,8 @@ impl BgpRib {
         let mut best_t5: HashMap<(IpNet, u32), u32> = HashMap::new();
         for &(_, route) in &members {
             let nlri = &route.nlri;
-            if let Some((key, true)) = held(nlri, route.next_hop, &route.extended_communities) {
-                let rank = (Reverse(route.local_pref), route.next_hop);
+            if let Some((key, true)) = held(nlri, route.vtep(), &route.extended_communities) {
+                let rank = (Reverse(route.local_pref), route.vtep());
                 let best = chosen.entry(key).or_insert(rank);
                 *best = (*best).min(rank);
             }
@@ -755,8 +762,13 @@ impl BgpRib {
         let mut out = HashMap::new();
         for &(_, route) in &members {
             let nlri = &route.nlri;
-            if let Some((key, _)) = held(nlri, route.next_hop, &route.extended_communities)
-                && chosen.get(&key).map(|c| c.1) != Some(route.next_hop)
+            // RFC 9251 §9.5: a Type 7/8 without its one EVI-RT is not
+            // imported; it stays held and reflected (#2057).
+            if nlri.ext_malformed(&route.extended_communities).is_some() {
+                continue;
+            }
+            if let Some((key, _)) = held(nlri, route.vtep(), &route.extended_communities)
+                && chosen.get(&key).map(|c| c.1) != Some(route.vtep())
             {
                 continue;
             }
@@ -819,7 +831,7 @@ impl BgpRib {
                         rd: *rd,
                         esi: *esi,
                         tag: *tag,
-                        origin: route.next_hop,
+                        origin: route.vtep(),
                     },
                     if *tag == AD_TAG_ES { 0 } else { *label },
                     *esi,
@@ -873,7 +885,7 @@ impl BgpRib {
             out.entry(key.clone()).or_insert(WireRoute {
                 key,
                 vni,
-                next_hop: route.next_hop,
+                next_hop: route.vtep(),
                 ext_communities: route.extended_communities.clone(),
                 esi,
                 l3_vni,

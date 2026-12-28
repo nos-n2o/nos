@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-26 {
+  revision 2026-12-27 {
     description "Generated.";
   }
 
@@ -421,6 +421,10 @@ module nos-config {
       leaf evpn_import_policy {
         type string;
         description "Filter the EVPN routes this peer-group's peers send us through a routing policy.";
+      }
+      leaf evpn_export_policy {
+        type string;
+        description "Filter the EVPN routes we send this peer-group's peers through a routing policy.";
       }
       leaf enforce_first_as {
         type boolean;
