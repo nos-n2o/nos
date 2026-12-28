@@ -1044,12 +1044,32 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Define an SRv6 locator of the table (RFC 8986).",
             "`prefix` is the locator, `block-len` plus `node-len` its length, `function-len` \
              (default 16) and `argument-len` (default 0) the rest; the sum is at most 128. \
-             `end` installs the End SID (function 1). Locators of one table must not overlap. \
-             The table's IS-IS instance advertises the locator (RFC 9352).",
+             `end` installs the node SID. Locators of one table must not overlap. \
+             The table's IS-IS (RFC 9352) and OSPFv3 (RFC 9513) instances advertise the locator.",
+        ),
+        Topic::RoutingTableSrv6LocatorBehavior => (
+            "Choose standard SIDs or compressed ones (uSID) for the locator.",
+            "`standard` (default): End, End.X and End.DT46 (RFC 8986), a /128 each. `usid`: \
+             uN, uA and uDT46 with the NEXT-C-SID flavor (RFC 9800); needs `block-len` 32 or 48, \
+             `node-len` 16, `function-len` 16, no argument, and Linux 6.1 (6.6 for end-x).",
+        ),
+        Topic::RoutingTableSrv6LocatorAlgorithm => (
+            "Route the locator with a flexible algorithm.",
+            "0 (default) is the normal shortest path. 128-255 names a flex-algorithm of the \
+             segment-routing section of the table's IS-IS or OSPFv3 instance: only the routers \
+             that take part in it reach the locator, over the links its definition admits.",
         ),
         Topic::RoutingTableSrv6EndX => (
             "Add a static End.X SID cross-connecting to a neighbour.",
-            "One per interface of the table; `next-hop` is the neighbour's IPv6 address on it.",
+            "One per interface of the table; `next-hop` is the neighbour's IPv6 address on it. \
+             The IGP advertises the SID while its adjacency on the interface is up. A link-local \
+             next hop needs Linux 6.17.",
+        ),
+        Topic::RoutingTableSrv6EndXFunction => (
+            "Set the function number of the End.X SID.",
+            "On a usid locator it is mandatory, 57600-65023 (0xE100-0xFDFF). On a standard \
+             locator, 2-999; without it the SID follows the position of the entry in the list \
+             (from 2) and changes when an entry before it is removed.",
         ),
         Topic::StaticRoutingInstance => (
             "Create a static routing instance in the transaction if it doesn't already exist.",

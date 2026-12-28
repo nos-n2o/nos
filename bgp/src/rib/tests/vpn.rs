@@ -748,6 +748,47 @@ fn an_unfeasible_pe_is_not_imported_until_the_igp_covers_it() {
     assert_eq!(imported(&rib).len(), 2);
 }
 
+/// #2058: the SID of an `SRv6` path is whole after the function came back from
+/// the label (RFC 9252 section 4); a path without a usable SID is no MPLS path.
+#[test]
+fn an_srv6_path_is_imported_with_its_whole_sid_or_not_at_all() {
+    let sid = nos_proto::Srv6Sid {
+        sid: "fc00:0:b::".parse().unwrap(),
+        block_len: 32,
+        node_len: 16,
+        function_len: 16,
+        argument_len: 0,
+        behavior: 64,
+    };
+    // The two last bytes: transposition length and offset.
+    let update = |tail: [u8; 2]| {
+        let mut a = crate::vpn::srv6::encode(&sid);
+        let mut v = a.value.to_vec();
+        let at = v.len() - 2;
+        v[at..].copy_from_slice(&tail);
+        a.value = v.into();
+        let mut u = reach(SRC, vec![65001], vec![nlri(RD1, P, 0xE0010)]);
+        u.attributes.as_mut().unwrap().unknown = vec![a].into();
+        u
+    };
+    let (mut rib, _rx) = setup();
+    rib.set_vpn_vrfs(vrfs());
+    feed(&mut rib, SRC, false, &update([16, 48]));
+    let sids = |rib: &BgpRib| -> Vec<_> {
+        let (_, imports) = rib.vpn_import_snapshot();
+        imports
+            .unwrap()
+            .values()
+            .flat_map(HashMap::values)
+            .flat_map(|i| i.paths.iter().map(|p| p.srv6))
+            .collect()
+    };
+    let whole = Some("fc00:0:b:e001::".parse().unwrap());
+    assert!(!sids(&rib).is_empty() && sids(&rib).iter().all(|s| *s == whole));
+    feed(&mut rib, SRC, false, &update([21, 48]));
+    assert_eq!(sids(&rib), []);
+}
+
 #[test]
 fn vrf_import_waits_for_the_end_of_a_graceful_restart_deferral() {
     let (mut rib, _rx) = setup();

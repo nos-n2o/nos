@@ -26,7 +26,7 @@ use rtnetlink::{
     Handle, LinkBridge, LinkIpIp, LinkUnspec, LinkVrf, LinkVxlan, RouteMessageBuilder,
     RouteNextHopBuilder,
 };
-use tracing::{debug, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use super::mpls::{self, Mpls, Sysctl};
 use super::nexthop_groups::{GroupKey, Members, NexthopTable};
@@ -432,9 +432,12 @@ pub struct LinuxRibDriver {
     tunnels: Mutex<HashMap<u32, u32>>,
     /// Per table id: the MPLS pop route `sync_mpls` installed.
     mpls: Mutex<HashMap<u32, MplsState>>,
-    /// Per table id (the caller's): the `(table id, SID)` routes `sync_srv6`
+    /// Per table id (the caller's): the `seg6local` routes `sync_srv6`
     /// installed.
-    srv6: Mutex<HashMap<u32, Vec<(u32, Ipv6Addr)>>>,
+    srv6: Mutex<HashMap<u32, Vec<srv6::Installed>>>,
+    /// The first Linux version of each NEXT-C-SID flavor this kernel turned
+    /// out to lack (`srv6::csid_minimum_kernel`): not tried again.
+    srv6_unsupported: Mutex<HashSet<&'static str>>,
     /// The remote SIDs reachable through the main table (the kernel looks an
     /// `seg6` encapsulation's outer destination up there, not in the VRF).
     srv6_main: Mutex<HashMap<Ipv6Addr, (Ipv6Addr, u32)>>,
@@ -471,6 +474,7 @@ impl LinuxRibDriver {
             tunnels: Mutex::new(HashMap::new()),
             mpls: Mutex::new(HashMap::new()),
             srv6: Mutex::new(HashMap::new()),
+            srv6_unsupported: Mutex::new(HashSet::new()),
             srv6_main: Mutex::new(HashMap::new()),
             ilm: Mutex::new(HashMap::new()),
             sysctl: Sysctl::default(),
@@ -1962,6 +1966,7 @@ impl RibDriver for LinuxRibDriver {
             debug!(table = %table_name, "no table id allocated, nothing to tear down");
             return Ok(());
         };
+        self.sync_srv6(table_name, &[]).await?;
         self.remove_pop_route(table_name, table_id).await?;
         self.converge_ilm(table_name, &[], false).await?;
         self.reconcile_routes(table_id, &HashMap::new(), false)
@@ -2136,6 +2141,8 @@ impl RibDriver for LinuxRibDriver {
             table_registry::ensure_table_id(&self.registry_path, table_name)?
         };
         let mut want = Vec::with_capacity(sids.len());
+        // The first SID that failed; the others still go in.
+        let mut failed: Option<DriverError> = None;
         if !sids.is_empty() {
             self.sysctl.ensure_one("net/vrf/strict_mode")?;
             self.sysctl.ensure_one("net/ipv6/conf/all/seg6_enabled")?;
@@ -2143,40 +2150,13 @@ impl RibDriver for LinuxRibDriver {
                 .ensure_vrf(&table_registry::vrf_ifname(caller), caller)
                 .await?;
             for s in sids {
-                let (table, vrf) = match &s.in_table {
-                    None => (caller, own_vrf),
-                    Some(name) => {
-                        let id = table_registry::lookup_table_id(&self.registry_path, name)
-                            .ok_or_else(|| {
-                                DriverError::Other(format!("srv6: underlay table {name} not built"))
-                            })?;
-                        let vrf = self.underlay_vrf(name).await?.ok_or_else(|| {
-                            DriverError::Other(format!("srv6: underlay vrf of {name} not built"))
-                        })?;
-                        (id, vrf)
+                match self.resolve_sid(s, caller, own_vrf).await {
+                    Ok(i) => want.push(i),
+                    Err(e) => {
+                        warn!(table = %table_name, sid = %s.sid, error = %e, "srv6 sid not installable yet");
+                        failed.get_or_insert(e);
                     }
-                };
-                let (dev, action) = match &s.action {
-                    srv6::SidAction::End => (vrf, nos_nexthop::LocalAction::End),
-                    srv6::SidAction::Dt46 => {
-                        (vrf, nos_nexthop::LocalAction::EndDt46 { table: caller })
-                    }
-                    srv6::SidAction::EndX {
-                        next_hop,
-                        interface,
-                    } => {
-                        let dev = self
-                            .find_link(interface)
-                            .await?
-                            .ok_or_else(|| {
-                                DriverError::Other(format!("srv6 end-x: no interface {interface}"))
-                            })?
-                            .header
-                            .index;
-                        (dev, nos_nexthop::LocalAction::EndX { nh6: *next_hop })
-                    }
-                };
-                want.push((table, s.sid, dev, action));
+                }
             }
         }
         let old = self
@@ -2185,33 +2165,52 @@ impl RibDriver for LinuxRibDriver {
             .unwrap()
             .remove(&caller)
             .unwrap_or_default();
-        let mut kept = Vec::with_capacity(want.len());
-        for (table, sid, dev, action) in &want {
-            self.handle
-                .route()
-                .add(srv6::local_route(*sid, *table, *dev, *action))
-                .replace()
-                .execute()
-                .await
-                .inspect_err(|e| warn!(table = %table_name, %sid, error = %e, "failed to install seg6local route"))?;
-            info!(table = %table_name, %sid, action = ?action, evt = "srv6-sid-installed", "installed seg6local route");
-            kept.push((*table, *sid));
+        let mut kept: Vec<srv6::Installed> = Vec::with_capacity(want.len());
+        for i in want {
+            let (sid, len) = i.dst;
+            let needs = srv6::csid_minimum_kernel(i.action);
+            if needs.is_some_and(|v| self.srv6_unsupported.lock().unwrap().contains(v)) {
+                continue;
+            }
+            let add = self.handle.route().add(srv6::local_route(&i)).replace();
+            if let Err(e) = add.execute().await {
+                warn!(table = %table_name, %sid, error = %e, "failed to install seg6local route");
+                failed.get_or_insert(e.into());
+                continue;
+            }
+            // An older kernel drops the flavor without an error: read the
+            // route back, once per route.
+            let known = needs.is_none() || old.contains(&i);
+            let has_flavor = match known {
+                true => Ok(true),
+                false => self.csid_kept(&i).await,
+            };
+            if let Err(e) = has_flavor {
+                self.del_sid(table_name, &i).await;
+                failed.get_or_insert(e);
+                continue;
+            }
+            if let (Ok(false), Some(version)) = (has_flavor, needs) {
+                error!(table = %table_name, %sid, minimum_kernel = version, evt = "srv6-sid-failed", "the kernel has no next-c-sid flavor for this sid, not installed");
+                self.srv6_unsupported.lock().unwrap().insert(version);
+                self.del_sid(table_name, &i).await;
+                continue;
+            }
+            info!(table = %table_name, %sid, prefix_len = len, action = ?i.action, evt = "srv6-sid-installed", "installed seg6local route");
+            kept.push(i);
         }
-        for (table, sid) in old.iter().filter(|o| !kept.contains(o)) {
-            let msg = srv6::local_route(*sid, *table, 0, nos_nexthop::LocalAction::End);
-            match self.handle.route().del(msg).execute().await {
-                Ok(()) => {
-                    info!(table = %table_name, %sid, evt = "srv6-sid-removed", "removed seg6local route");
-                }
-                Err(rtnetlink::Error::NetlinkError(e))
-                    if e.raw_code() == -ESRCH || e.raw_code() == -ENOENT => {}
-                Err(e) => {
-                    warn!(table = %table_name, %sid, error = %e, "failed to remove seg6local route");
-                }
+        let same =
+            |a: &srv6::Installed, b: &srv6::Installed| (a.table_id, a.dst) == (b.table_id, b.dst);
+        for i in old {
+            if kept.iter().any(|k| same(k, &i)) {
+                continue;
+            }
+            if !self.del_sid(table_name, &i).await {
+                kept.push(i);
             }
         }
         self.srv6.lock().unwrap().insert(caller, kept);
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     async fn sync_ilm(&self, table_name: &str, routes: &[IlmRoute]) -> Result<(), DriverError> {
@@ -2221,6 +2220,96 @@ impl RibDriver for LinuxRibDriver {
 }
 
 impl LinuxRibDriver {
+    /// The kernel route of `s`, a SID of the table `caller` (its VRF device:
+    /// `own_vrf`).
+    async fn resolve_sid(
+        &self,
+        s: &srv6::LocalSid,
+        caller: u32,
+        own_vrf: u32,
+    ) -> Result<srv6::Installed, DriverError> {
+        let (table_id, vrf) = match &s.in_table {
+            None => (caller, own_vrf),
+            Some(name) => {
+                let id = table_registry::lookup_table_id(&self.registry_path, name).ok_or_else(
+                    || DriverError::Other(format!("srv6: underlay table {name} not built")),
+                )?;
+                let vrf = self.underlay_vrf(name).await?.ok_or_else(|| {
+                    DriverError::Other(format!("srv6: underlay vrf of {name} not built"))
+                })?;
+                (id, vrf)
+            }
+        };
+        let (dev, action) = match &s.action {
+            srv6::SidAction::End => (vrf, nos_nexthop::LocalAction::End { csid: s.csid }),
+            srv6::SidAction::Dt46 => (vrf, nos_nexthop::LocalAction::EndDt46 { table: caller }),
+            srv6::SidAction::EndX {
+                next_hop,
+                interface,
+            } => {
+                let link = self.find_link(interface).await?.ok_or_else(|| {
+                    DriverError::Other(format!("srv6 end-x: no interface {interface}"))
+                })?;
+                let dev = link.header.index;
+                let action = nos_nexthop::LocalAction::EndX {
+                    nh6: *next_hop,
+                    oif: dev,
+                    csid: s.csid,
+                };
+                (dev, action)
+            }
+        };
+        Ok(srv6::Installed {
+            table_id,
+            dst: (s.sid, s.prefix_len),
+            dev,
+            action,
+        })
+    }
+
+    /// Whether the kernel holds `i` with the flavor it was sent with.
+    async fn csid_kept(&self, i: &srv6::Installed) -> Result<bool, DriverError> {
+        let filter = RouteMessageBuilder::<Ipv6Addr>::new()
+            .table_id(i.table_id)
+            .build();
+        let mut dump = self.handle.route().get(filter).execute();
+        let mut kept = false;
+        while let Some(route) = dump.try_next().await? {
+            if u32::from(route.header.table) == i.table_id
+                && let Some((dst, action)) = srv6::dumped(&route)
+                && dst == i.dst
+            {
+                // Not the output interface: a kernel before 6.17 drops it.
+                kept |= srv6::csid_minimum_kernel(action).is_some();
+            }
+        }
+        Ok(kept)
+    }
+
+    /// Removes a `seg6local` route; `false` when it is still there.
+    async fn del_sid(&self, table_name: &str, i: &srv6::Installed) -> bool {
+        let sid = i.dst.0;
+        let mut msg = srv6::local_route(i);
+        // The device may be gone, and the kernel matches the metric first.
+        msg.attributes
+            .retain(|a| !matches!(a, RouteAttribute::Oif(_)));
+        match self.handle.route().del(msg).execute().await {
+            Ok(()) => {
+                info!(table = %table_name, %sid, evt = "srv6-sid-removed", "removed seg6local route");
+                true
+            }
+            Err(rtnetlink::Error::NetlinkError(e))
+                if e.raw_code() == -ESRCH || e.raw_code() == -ENOENT =>
+            {
+                true
+            }
+            Err(e) => {
+                warn!(table = %table_name, %sid, error = %e, "failed to remove seg6local route");
+                false
+            }
+        }
+    }
+
     /// The kernel looks the outer destination of an `seg6` encapsulation up
     /// in the main table, whatever the VRF of the route: a route to the SID
     /// `via` the hop is installed there (protocol 201, like the local SIDs).

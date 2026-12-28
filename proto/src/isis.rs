@@ -337,6 +337,9 @@ pub struct IsisSrSummary {
     /// Every Prefix-SID of a flexible algorithm. Appended.
     #[serde(default)]
     pub flex_sids: Vec<IsisFlexSid>,
+    /// The `SRv6` capabilities, locators and SIDs (RFC 9352). Appended.
+    #[serde(default)]
+    pub srv6: crate::Srv6Summary,
 }
 
 /// The algorithms one router takes part in (RFC 8667 section 3.2).

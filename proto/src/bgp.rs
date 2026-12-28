@@ -865,22 +865,7 @@ pub struct VpnPrefix {
     pub ext_communities: Vec<u64>,
     /// The VRF's `SRv6` service SID (RFC 9252, #1862), sent in the BGP
     /// Prefix-SID attribute; `labels` then holds implicit null.
-    pub srv6: Option<Srv6Sid>,
-}
-
-/// An `SRv6` SID with its structure (RFC 9252 section 3.2.1), in bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct Srv6Sid {
-    /// The SID.
-    pub sid: std::net::Ipv6Addr,
-    /// Locator block length.
-    pub block_len: u8,
-    /// Locator node length.
-    pub node_len: u8,
-    /// Function length.
-    pub function_len: u8,
-    /// Argument length.
-    pub argument_len: u8,
+    pub srv6: Option<crate::Srv6Sid>,
 }
 
 /// `RedistributeVpnPrefixes`' payload: `Full` on connect, then `Add`/`Remove`.

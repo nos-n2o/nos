@@ -288,6 +288,9 @@ pub struct Ospfv3SrSummary {
     pub flex_definitions: Vec<crate::ospf::SrFlexDefinition>,
     /// Every Prefix-SID of a flexible algorithm.
     pub flex_sids: Vec<Ospfv3SrFlexSid>,
+    /// The `SRv6` capabilities, locators and SIDs (RFC 9513). Appended.
+    #[serde(default)]
+    pub srv6: crate::Srv6Summary,
 }
 
 /// A Prefix-SID (RFC 8666 §5) a router advertises for one IPv6 prefix.

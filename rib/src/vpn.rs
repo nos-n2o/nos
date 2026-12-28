@@ -24,8 +24,8 @@ pub struct VrfExport {
     /// That instance's routing table: where MPLS arrives and leaves.
     pub underlay: Option<String>,
     pub label: u32,
-    /// The VRF's End.DT46 SID (#1862) when `vpn.srv6_locator` is set: the
-    /// locator's function number is the allocated `label`.
+    /// The VRF's End.DT46 or uDT46 SID (#1862, #2058) when
+    /// `vpn.srv6_locator` is set (`Srv6Locator::vrf_sid`).
     pub srv6: Option<nos_proto::Srv6Sid>,
 }
 
@@ -46,11 +46,14 @@ pub fn locator<'a>(
 /// What `table` needs before it can export: `None` without a `vpn.rd` and
 /// `vpn.bgp_instance` (commit validation guarantees a parsable RD). The
 /// explicit `vpn.label` wins; otherwise `allocate` is asked, with every
-/// explicit label of the config to stay clear of. `Err` is the allocator's.
+/// explicit label of the config to stay clear of; `table_id` gives the
+/// table's kernel table ID, asked for with a uSID locator only. `Err` is
+/// theirs.
 pub fn resolve<E>(
     cfg: &Config,
     table: &str,
     allocate: impl FnOnce(&HashSet<u32>) -> Result<u32, E>,
+    table_id: impl FnOnce() -> Result<u32, E>,
 ) -> Result<Option<VrfExport>, E> {
     let Some(v) = cfg
         .routing_tables
@@ -75,19 +78,20 @@ pub fn resolve<E>(
         allocate(&reserved)?
     };
     // ponytail: the function number is the VRF's allocated label (stable,
-    // never freed); it must fit `function-len`, else the export is refused.
+    // never freed), or its table ID on a uSID locator; it must fit
+    // `function-len`, else the export is refused.
     let srv6 = match v.srv6_locator.as_deref() {
         Some(name) => {
-            let loc = locator(cfg, bgp_instance, name);
-            let sid = loc.and_then(|l| Some((l, l.sid(label)?)));
-            match sid {
-                Some((l, sid)) => Some(nos_proto::Srv6Sid {
-                    sid,
-                    block_len: l.block_len,
-                    node_len: l.node_len,
-                    function_len: l.function_bits(),
-                    argument_len: l.argument_bits(),
-                }),
+            let Some(loc) = locator(cfg, bgp_instance, name) else {
+                return Ok(None);
+            };
+            let table_id = if loc.behavior == nos_proto::Srv6LocatorBehavior::Usid {
+                table_id()?
+            } else {
+                0
+            };
+            match loc.vrf_sid(label, table_id) {
+                Some(s) => Some(s.sid),
                 None => return Ok(None),
             }
         }
@@ -171,7 +175,12 @@ mod tests {
 
     #[test]
     fn resolve_uses_the_explicit_label_or_allocates_clear_of_every_explicit_one() {
-        let got: R = resolve(&cfg(Some(77), Some("65000:1")), "red", |_| panic!());
+        let got: R = resolve(
+            &cfg(Some(77), Some("65000:1")),
+            "red",
+            |_| panic!(),
+            || panic!(),
+        );
         let got = got.unwrap().unwrap();
         assert_eq!(got.label, 77);
         assert_eq!(got.rd, parse_rd("65000:1").unwrap());
@@ -179,13 +188,14 @@ mod tests {
         assert_eq!(got.soo, parse_soo("65001:77"));
         assert_eq!(got.bgp_instance, "core");
         assert_eq!(got.underlay, None, "no such instance in the config");
-        let got: R = resolve(&cfg(None, Some("65000:1")), "red", |reserved| {
+        let clear = |reserved: &HashSet<u32>| {
             assert!(reserved.contains(&1000));
             Ok(1001)
-        });
+        };
+        let got: R = resolve(&cfg(None, Some("65000:1")), "red", clear, || panic!());
         assert_eq!(got.unwrap().unwrap().label, 1001);
         assert_eq!(
-            resolve(&cfg(None, Some("65000:1")), "red", |_| Err(())),
+            resolve(&cfg(None, Some("65000:1")), "red", |_| Err(()), || panic!()),
             Err(())
         );
     }
@@ -206,7 +216,7 @@ mod tests {
             }],
             ..RoutingTable::default()
         });
-        let got: R = resolve(&c, "red", |_| Ok(1000));
+        let got: R = resolve(&c, "red", |_| Ok(1000), || panic!());
         let v = got.unwrap().unwrap();
         let s = v.srv6.unwrap();
         assert_eq!(s.sid.to_string(), "fc00:0:1:3e8::");
@@ -231,17 +241,38 @@ mod tests {
         assert_eq!(out[0].labels, vec![3], "implicit null beside the SID");
         // A locator that does not exist withholds the export.
         c.routing_tables[0].vpn.srv6_locator = Some("nope".into());
-        let none: R = resolve(&c, "red", |_| Ok(1000));
+        let none: R = resolve(&c, "red", |_| Ok(1000), || panic!());
         assert_eq!(none, Ok(None));
+        // A uSID locator: the table ID in the local ID block, whatever the label.
+        c.routing_tables[0].vpn.srv6_locator = Some("loc1".into());
+        c.routing_tables[2].srv6_locators[0].behavior = nos_proto::Srv6LocatorBehavior::Usid;
+        let got: R = resolve(&c, "red", |_| Ok(1000), || Ok(101));
+        let s = got.unwrap().unwrap().srv6.unwrap();
+        assert_eq!(
+            (s.sid.to_string().as_str(), s.behavior),
+            ("fc00:0:1:e065::", 64)
+        );
+        let failed: R = resolve(&c, "red", |_| Ok(1000), || Err(()));
+        assert_eq!(failed, Err(()));
     }
 
     #[test]
     fn resolve_is_idle_without_rd_instance_or_table() {
-        let none: R = resolve(&cfg(None, None), "red", |_| panic!());
+        let none: R = resolve(&cfg(None, None), "red", |_| panic!(), || panic!());
         assert_eq!(none, Ok(None));
-        let none: R = resolve(&cfg(None, Some("65000:1")), "blue", |_| panic!());
+        let none: R = resolve(
+            &cfg(None, Some("65000:1")),
+            "blue",
+            |_| panic!(),
+            || panic!(),
+        );
         assert_eq!(none, Ok(None), "no rd, no bgp instance");
-        let none: R = resolve(&cfg(None, Some("65000:1")), "green", |_| panic!());
+        let none: R = resolve(
+            &cfg(None, Some("65000:1")),
+            "green",
+            |_| panic!(),
+            || panic!(),
+        );
         assert_eq!(none, Ok(None));
     }
 

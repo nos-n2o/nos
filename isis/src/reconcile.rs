@@ -73,7 +73,7 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
             .routing_tables
             .iter()
             .filter(|t| t.isis_instance.as_deref() == Some(instance))
-            .flat_map(|t| t.srv6_locators.iter().map(|l| l.prefix))
+            .flat_map(|t| t.srv6_locators.iter().cloned())
             .collect(),
     })
 }

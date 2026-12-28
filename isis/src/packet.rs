@@ -11,7 +11,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
-use nos_proto::{IsisLevel, IsisThreeWay};
+use nos_proto::{IsisLevel, IsisThreeWay, Srv6Sid};
 use nos_spf::flex::{self, Fad, LinkAttrs};
 
 /// Intradomain Routeing Protocol Discriminator: the NLPID of IS-IS
@@ -63,6 +63,8 @@ pub mod tlv_type {
     pub const AUTHENTICATION: u8 = 10;
     /// Extended IS Reachability (RFC 5305).
     pub const EXTENDED_IS_REACH: u8 = 22;
+    /// `SRv6` Locator (RFC 9352 section 7.1).
+    pub const SRV6_LOCATOR: u8 = 27;
     /// BFD-Enabled (RFC 6213 section 2).
     pub const BFD_ENABLED: u8 = 148;
     /// Restart (RFC 8706 section 3.2).
@@ -225,6 +227,153 @@ pub struct IpReach6 {
     pub prefix: Ipv6Net,
     /// The raw sub-TLVs.
     pub sub_tlvs: Vec<u8>,
+}
+
+/// One locator of an `SRv6` Locator TLV (RFC 9352 section 7.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Srv6Loc {
+    /// 32-bit metric.
+    pub metric: u32,
+    /// The flags ([`srv6::LOC_D`]).
+    pub flags: u8,
+    /// The algorithm that computes the path to it.
+    pub algorithm: u8,
+    /// The locator, host bits cleared.
+    pub prefix: Ipv6Net,
+    /// The raw sub-TLVs ([`end_sids`]).
+    pub sub_tlvs: Vec<u8>,
+}
+
+/// RFC 9352 sub-TLV and flag numbers.
+pub mod srv6 {
+    /// `SRv6` End SID, in a locator (section 7.2).
+    pub const SUB_END_SID: u8 = 5;
+    /// `SRv6` Capabilities, in a TLV 242 (section 2).
+    pub const SUB_CAPABILITIES: u8 = 25;
+    /// `SRv6` End.X SID, in a TLV 22 or 222 entry (section 8.1).
+    pub const SUB_END_X: u8 = 43;
+    /// `SRv6` LAN End.X SID (section 8.2).
+    pub const SUB_LAN_END_X: u8 = 44;
+    /// `SRv6` SID Structure sub-sub-TLV (section 9).
+    pub const SUBSUB_STRUCTURE: u8 = 1;
+    /// IPv6 TE Router ID (RFC 5316 section 3.1), in a TLV 242 whose router
+    /// ID is 0.0.0.0.
+    pub const SUB_IPV6_TE_ROUTER_ID: u8 = 12;
+    /// Locator flag: leaked down.
+    pub const LOC_D: u8 = 0x80;
+}
+
+/// Appends the behavior-independent tail of an `SRv6` SID sub-TLV: the
+/// length of the sub-sub-TLVs and the SID structure.
+fn put_structure(out: &mut Vec<u8>, sid: &Srv6Sid) {
+    out.push(6);
+    put_sub(out, srv6::SUBSUB_STRUCTURE, &sid.structure());
+}
+
+/// Reads `behavior, SID, sub-sub-TLV length, sub-sub-TLVs`. A structure over
+/// 128 bits is ignored; two of them make the SID ignored (section 9).
+fn read_sid(v: &[u8]) -> Option<Srv6Sid> {
+    let (head, rest) = v.split_first_chunk::<18>()?;
+    let mut octets = [0u8; 16];
+    octets.copy_from_slice(&head[2..]);
+    let (&len, rest) = rest.split_first()?;
+    let mut structures = sub_tlvs(rest.get(..usize::from(len))?)
+        .filter(|(t, _)| *t == srv6::SUBSUB_STRUCTURE)
+        .map(|(_, v)| v);
+    let structure = structures.next();
+    if structures.next().is_some() {
+        return None;
+    }
+    let [block_len, node_len, function_len, argument_len] = structure
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .filter(|s| s.iter().map(|&b| u16::from(b)).sum::<u16>() <= 128)
+        .unwrap_or_default();
+    Some(Srv6Sid {
+        sid: Ipv6Addr::from(octets),
+        block_len,
+        node_len,
+        function_len,
+        argument_len,
+        behavior: u16::from_be_bytes([head[0], head[1]]),
+    })
+}
+
+/// The `SRv6` End SID sub-TLV of `sid`, for a locator's `sub_tlvs`.
+#[must_use]
+pub fn encode_end_sid(sid: &Srv6Sid) -> Vec<u8> {
+    let mut v = vec![0];
+    v.extend_from_slice(&sid.behavior.to_be_bytes());
+    v.extend_from_slice(&sid.sid.octets());
+    put_structure(&mut v, sid);
+    let mut out = Vec::new();
+    put_sub(&mut out, srv6::SUB_END_SID, &v);
+    out
+}
+
+/// The End SIDs of a locator; one outside its prefix is ignored (section 7.2).
+#[must_use]
+pub fn end_sids(l: &Srv6Loc) -> Vec<Srv6Sid> {
+    sub_tlvs(&l.sub_tlvs)
+        .filter(|(t, _)| *t == srv6::SUB_END_SID)
+        .filter_map(|(_, v)| read_sid(v.get(1..)?))
+        .filter(|s| l.prefix.contains(&s.sid))
+        .collect()
+}
+
+/// An `SRv6` End.X SID or, with `neighbor`, a LAN End.X SID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndX {
+    /// The LAN neighbor (LAN End.X SID only).
+    pub neighbor: Option<SystemId>,
+    /// The algorithm of its locator.
+    pub algorithm: u8,
+    /// The SID.
+    pub sid: Srv6Sid,
+}
+
+impl EndX {
+    /// The sub-TLV bytes (43, or 44 with a neighbor): flags and weight 0.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        if let Some(n) = self.neighbor {
+            v.extend_from_slice(&n.0);
+        }
+        v.extend_from_slice(&[0, self.algorithm, 0]);
+        v.extend_from_slice(&self.sid.behavior.to_be_bytes());
+        v.extend_from_slice(&self.sid.sid.octets());
+        put_structure(&mut v, &self.sid);
+        let ty = if self.neighbor.is_some() {
+            srv6::SUB_LAN_END_X
+        } else {
+            srv6::SUB_END_X
+        };
+        let mut out = Vec::new();
+        put_sub(&mut out, ty, &v);
+        out
+    }
+}
+
+/// The End.X and LAN End.X SIDs in the raw sub-TLVs of a TLV 22/222 entry.
+#[must_use]
+pub fn end_xs(sub: &[u8]) -> Vec<EndX> {
+    sub_tlvs(sub)
+        .filter_map(|(t, v)| {
+            let (neighbor, rest) = match t {
+                srv6::SUB_END_X => (None, v),
+                srv6::SUB_LAN_END_X => {
+                    let (id, rest) = v.split_first_chunk::<ID_LEN>()?;
+                    (Some(SystemId(*id)), rest)
+                }
+                _ => return None,
+            };
+            Some(EndX {
+                neighbor,
+                algorithm: *rest.get(1)?,
+                sid: read_sid(rest.get(3..)?)?,
+            })
+        })
+        .collect()
 }
 
 /// RFC 5303 section 3.1 Point-to-point Three-Way Adjacency TLV.
@@ -733,6 +882,39 @@ pub struct SrCapabilities {
 }
 
 impl RouterCap {
+    /// Adds the `SRv6` Capabilities sub-TLV (RFC 9352 section 2), no flag set.
+    pub fn add_srv6(&mut self) {
+        put_sub(&mut self.sub_tlvs, srv6::SUB_CAPABILITIES, &[0, 0]);
+    }
+
+    /// Adds the IPv6 TE Router ID, which RFC 7981 section 2 wants beside a
+    /// router ID of 0.0.0.0.
+    pub fn add_ipv6_router_id(&mut self, id: Ipv6Addr) {
+        put_sub(
+            &mut self.sub_tlvs,
+            srv6::SUB_IPV6_TE_ROUTER_ID,
+            &id.octets(),
+        );
+    }
+
+    /// Whether the router announces the `SRv6` capability.
+    #[must_use]
+    pub fn srv6(&self) -> bool {
+        sub_tlvs(&self.sub_tlvs).any(|(t, v)| t == srv6::SUB_CAPABILITIES && v.len() >= 2)
+    }
+
+    /// A TLV 242 with SR-Algorithm only: algorithm 0, no SR-MPLS.
+    #[must_use]
+    pub fn algorithm_0(router_id: Ipv4Addr) -> Self {
+        let mut sub_tlvs = Vec::new();
+        put_sub(&mut sub_tlvs, sr::SUB_SR_ALGORITHM, &[0]);
+        Self {
+            router_id,
+            flags: 0,
+            sub_tlvs,
+        }
+    }
+
     /// A TLV 242 carrying SR-Capabilities (one SRGB) and SR-Algorithm.
     #[must_use]
     pub fn sr(router_id: Ipv4Addr, flags: u8, caps: &SrCapabilities, algorithms: &[u8]) -> Self {
@@ -881,6 +1063,8 @@ pub enum Tlv {
     Authentication(AuthTlv),
     /// TLV 22: extended IS reachability.
     ExtendedIsReach(Vec<IsReach>),
+    /// TLV 27: `SRv6` locators (MT ID, entries).
+    Srv6Locator(u16, Vec<Srv6Loc>),
     /// TLV 148: BFD-Enabled `(MT ID, NLPID)` pairs.
     BfdEnabled(Vec<(u16, u8)>),
     /// TLV 211: restart.
@@ -1176,6 +1360,32 @@ fn decode_ip_reach6(v: &[u8]) -> Option<Vec<IpReach6>> {
     Some(out)
 }
 
+/// TLV 27 entries (RFC 9352 section 7.1).
+fn decode_srv6_locators(v: &[u8]) -> Option<Vec<Srv6Loc>> {
+    let mut r = Reader { b: v, at: 0 };
+    let mut out = Vec::new();
+    while r.at < v.len() {
+        let metric = r.u32().ok()?;
+        let (flags, algorithm) = (r.u8().ok()?, r.u8().ok()?);
+        let len = r.u8().ok()?;
+        if !(1..=128).contains(&len) {
+            return None;
+        }
+        let pb = r.take(prefix_bytes(len)).ok()?;
+        let mut o = [0u8; 16];
+        o[..pb.len()].copy_from_slice(pb);
+        let sl = usize::from(r.u8().ok()?);
+        out.push(Srv6Loc {
+            metric,
+            flags,
+            algorithm,
+            prefix: Ipv6Net::new(Ipv6Addr::from(o), len).ok()?.trunc(),
+            sub_tlvs: r.take(sl).ok()?.to_vec(),
+        });
+    }
+    Some(out)
+}
+
 #[allow(clippy::too_many_lines)] // one arm per TLV
 fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
     Some(match ty {
@@ -1221,6 +1431,16 @@ fn decode_tlv(ty: u8, v: &[u8]) -> Option<Tlv> {
         tlv_type::MT_IS_REACH => {
             let (mt, rest) = mt_split(v)?;
             Tlv::MtIsReach(mt, decode_is_reach(rest)?)
+        }
+        // A malformed one is not worth the whole LSP (RFC 8918 section 3.2).
+        tlv_type::SRV6_LOCATOR => {
+            match mt_split(v).and_then(|(mt, r)| Some((mt, decode_srv6_locators(r)?))) {
+                Some((mt, l)) => Tlv::Srv6Locator(mt, l),
+                None => Tlv::Unknown {
+                    ty,
+                    data: v.to_vec(),
+                },
+            }
         }
         tlv_type::MT_IP_REACH => {
             let (mt, rest) = mt_split(v)?;
@@ -1557,6 +1777,16 @@ fn enc_ip_reach6(x: &IpReach6) -> Vec<u8> {
     v
 }
 
+fn enc_srv6_loc(x: &Srv6Loc) -> Vec<u8> {
+    let len = x.prefix.prefix_len();
+    let mut v = x.metric.to_be_bytes().to_vec();
+    v.extend_from_slice(&[x.flags, x.algorithm, len]);
+    v.extend_from_slice(&x.prefix.network().octets()[..prefix_bytes(len)]);
+    v.push(u8::try_from(x.sub_tlvs.len()).unwrap_or(0));
+    v.extend_from_slice(&x.sub_tlvs);
+    v
+}
+
 fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
     match t {
         Tlv::AreaAddresses(a) => put_list(
@@ -1596,6 +1826,12 @@ fn encode_tlv(out: &mut Vec<u8>, t: &Tlv) {
             tlv_type::MT_IS_REACH,
             &(mt & MT_ID_MASK).to_be_bytes(),
             n.iter().map(enc_is_reach),
+        ),
+        Tlv::Srv6Locator(mt, l) => put_list_hdr(
+            out,
+            tlv_type::SRV6_LOCATOR,
+            &(mt & MT_ID_MASK).to_be_bytes(),
+            l.iter().map(enc_srv6_loc),
         ),
         Tlv::MtIpReach(mt, p) => put_list_hdr(
             out,
@@ -1900,6 +2136,107 @@ mod tests {
         SystemId([0, 0, 0, 0, 0, n])
     }
 
+    fn srv6_sid(sid: &str) -> Srv6Sid {
+        Srv6Sid {
+            sid: sid.parse().unwrap(),
+            block_len: 32,
+            node_len: 16,
+            function_len: 0,
+            argument_len: 80,
+            behavior: 43,
+        }
+    }
+
+    /// The bytes of RFC 9352 sections 2, 7.1, 7.2, 8.1, 8.2 and 9.
+    #[test]
+    fn srv6_tlvs_have_the_bytes_of_rfc_9352() {
+        let un = srv6_sid("fc00:0:a::");
+        let octets = un.sid.octets();
+        let structure = [6, 1, 4, 32, 16, 0, 80];
+        let end = [&[5, 26, 0, 0, 43][..], &octets, &structure].concat();
+        assert_eq!(encode_end_sid(&un), end);
+        let l = Srv6Loc {
+            metric: 10,
+            flags: 0,
+            algorithm: 0,
+            prefix: "fc00:0:a::/48".parse().unwrap(),
+            sub_tlvs: end.clone(),
+        };
+        let head = [
+            27, 44, 0, 2, 0, 0, 0, 10, 0, 0, 48, 0xfc, 0, 0, 0, 0, 10, 28,
+        ];
+        assert_eq!(
+            tlv_bytes(&Tlv::Srv6Locator(MT_IPV6, vec![l.clone()])),
+            [&head[..], &end].concat()
+        );
+        assert_eq!(end_sids(&l), [un]);
+        let foreign = Srv6Loc {
+            prefix: "fc00:0:b::/48".parse().unwrap(),
+            ..l
+        };
+        assert_eq!(end_sids(&foreign), [], "outside its locator");
+
+        let x = EndX {
+            neighbor: None,
+            algorithm: 128,
+            sid: un,
+        };
+        let tail = [&[0, 128, 0, 0, 43][..], &octets, &structure].concat();
+        assert_eq!(x.encode(), [&[43, 28][..], &tail].concat());
+        let lan = EndX {
+            neighbor: Some(sid(7)),
+            ..x
+        };
+        assert_eq!(
+            lan.encode(),
+            [&[44, 34, 0, 0, 0, 0, 0, 7][..], &tail].concat()
+        );
+        let both = [&[250, 1, 0][..], &x.encode(), &lan.encode()].concat();
+        assert_eq!(end_xs(&both), [x, lan]);
+
+        let mut cap = RouterCap::algorithm_0(Ipv4Addr::UNSPECIFIED);
+        assert!(!cap.srv6());
+        cap.add_srv6();
+        cap.add_ipv6_router_id(un.sid);
+        let want = [&[19, 1, 0, 25, 2, 0, 0, 12, 16][..], &octets].concat();
+        assert_eq!(cap.sub_tlvs, want);
+        assert!(cap.srv6());
+    }
+
+    /// RFC 9352 section 9: a structure over 128 bits or of another length does
+    /// not count, two of them make the SID not count; no length is trusted.
+    #[test]
+    fn bad_srv6_tlvs_are_ignored_without_the_lsp() {
+        let octets = [0xfc; 16];
+        let end_x = |tail: &[u8]| {
+            let v = [&[0, 0, 0, 0, 5][..], &octets, tail].concat();
+            let mut out = vec![43, u8::try_from(v.len()).unwrap()];
+            out.extend(v);
+            end_xs(&out).first().map(|x| x.sid.structure())
+        };
+        assert_eq!(end_x(&[0]), Some([0; 4]));
+        assert_eq!(end_x(&[6, 1, 4, 64, 64, 1, 0]), Some([0; 4]));
+        assert_eq!(end_x(&[5, 1, 3, 32, 16, 16]), Some([0; 4]));
+        let two = [12, 1, 4, 32, 16, 16, 0, 1, 4, 32, 16, 16, 0];
+        assert_eq!(end_x(&two), None);
+        assert_eq!(end_x(&[]), None);
+        assert_eq!(end_x(&[9, 1]), None);
+        assert_eq!(end_xs(&[44, 3, 0, 0, 0]), []);
+        for v in [
+            vec![0],                                     // no MT ID
+            vec![0, 0, 0, 0],                            // short metric
+            vec![0, 0, 0, 0, 0, 1, 0, 0, 0],             // length 0
+            vec![0, 0, 0, 0, 0, 1, 0, 0, 129],           // length 129
+            vec![0, 0, 0, 0, 0, 1, 0, 0, 16, 0xfc],      // short prefix
+            vec![0, 0, 0, 0, 0, 1, 0, 0, 8, 0xfc, 9, 0], // short sub-TLVs
+        ] {
+            let mut b = vec![27, u8::try_from(v.len()).unwrap()];
+            b.extend_from_slice(&v);
+            let got = decode_tlvs(&b).unwrap();
+            assert_eq!(got, [Tlv::Unknown { ty: 27, data: v }]);
+        }
+    }
+
     fn all_tlvs() -> Vec<Tlv> {
         vec![
             Tlv::AreaAddresses(vec![vec![0x49, 0, 1], vec![0x49, 0, 2]]),
@@ -2033,6 +2370,16 @@ mod tests {
                         sid: SidLabel::Index(5),
                     }
                     .encode(),
+                }],
+            ),
+            Tlv::Srv6Locator(
+                MT_IPV6,
+                vec![Srv6Loc {
+                    metric: 10,
+                    flags: srv6::LOC_D,
+                    algorithm: 128,
+                    prefix: "fc00:0:a::/48".parse().unwrap(),
+                    sub_tlvs: encode_end_sid(&srv6_sid("fc00:0:a::")),
                 }],
             ),
             Tlv::RouterCapability(RouterCap::sr(

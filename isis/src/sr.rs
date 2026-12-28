@@ -18,14 +18,15 @@ use ipnet::IpNet;
 use nos_proto::schema::{FlexAlgorithm, FlexMetricType, IsisPrefixSid};
 use nos_proto::{
     IlmRoute, IsisAdjSidSummary, IsisFlexDefinition, IsisFlexSid, IsisLevel, IsisPrefixSidSummary,
-    IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop,
+    IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop, Srv6LocatorSummary, Srv6RouterSummary,
+    Srv6SidSummary,
 };
 use nos_spf::flex::{self, Fad};
 use tracing::debug;
 
 use crate::lsdb::Lsdb;
 use crate::packet::{
-    self, cap_flag, sr, AdjSid, LanId, PrefixSid, SidLabel, SystemId, Tlv, MT_IPV6,
+    self, cap_flag, sr, AdjSid, EndX, LanId, PrefixSid, SidLabel, Srv6Loc, SystemId, Tlv, MT_IPV6,
 };
 
 /// IPv4 explicit null (RFC 3032).
@@ -54,6 +55,12 @@ pub struct SrDb {
     /// The flexible algorithm definitions each router advertises, one per
     /// algorithm.
     pub fads: BTreeMap<SystemId, Vec<Fad>>,
+    /// The routers with the `SRv6` capability.
+    pub srv6: BTreeSet<SystemId>,
+    /// Every `SRv6` locator.
+    pub locators: Vec<(SystemId, Srv6Loc)>,
+    /// Every End.X and LAN End.X SID: router, neighbour, SID.
+    pub end_xs: Vec<(SystemId, LanId, EndX)>,
 }
 
 /// The Prefix-SIDs that hold: `(prefix, algorithm)` to the winning
@@ -105,6 +112,9 @@ impl SrDb {
                         {
                             out.srgb.entry(from).or_insert(range);
                         }
+                        if c.srv6() {
+                            out.srv6.insert(from);
+                        }
                         if let Some(a) = c.sr_algorithms() {
                             out.algorithms.entry(from).or_insert(a);
                         }
@@ -131,6 +141,9 @@ impl SrDb {
                             out.add(MT_IPV6, IpNet::V6(x.prefix), from, &x.sub_tlvs);
                         }
                     }
+                    Tlv::Srv6Locator(_, l) => {
+                        out.locators.extend(l.iter().map(|l| (from, l.clone())));
+                    }
                     Tlv::ExtendedIsReach(r) => out.add_adj(0, from, r),
                     Tlv::MtIsReach(MT_IPV6, r) => out.add_adj(MT_IPV6, from, r),
                     _ => {}
@@ -143,6 +156,9 @@ impl SrDb {
 
     fn add_adj(&mut self, mt: u16, from: SystemId, reach: &[packet::IsReach]) {
         for x in reach {
+            let end_xs = packet::end_xs(&x.sub_tlvs);
+            self.end_xs
+                .extend(end_xs.into_iter().map(|e| (from, x.neighbor, e)));
             let sids = packet::adj_sids(&x.sub_tlvs);
             if !sids.is_empty() {
                 let own = self.adj_sids.entry(from).or_default();
@@ -464,6 +480,39 @@ pub fn summary(dbs: &[SrDb; 2], winners: &[BTreeMap<u8, SystemId>; 2]) -> IsisSr
                 level,
                 base,
                 size,
+            });
+        }
+        let srv6 = &mut out.srv6;
+        srv6.routers
+            .extend(db.srv6.iter().map(|s| Srv6RouterSummary {
+                router: s.to_string(),
+                level: Some(level),
+            }));
+        for (s, l) in &db.locators {
+            srv6.locators.push(Srv6LocatorSummary {
+                router: s.to_string(),
+                level: Some(level),
+                prefix: l.prefix.to_string(),
+                algorithm: l.algorithm,
+                metric: l.metric,
+            });
+            for sid in packet::end_sids(l) {
+                srv6.sids.push(Srv6SidSummary {
+                    router: s.to_string(),
+                    level: Some(level),
+                    algorithm: l.algorithm,
+                    neighbor: None,
+                    sid,
+                });
+            }
+        }
+        for (s, n, x) in &db.end_xs {
+            srv6.sids.push(Srv6SidSummary {
+                router: s.to_string(),
+                level: Some(level),
+                algorithm: x.algorithm,
+                neighbor: Some(x.neighbor.map_or_else(|| n.to_string(), |n| n.to_string())),
+                sid: x.sid,
             });
         }
         let mut seen = BTreeSet::new();
@@ -961,7 +1010,81 @@ mod tests {
                 },
             )],
         );
+        // As a second router with SRv6 advertises it.
+        let sid6 = |sid: &str, behavior| nos_proto::Srv6Sid {
+            sid: sid.parse().unwrap(),
+            block_len: 32,
+            node_len: 16,
+            function_len: 0,
+            argument_len: 0,
+            behavior,
+        };
+        let un = sid6("fc00:0:a::", 43);
+        let ua = sid6("fc00:0:a:e100::", 52);
+        let mut cap = packet::RouterCap::algorithm_0("1.1.1.1".parse().unwrap());
+        cap.add_srv6();
+        let mut d = Lsdb::new(IsisLevel::L2);
+        let end_x = |neighbor| EndX {
+            neighbor,
+            algorithm: 0,
+            sid: ua,
+        };
+        let lsp = packet::Lsp {
+            level: IsisLevel::L2,
+            remaining_lifetime: 1000,
+            lsp_id: packet::LspId {
+                system_id: sid(4),
+                pseudonode: 0,
+                fragment: 0,
+            },
+            sequence: 1,
+            checksum: 0,
+            flags: 3,
+            tlvs: vec![
+                Tlv::RouterCapability(cap),
+                Tlv::Srv6Locator(
+                    0,
+                    vec![Srv6Loc {
+                        metric: 10,
+                        flags: 0,
+                        algorithm: 0,
+                        prefix: "fc00:0:a::/48".parse().unwrap(),
+                        sub_tlvs: packet::encode_end_sid(&un),
+                    }],
+                ),
+                Tlv::ExtendedIsReach(vec![packet::IsReach {
+                    neighbor: LanId {
+                        system_id: sid(5),
+                        pseudonode: 9,
+                    },
+                    metric: 10,
+                    sub_tlvs: [end_x(None).encode(), end_x(Some(sid(6))).encode()].concat(),
+                }]),
+            ],
+        };
+        d.install(lsp, None, std::time::Instant::now(), false, &[]);
+        let srv6 = SrDb::from_lsdb(&d);
+        db.srv6 = srv6.srv6;
+        db.locators = srv6.locators;
+        db.end_xs = srv6.end_xs;
         let s = summary(&[SrDb::default(), db], &Default::default());
+        assert_eq!(s.srv6.routers[0].router, "0000.0000.0004");
+        let l = &s.srv6.locators[0];
+        assert_eq!((l.prefix.as_str(), l.metric), ("fc00:0:a::/48", 10));
+        let sids: Vec<_> = s
+            .srv6
+            .sids
+            .iter()
+            .map(|x| (x.neighbor.as_deref(), x.sid))
+            .collect();
+        assert_eq!(
+            sids,
+            [
+                (None, un),
+                (Some("0000.0000.0005.09"), ua),
+                (Some("0000.0000.0006"), ua)
+            ]
+        );
         assert_eq!(
             s.srgb,
             vec![IsisSrgb {

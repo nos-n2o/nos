@@ -803,6 +803,23 @@ fn evpn_target(rib: &Rib) -> EvpnTarget {
     }
 }
 
+/// `s` of a locator of the table that asks, with `action`.
+fn local_sid(
+    s: nos_proto::LocatorSid,
+    action: srv6::SidAction,
+    in_table: Option<String>,
+) -> srv6::LocalSid {
+    srv6::LocalSid {
+        sid: s.sid.sid,
+        prefix_len: s.prefix_len,
+        csid: s
+            .next_csid
+            .map(|(block, node_fn)| nos_nexthop::NextCsid { block, node_fn }),
+        action,
+        in_table,
+    }
+}
+
 /// The local SIDs of `table` (#1862): `End` and `End.X` of its locators, and
 /// the End.DT46 SID of its own VPN, looked up in the underlay.
 fn srv6_sids(cfg: &Config, table: &str, vpn: Option<&vpn::VrfExport>) -> Vec<srv6::LocalSid> {
@@ -813,32 +830,27 @@ fn srv6_sids(cfg: &Config, table: &str, vpn: Option<&vpn::VrfExport>) -> Vec<srv
         .filter(|t| t.name == table)
         .flat_map(|t| &t.srv6_locators)
     {
-        if l.end {
-            out.extend(l.sid(1).map(|sid| srv6::LocalSid {
-                sid,
-                action: srv6::SidAction::End,
-                in_table: None,
-            }));
-        }
+        out.extend(
+            l.end_sid()
+                .map(|sid| local_sid(sid, srv6::SidAction::End, None)),
+        );
         for (i, x) in l.end_x.iter().enumerate() {
-            let (std::net::IpAddr::V6(next_hop), Some(sid)) =
-                (x.next_hop, u32::try_from(i + 2).ok().and_then(|f| l.sid(f)))
-            else {
+            let (std::net::IpAddr::V6(next_hop), Some(sid)) = (x.next_hop, l.end_x_sid(i)) else {
                 continue;
             };
-            out.push(srv6::LocalSid {
-                sid,
-                action: srv6::SidAction::EndX {
-                    next_hop,
-                    interface: x.interface.clone(),
-                },
-                in_table: None,
-            });
+            let action = srv6::SidAction::EndX {
+                next_hop,
+                interface: x.interface.clone(),
+            };
+            out.push(local_sid(sid, action, None));
         }
     }
+    // A VRF SID is a /128 without a flavor on any locator.
     if let Some((v, sid)) = vpn.and_then(|v| Some((v, v.srv6?.sid))) {
         out.push(srv6::LocalSid {
             sid,
+            prefix_len: 128,
+            csid: None,
             action: srv6::SidAction::Dt46,
             in_table: v.underlay.clone(),
         });
@@ -858,9 +870,12 @@ async fn vpn_export(
     driver: &dyn RibDriver,
     (tx, registry): &VpnFeed,
 ) {
-    let resolved = vpn::resolve(cfg, table, |reserved| {
-        crate::driver::table_registry::ensure_label(registry, table, reserved)
-    });
+    let resolved = vpn::resolve(
+        cfg,
+        table,
+        |reserved| crate::driver::table_registry::ensure_label(registry, table, reserved),
+        || crate::driver::table_registry::ensure_table_id(registry, table),
+    );
     let sids = srv6_sids(cfg, table, resolved.as_ref().ok().and_then(Option::as_ref));
     let srv6_ok = match driver.sync_srv6(table, &sids).await {
         Ok(()) => true,

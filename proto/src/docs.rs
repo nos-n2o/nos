@@ -195,6 +195,12 @@ topics! {
     RoutingTableSrv6Locator,
     /// `Srv6Locator.end_x`
     RoutingTableSrv6EndX,
+    /// `Srv6Locator.behavior`
+    RoutingTableSrv6LocatorBehavior,
+    /// `Srv6Locator.algorithm`
+    RoutingTableSrv6LocatorAlgorithm,
+    /// `Srv6EndX.function`
+    RoutingTableSrv6EndXFunction,
     /// `RoutingTable.distance`
     RoutingTableDistance,
     /// Every `RoutingTableDistance` field
