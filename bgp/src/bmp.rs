@@ -432,6 +432,7 @@ enum Kind {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent session flags")]
 struct Queue {
     frames: VecDeque<(Bytes, Kind)>,
     /// Set while a connection is live: nothing is queued otherwise (the
@@ -440,6 +441,10 @@ struct Queue {
     resync: bool,
     dropped: u64,
     stopping: bool,
+    /// The Loc-RIB peer needs its dump again (a new Peer Up on this live
+    /// connection, or the end of a selection deferral): the session loop does
+    /// it once the queue is drained.
+    redump: bool,
 }
 
 /// What `show bgp bmp` reports for one station; survives reconnects.
@@ -637,18 +642,32 @@ impl Hub {
             .map_or_else(Vec::new, |c| c.families.clone())
     }
 
-    /// Makes every station that takes the Loc-RIB reconnect and dump it
-    /// again: after a new Peer Up on a live connection, or when a selection
-    /// deferral ends (nothing was sent meanwhile).
+    /// Makes every connected station that takes the Loc-RIB dump it again:
+    /// after a new Peer Up on a live connection, or when a selection deferral
+    /// ends (nothing was sent meanwhile).
     pub fn resync_loc(&self) {
         let st = lock(&self.state);
         if !st.registry.contains_key(&LOC_RIB_PEER) {
             return;
         }
         for s in st.stations.values().filter(|s| s.cfg.monitor_loc_rib) {
-            lock(&s.shared.q).resync = true;
+            {
+                let mut q = lock(&s.shared.q);
+                if !q.connected {
+                    continue; // its replay at connect time covers it
+                }
+                q.redump = true;
+            }
             s.shared.wake.notify_one();
         }
+    }
+
+    /// The Loc-RIB peer's registry entry and the station scope, if up.
+    pub(crate) fn loc_peer(&self) -> Option<(PeerUpInfo, Scope)> {
+        let st = lock(&self.state);
+        st.registry
+            .get(&LOC_RIB_PEER)
+            .map(|i| (i.clone(), st.scope))
     }
 
     /// Queues the Loc-RIB Route Monitoring frames of the update `mk` builds
@@ -1096,6 +1115,13 @@ async fn session(
     });
     loop {
         if let Some(ended) = drain(&mut wr, cfg, shared).await {
+            return ended;
+        }
+        if std::mem::take(&mut lock(&shared.q).redump)
+            && cfg.monitor_loc_rib
+            && let Some((info, scope)) = hub.loc_peer()
+            && let Some(ended) = dump::loc_only(hub, cfg, shared, &mut wr, &info, &scope).await
+        {
             return ended;
         }
         tokio::select! {

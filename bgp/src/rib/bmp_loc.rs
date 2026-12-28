@@ -36,44 +36,44 @@ impl BgpRib {
     }
 
     /// Sends the current state of `key` (its best path, or its withdrawal).
-    fn loc_tap(&self, key: LocKey) {
+    fn loc_tap(&self, key: &LocKey) {
         if let Some(h) = self.loc_hub() {
-            h.loc_route(|| self.loc_update(&key));
+            h.loc_route(|| self.loc_update(key));
         }
     }
 
     pub(super) fn loc_tap_prefix(&self, prefix: IpNet) {
-        self.loc_tap(LocKey::Prefix(prefix));
+        self.loc_tap(&LocKey::Prefix(prefix));
     }
 
     pub(super) fn loc_tap_labeled(&self, prefix: IpNet) {
-        self.loc_tap(LocKey::Labeled(prefix));
+        self.loc_tap(&LocKey::Labeled(prefix));
     }
 
     pub(super) fn loc_tap_evpn(&self, key: &EvpnNlri) {
         if self.loc_hub().is_some() {
-            self.loc_tap(LocKey::Evpn(key.clone()));
+            self.loc_tap(&LocKey::Evpn(key.clone()));
         }
     }
 
     pub(super) fn loc_tap_flow(&self, key: &FlowspecKey) {
         if self.loc_hub().is_some() {
-            self.loc_tap(LocKey::Flow(key.clone()));
+            self.loc_tap(&LocKey::Flow(key.clone()));
         }
     }
 
     pub(super) fn loc_tap_vpn(&self, key: &VpnKey<IpNet>) {
-        self.loc_tap(LocKey::Vpn(*key));
+        self.loc_tap(&LocKey::Vpn(*key));
     }
 
     pub(super) fn loc_tap_vpn_flow(&self, key: &VpnFlowKey) {
         if self.loc_hub().is_some() {
-            self.loc_tap(LocKey::VpnFlow(key.clone()));
+            self.loc_tap(&LocKey::VpnFlow(key.clone()));
         }
     }
 
     pub(super) fn loc_tap_rtc(&self, key: &RtcKey) {
-        self.loc_tap(LocKey::Rtc(*key));
+        self.loc_tap(&LocKey::Rtc(*key));
     }
 
     /// A selection deferral ended: nothing was sent meanwhile, the stations
@@ -199,8 +199,16 @@ impl BgpRib {
                 SAFI_EVPN,
                 self.evpn_loc.len() as u64,
             ),
-            (1, crate::message::SAFI_FLOWSPEC, count_flow(crate::message::SAFI_FLOWSPEC, 1)),
-            (2, crate::message::SAFI_FLOWSPEC, count_flow(crate::message::SAFI_FLOWSPEC, 2)),
+            (
+                1,
+                crate::message::SAFI_FLOWSPEC,
+                count_flow(crate::message::SAFI_FLOWSPEC, 1),
+            ),
+            (
+                2,
+                crate::message::SAFI_FLOWSPEC,
+                count_flow(crate::message::SAFI_FLOWSPEC, 2),
+            ),
             (1, crate::message::SAFI_FLOWSPEC_VPN, count_vpn_flow(1)),
             (2, crate::message::SAFI_FLOWSPEC_VPN, count_vpn_flow(2)),
             (1, SAFI_RTC, self.rtc_loc.len() as u64),

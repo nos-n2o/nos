@@ -609,9 +609,7 @@ fn negotiate_orf(
         open.capabilities
             .iter()
             .filter_map(|c| match c {
-                message::Capability::Orf(o) if (o.afi, o.safi) == (afi, 1) => {
-                    Some(o.prefix_mode())
-                }
+                message::Capability::Orf(o) if (o.afi, o.safi) == (afi, 1) => Some(o.prefix_mode()),
                 _ => None,
             })
             .fold(0, |a, m| a | m)
@@ -985,9 +983,11 @@ async fn classify_inbound(
             if !matches!(state, State::Established(_)) {
                 return Some(Event::UnexpectedUpdate);
             }
-            // The limiter delays what is put in force, never the entries.
-            let allow = gr::family_of(r.afi, r.safi)
-                .is_none_or(|f| slot.counters().refresh_allow(f));
+            // The limiter delays what is put in force, never the entries. A
+            // DEFER puts nothing in force, so it costs no token (FRR sends
+            // one in front of every IMMEDIATE list).
+            let allow = r.when != crate::orf::IMMEDIATE
+                || gr::family_of(r.afi, r.safi).is_none_or(|f| slot.counters().refresh_allow(f));
             bgp_rib
                 .lock()
                 .await
@@ -1025,7 +1025,10 @@ fn disable_malformed_families(
 ) -> Option<WireError> {
     let wire = negotiated_wire_families(remote);
     for f in &update.disabled {
-        let hex: String = f.attr.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = f.attr.iter().fold(String::new(), |mut s, b| {
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+            s
+        });
         let family = gr::family_of(f.afi, f.safi).filter(|_| wire.contains(&(f.afi, f.safi)));
         let Some(family) = family.filter(|_| wire.len() > 1) else {
             warn!(
@@ -1524,8 +1527,8 @@ async fn build_open_message(
         .push(message::Capability::EnhancedRouteRefresh);
     open.capabilities.push(message::Capability::ExtendedMessage);
     if ctx.orf_receive || ctx.orf_send {
-        let sr = u8::from(ctx.orf_receive) * crate::orf::RECEIVE
-            | u8::from(ctx.orf_send) * crate::orf::SEND;
+        let sr = (u8::from(ctx.orf_receive) * crate::orf::RECEIVE)
+            | (u8::from(ctx.orf_send) * crate::orf::SEND);
         for (family, afi) in [
             (AddressFamily::Ipv4Unicast, AFI_IPV4),
             (AddressFamily::Ipv6Unicast, AFI_IPV6),
@@ -1712,8 +1715,10 @@ async fn handle_command(
                 let entries = cx.slot.orf_list();
                 for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
                     if remote.orf_send[i] {
-                        let msg = BgpMessage::OrfRefresh(crate::orf::refresh_for(afi, &entries));
-                        let _ = send_counted(cx.slot.counters(), writer, msg).await;
+                        for r in crate::orf::refreshes_for(afi, &entries) {
+                            let msg = BgpMessage::OrfRefresh(r);
+                            let _ = send_counted(cx.slot.counters(), writer, msg).await;
+                        }
                         info!(peer = %peer.remote_address, afi, entries = entries.len(), evt = "orf-resent", "bgp: prefix ORF changed, sent again in place");
                     }
                 }
@@ -2048,8 +2053,10 @@ async fn report_established(
     let orf_entries = slot.orf_list();
     for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
         if orf_send[i] {
-            let msg = BgpMessage::OrfRefresh(crate::orf::refresh_for(afi, &orf_entries));
-            let _ = send_counted(slot.counters(), writer, msg).await;
+            for r in crate::orf::refreshes_for(afi, &orf_entries) {
+                let msg = BgpMessage::OrfRefresh(r);
+                let _ = send_counted(slot.counters(), writer, msg).await;
+            }
             info!(peer = %peer.remote_address, afi, entries = orf_entries.len(), evt = "orf-sent", "bgp: prefix ORF sent");
         }
     }

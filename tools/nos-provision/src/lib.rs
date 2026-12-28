@@ -932,6 +932,15 @@ pub struct Args {
     #[arg(long)]
     pub orf_send: Option<String>,
 
+    /// Adds an exact entry for this prefix to the `--orf-send` prefix-list
+    /// (created when missing); repeatable.
+    #[arg(long, requires = "orf_send")]
+    pub orf_send_prefix: Vec<nos_proto::IpNet>,
+
+    /// Removes the exact entry for this prefix from the `--orf-send` list.
+    #[arg(long, requires = "orf_send")]
+    pub orf_send_remove_prefix: Vec<nos_proto::IpNet>,
+
     /// Seconds between Statistics Reports on every `--bmp-station`.
     #[arg(long)]
     pub bmp_statistics_interval: Option<u32>,
@@ -4597,6 +4606,21 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         }));
     }
     if let Some(list) = &args.orf_send {
+        ops.push(ConfigOp::PrefixList(nos_proto::PrefixListOp::Ensure {
+            name: list.clone(),
+        }));
+        for &cidr in &args.orf_send_prefix {
+            ops.push(ConfigOp::PrefixList(nos_proto::PrefixListOp::AddEntry {
+                name: list.clone(),
+                entry: nos_proto::PrefixListEntry { cidr, range: None },
+            }));
+        }
+        for &cidr in &args.orf_send_remove_prefix {
+            ops.push(ConfigOp::PrefixList(nos_proto::PrefixListOp::RemoveEntry {
+                name: list.clone(),
+                entry: nos_proto::PrefixListEntry { cidr, range: None },
+            }));
+        }
         ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetOrfSend {
             instance: args.bgp_instance.clone(),
             name: args.peer_group.clone(),

@@ -340,11 +340,7 @@ impl BgpRib {
     /// nothing. Shared by the export policy swap and the ORF filter (#2063).
     /// While deferring only `change` runs: the end-of-deferral initial update
     /// covers the rest.
-    pub(super) fn reexport_unicast(
-        &mut self,
-        peer: IpAddr,
-        change: impl FnOnce(&mut PeerOutbox),
-    ) {
+    pub(super) fn reexport_unicast(&mut self, peer: IpAddr, change: impl FnOnce(&mut PeerOutbox)) {
         if !self.peer_outboxes.contains_key(&peer) {
             return;
         }

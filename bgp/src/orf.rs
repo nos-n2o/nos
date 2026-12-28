@@ -55,7 +55,12 @@ pub fn decode_cap(v: &[u8]) -> Option<OrfCap> {
     Some(OrfCap {
         afi: u16::from_be_bytes([*a, *b]),
         safi: *safi,
-        types: rest.chunks_exact(2).map(|t| (t[0], t[1])).collect(),
+        types: rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|t| (t[0], t[1]))
+            .collect(),
     })
 }
 
@@ -128,6 +133,7 @@ pub struct OrfRefresh {
 const ACTION_ADD: u8 = 0;
 const ACTION_REMOVE: u8 = 1;
 const ACTION_REMOVE_ALL: u8 = 2;
+const ACTION_REMOVE_ALL_FRR: u8 = 3;
 
 /// The longest prefix of the family `afi` names.
 fn max_bits(afi: u16) -> Option<u8> {
@@ -149,7 +155,10 @@ fn decode_entries(afi: u16, mut data: &[u8]) -> Option<Vec<OrfEntry>> {
         if reserved != 0 {
             return None;
         }
-        if action == ACTION_REMOVE_ALL {
+        // FRR (and Cisco before it) write REMOVE-ALL as Action 3 (0xC0), where
+        // RFC 5291 section 4 has 2 (0x80); either empties the list, which is
+        // also what an unrecognized value does (section 6).
+        if action == ACTION_REMOVE_ALL || action == ACTION_REMOVE_ALL_FRR {
             out.push(OrfEntry::RemoveAll);
             data = rest;
             continue;
@@ -161,9 +170,10 @@ fn decode_entries(afi: u16, mut data: &[u8]) -> Option<Vec<OrfEntry>> {
         if *plen > max || tail.len() < nbytes || *maxlen > max {
             return None;
         }
-        // 0 <= Length < Minlen <= Maxlen, a 0 being "unspecified".
-        if (*minlen != 0 && *minlen <= *plen) || (*minlen != 0 && *maxlen != 0 && minlen > maxlen)
-        {
+        // RFC 5292 wants Length < Minlen <= Maxlen, a 0 being "unspecified".
+        // A Minlen at or under Length is tolerated (FRR may send one): it
+        // matches the same routes. Minlen above Maxlen cannot match anything.
+        if *minlen != 0 && *maxlen != 0 && minlen > maxlen {
             return None;
         }
         let prefix = net_from(afi, &tail[..nbytes], *plen)?;
@@ -187,17 +197,14 @@ fn decode_entries(afi: u16, mut data: &[u8]) -> Option<Vec<OrfEntry>> {
 /// The truncated `prefix` of `bits` bits as a network (trailing bits are
 /// irrelevant, RFC 5292 section 3).
 fn net_from(afi: u16, bytes: &[u8], bits: u8) -> Option<IpNet> {
-    let net = match afi {
-        1 => {
-            let mut b = [0u8; 4];
-            b[..bytes.len()].copy_from_slice(bytes);
-            IpNet::V4(ipnet::Ipv4Net::new(b.into(), bits).ok()?)
-        }
-        _ => {
-            let mut b = [0u8; 16];
-            b[..bytes.len()].copy_from_slice(bytes);
-            IpNet::V6(ipnet::Ipv6Net::new(b.into(), bits).ok()?)
-        }
+    let net = if afi == 1 {
+        let mut b = [0u8; 4];
+        b[..bytes.len()].copy_from_slice(bytes);
+        IpNet::V4(ipnet::Ipv4Net::new(b.into(), bits).ok()?)
+    } else {
+        let mut b = [0u8; 16];
+        b[..bytes.len()].copy_from_slice(bytes);
+        IpNet::V6(ipnet::Ipv6Net::new(b.into(), bits).ok()?)
     };
     Some(net.trunc())
 }
@@ -270,7 +277,9 @@ pub fn encode_refresh(r: &OrfRefresh) -> Vec<u8> {
                         std::net::IpAddr::V4(a) => a.octets().to_vec(),
                         std::net::IpAddr::V6(a) => a.octets().to_vec(),
                     };
-                    body.extend_from_slice(&octets[..usize::from(p.prefix.prefix_len()).div_ceil(8)]);
+                    body.extend_from_slice(
+                        &octets[..usize::from(p.prefix.prefix_len()).div_ceil(8)],
+                    );
                 }
             }
         }
@@ -354,9 +363,25 @@ pub fn from_prefix_list(seq: u32, cidr: IpNet, range: Option<(u8, u8)>) -> Prefi
     }
 }
 
-/// The refresh that installs `list`'s entries of the family `afi` (an IPv4
-/// list goes out as AFI 1, IPv6 as AFI 2), as `REMOVE-ALL` then the entries:
-/// one message, in place of an earlier list. A family with no entry gets one
+/// The two messages that put `entries` in place of an earlier list, for the
+/// family `afi`: `REMOVE-ALL` (DEFER, nothing in force yet), then the entries
+/// (IMMEDIATE). Two messages, not one block: FRR stops reading a block at a
+/// `REMOVE-ALL` and sends its own the same way.
+pub fn refreshes_for(afi: u16, entries: &[PrefixOrf]) -> [OrfRefresh; 2] {
+    let clear = OrfRefresh {
+        afi,
+        safi: 1,
+        when: DEFER,
+        blocks: vec![OrfBlock {
+            orf_type: TYPE_PREFIX,
+            entries: Some(vec![OrfEntry::RemoveAll]),
+        }],
+    };
+    [clear, refresh_for(afi, entries)]
+}
+
+/// The refresh that adds `list`'s entries of the family `afi` (an IPv4 list
+/// goes out as AFI 1, IPv6 as AFI 2). A family with no entry gets one
 /// deny-all entry, so the peer still sends nothing it was not asked for.
 pub fn refresh_for(afi: u16, entries: &[PrefixOrf]) -> OrfRefresh {
     let mine: Vec<PrefixOrf> = entries
@@ -367,7 +392,7 @@ pub fn refresh_for(afi: u16, entries: &[PrefixOrf]) -> OrfRefresh {
             IpNet::V6(_) => afi == 2,
         })
         .collect();
-    let mut block = vec![OrfEntry::RemoveAll];
+    let mut block = Vec::new();
     if mine.is_empty() {
         let all: IpNet = if afi == 1 {
             "0.0.0.0/0".parse().expect("v4 default")
@@ -467,7 +492,10 @@ mod tests {
     fn remove_remove_all_and_malformed() {
         let mut l = OrfList::default();
         let e = entry(5, true, "10.0.0.0/8", 0, 0);
-        l.apply(Some(&[OrfEntry::Add(e), OrfEntry::Remove(entry(9, true, "1.0.0.0/8", 0, 0))]));
+        l.apply(Some(&[
+            OrfEntry::Add(e),
+            OrfEntry::Remove(entry(9, true, "1.0.0.0/8", 0, 0)),
+        ]));
         assert_eq!(l.len(), 1, "REMOVE of an unknown entry is ignored");
         l.apply(Some(&[OrfEntry::Remove(e)]));
         assert!(l.is_empty());
@@ -549,7 +577,6 @@ mod tests {
             vec![0, 0, 0, 0, 1, 0, 0, 33, 1, 2, 3, 4, 5],
             vec![0, 0, 0, 0, 1, 20, 10, 8, 10],
             vec![0, 0, 0, 0, 1, 0],
-            vec![0xC0],
         ] {
             assert_eq!(decode_entries(1, &body), None, "{body:?}");
         }
@@ -563,9 +590,19 @@ mod tests {
     }
 
     #[test]
+    fn frr_writes_remove_all_as_action_3() {
+        assert_eq!(decode_entries(1, &[0xC0]), Some(vec![OrfEntry::RemoveAll]));
+        assert_eq!(decode_entries(1, &[0x80]), Some(vec![OrfEntry::RemoveAll]));
+    }
+
+    #[test]
     fn prefix_list_entries_map_to_orf_bounds() {
         let e = from_prefix_list(1, net("10.0.0.0/8"), Some((8, 24)));
-        assert_eq!((e.minlen, e.maxlen), (0, 24), "min == length is unspecified");
+        assert_eq!(
+            (e.minlen, e.maxlen),
+            (0, 24),
+            "min == length is unspecified"
+        );
         let e = from_prefix_list(2, net("10.0.0.0/8"), Some((16, 24)));
         assert_eq!((e.minlen, e.maxlen), (16, 24));
         assert_eq!(from_prefix_list(3, net("10.0.0.0/8"), None).maxlen, 0);
@@ -573,15 +610,20 @@ mod tests {
 
     #[test]
     fn the_sent_list_is_remove_all_then_entries_per_family() {
+        let [clear, _] = refreshes_for(1, &[]);
+        assert_eq!(
+            (clear.when, clear.blocks[0].entries.clone()),
+            (DEFER, Some(vec![OrfEntry::RemoveAll]))
+        );
         let list = [
             from_prefix_list(1, net("10.0.0.0/8"), None),
             from_prefix_list(2, net("2001:db8::/32"), None),
         ];
         let v4 = refresh_for(1, &list);
-        assert_eq!(v4.blocks[0].entries.as_ref().unwrap().len(), 2);
+        assert_eq!(v4.blocks[0].entries.as_ref().unwrap().len(), 1);
         let none = refresh_for(1, &list[1..]);
         let e = none.blocks[0].entries.as_ref().unwrap();
-        assert!(matches!(e[1], OrfEntry::Add(p) if !p.permit && p.maxlen == 32));
+        assert!(matches!(e[0], OrfEntry::Add(p) if !p.permit && p.maxlen == 32));
         // Both directions of the family check hold.
         assert_eq!(decode_refresh(&encode_refresh(&none)), Some(none));
     }

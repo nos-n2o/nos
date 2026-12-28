@@ -271,7 +271,7 @@ impl BgpRib {
         }
     }
 
-    /// RFC 7313 BoRR: every labeled route of `family` held from `peer`
+    /// RFC 7313 `BoRR`: every labeled route of `family` held from `peer`
     /// becomes stale until re-announced.
     pub(super) fn mark_labeled_stale(&mut self, peer: IpAddr, family: AddressFamily) {
         if let Some(t) = self.labeled.adj_in.get(&peer) {

@@ -3809,6 +3809,27 @@ mod tests {
         assert_eq!(extract_route(&wire(&route)), want);
     }
 
+    /// #2063 item F: the labelled form (6PE, RFC 4798): the IPv4-mapped gateway
+    /// with the label stack, `onlink`; the kernel's `mpls_xmit` resolves the
+    /// IPv4 neighbour (lab kernel 7.3, probed). A dump reads both back.
+    #[test]
+    fn a_labelled_ipv6_route_over_an_ipv4_gateway_keeps_its_stack_and_round_trips() {
+        let p = net("2001:db8:220::/48");
+        let hops = vec![hop("10.50.0.6", Some(4), &[16080, 3002])];
+        let route = build_route(p, &hops, 100, false, true).unwrap();
+        assert!(route.header.flags.contains(RouteFlags::Onlink));
+        assert!(route.attributes.iter().any(|a| matches!(
+            a,
+            RouteAttribute::Gateway(RouteAddress::Inet6(g)) if *g == "::ffff:10.50.0.6".parse::<Ipv6Addr>().unwrap()
+        )));
+        assert!(route
+            .attributes
+            .iter()
+            .any(|a| matches!(a, RouteAttribute::Encap(_))));
+        let want = Some(((p, false), key(&hops)));
+        assert_eq!(extract_route(&wire(&route)), want);
+    }
+
     #[test]
     fn a_cloned_exception_is_not_a_route() {
         let p = net("10.62.0.2/32");

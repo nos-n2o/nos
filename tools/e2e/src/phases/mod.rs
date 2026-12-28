@@ -8,6 +8,7 @@ mod bfd_echo;
 mod bfd_frr;
 mod bfd_link;
 mod bgp;
+mod bgp_orf;
 mod bgp_peering;
 mod bmp;
 mod capture;
@@ -268,6 +269,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-sr-frr" => isis_ext_frr::isis_sr_frr(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
         "ospfv3-linklocal-frr" => ospf_frr::ospfv3_linklocal_frr(w).await,
+        "bgp-orf-frr" => bgp_orf::bgp_orf_frr(w).await,
         "bfd-timers-frr" => bfd_frr::bfd_timers_frr(w).await,
         "bfd-multihop-frr" => bfd_frr::bfd_multihop_frr(w).await,
         "bfd-admindown-frr" => bfd_frr::bfd_admindown_frr(w).await,
@@ -716,6 +718,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospfv3-frr",
             "ospfv3-auth-frr",
             "ospfv3-linklocal-frr",
+            "bgp-orf-frr",
             "bfd-timers-frr",
             "bfd-multihop-frr",
             "bfd-admindown-frr",
@@ -1006,6 +1009,7 @@ pub const ALL: &[&str] = &[
     "ospfv3-frr",
     "ospfv3-auth-frr",
     "ospfv3-linklocal-frr",
+    "bgp-orf-frr",
     "bfd-timers-frr",
     "bfd-multihop-frr",
     "bfd-admindown-frr",

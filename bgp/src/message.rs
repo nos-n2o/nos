@@ -4083,6 +4083,97 @@ mod tests {
         );
     }
 
+    /// RFC 4798 / RFC 8277 (#2063): IPv6 labeled unicast over an IPv4 session
+    /// carries an IPv4-mapped next hop in 16 octets, which the decoder unmaps.
+    #[test]
+    fn ipv6_labeled_unicast_with_an_ipv4_next_hop_is_mapped_on_the_wire() {
+        let reach = MpReachNlri {
+            labeled: vec![crate::labeled::LabeledNlri {
+                label: 3002,
+                prefix: "2001:db8::/32".parse().unwrap(),
+            }],
+            afi: AFI_IPV6,
+            safi: SAFI_LABELED,
+            next_hop: Ipv4Addr::new(192, 0, 2, 1).into(),
+            nlri: vec![],
+            nlri_path_ids: vec![],
+            evpn: vec![],
+            flowspec: vec![],
+            flowspec_vpn: vec![],
+            vpn: vec![],
+            rtc: vec![],
+        };
+        let wire = encode_mp_reach(&reach);
+        // AFI 2, SAFI 4, next-hop length 16, ::ffff:192.0.2.1, no SNPA,
+        // then the labeled NLRI: 24 + 32 bits, label 3002 with S = 1.
+        assert_eq!(
+            wire,
+            [
+                0, 2, 4, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 192, 0, 2, 1, 0, 56, 0x00,
+                0xbb, 0xa1, 0x20, 0x01, 0x0d, 0xb8
+            ]
+        );
+        assert_eq!(decode_mp_reach(&wire, &HashSet::new()).unwrap(), reach);
+    }
+
+    #[test]
+    fn the_orf_capability_round_trips_in_an_open() {
+        let mut open = build_open(65001, Ipv4Addr::new(1, 1, 1, 1), 90);
+        let cap = crate::orf::OrfCap {
+            afi: AFI_IPV4,
+            safi: 1,
+            types: vec![(crate::orf::TYPE_PREFIX, 3)],
+        };
+        open.capabilities.push(Capability::Orf(cap.clone()));
+        let BgpMessage::Open(back) = roundtrip(BgpMessage::Open(open)) else {
+            panic!("an OPEN");
+        };
+        assert!(back.capabilities.contains(&Capability::Orf(cap)));
+    }
+
+    #[test]
+    fn an_orf_refresh_decodes_only_where_it_was_negotiated() {
+        let orf = crate::orf::refresh_for(
+            1,
+            &[crate::orf::from_prefix_list(
+                1,
+                "10.0.0.0/8".parse().unwrap(),
+                None,
+            )],
+        );
+        let wire = encoded(BgpMessage::OrfRefresh(orf.clone()));
+        // Not negotiated: any length but 4 is a malformed refresh, as before.
+        assert!(matches!(
+            BgpCodec::default().decode(&mut BytesMut::from(wire.as_slice())),
+            Err(WireError::MalformedRouteRefresh(_))
+        ));
+        let mut codec = BgpCodec {
+            orf_afis: HashSet::from([(AFI_IPV4, 1)]),
+            ..BgpCodec::default()
+        };
+        assert_eq!(
+            codec.decode(&mut BytesMut::from(wire.as_slice())).unwrap(),
+            Some(BgpMessage::OrfRefresh(orf))
+        );
+        // Negotiated for IPv4 only: an IPv6 one stays malformed; a plain
+        // four-octet refresh is a plain refresh either way.
+        let v6 = encoded(BgpMessage::OrfRefresh(crate::orf::refresh_for(2, &[])));
+        assert!(codec.decode(&mut BytesMut::from(v6.as_slice())).is_err());
+        let plain = encoded(BgpMessage::RouteRefresh(RouteRefreshMessage {
+            afi: AFI_IPV4,
+            subtype: 0,
+            safi: 1,
+        }));
+        assert!(matches!(
+            codec.decode(&mut BytesMut::from(plain.as_slice())).unwrap(),
+            Some(BgpMessage::RouteRefresh(_))
+        ));
+        // An ORF refresh with a bad subtype resets like any bad refresh.
+        let mut bad = encoded(BgpMessage::OrfRefresh(crate::orf::refresh_for(1, &[])));
+        bad[HEADER_LEN + 2] = 1;
+        assert!(codec.decode(&mut BytesMut::from(bad.as_slice())).is_err());
+    }
+
     #[test]
     fn route_refresh_truncated_body_is_malformed() {
         let body = vec![0u8, 1u8, 0u8]; // 3 bytes, needs 4
@@ -4590,10 +4681,13 @@ mod tests {
             panic!("an UPDATE");
         };
         assert_eq!(
-            u.disabled.iter().map(|f| (f.afi, f.safi, f.reach)).collect::<Vec<_>>(),
+            u.disabled
+                .iter()
+                .map(|f| (f.afi, f.safi, f.reach))
+                .collect::<Vec<_>>(),
             [(AFI_IPV4, SAFI_FLOWSPEC, true)]
         );
-        assert!(u.mp_reach.is_empty());
+        assert_eq!(u.mp_reach, []);
     }
 
     #[test]
@@ -5188,7 +5282,10 @@ mod tests {
         // The family is switched off (RFC 7606 section 7.11), no reset.
         let u = parse_update(&body, &HashSet::new(), false).unwrap();
         assert_eq!(
-            u.disabled.iter().map(|f| (f.afi, f.safi, f.reach)).collect::<Vec<_>>(),
+            u.disabled
+                .iter()
+                .map(|f| (f.afi, f.safi, f.reach))
+                .collect::<Vec<_>>(),
             [(AFI_IPV4, SAFI_VPN, true)]
         );
     }

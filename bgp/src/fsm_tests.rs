@@ -1110,7 +1110,14 @@ async fn route_refresh_requests_follow_the_negotiated_capability() {
     let (mut w, mut r) = script_pair().await;
 
     // Not established, then established without the capability: silent.
-    send_route_refresh(&mut w, &State::OpenSent, &peer, &PeerCounters::default(), &[]).await;
+    send_route_refresh(
+        &mut w,
+        &State::OpenSent,
+        &peer,
+        &PeerCounters::default(),
+        &[],
+    )
+    .await;
     let mut no_cap = remote(true, false);
     no_cap.negotiated_ipv6_unicast = false;
     send_route_refresh(
@@ -1949,4 +1956,147 @@ fn labeled_encodes_as_safi_4_with_its_label() {
     assert!(u.attributes.is_none());
     assert_eq!(u.mp_unreach[0].safi, message::SAFI_LABELED);
     assert_eq!(u.mp_unreach[0].labeled[0].prefix, prefix);
+}
+
+// ------------------------------------------------ #2063: ORF and disable
+
+fn orf_open(afi: u16, mode: u8) -> OpenMessage {
+    let mut open = message::build_open(65002, Ipv4Addr::new(2, 2, 2, 2), 90);
+    open.capabilities.push(Capability::Orf(crate::orf::OrfCap {
+        afi,
+        safi: 1,
+        types: vec![(crate::orf::TYPE_PREFIX, mode)],
+    }));
+    open
+}
+
+#[test]
+fn orf_is_negotiated_per_direction_and_family() {
+    let ctx = NegotiationContext {
+        orf_receive: true,
+        orf_send: true,
+        ..ctx_both_unicast()
+    };
+    let both = [true, true];
+    // The peer sends (2) and receives (1): both directions, IPv4 only.
+    assert_eq!(
+        negotiate_orf(&orf_open(AFI_IPV4, 3), &ctx, both),
+        ([true, false], [true, false])
+    );
+    // It only sends: we only receive.
+    assert_eq!(
+        negotiate_orf(&orf_open(AFI_IPV6, crate::orf::SEND), &ctx, both),
+        ([false, true], [false, false])
+    );
+    // It only receives: we only send.
+    assert_eq!(
+        negotiate_orf(&orf_open(AFI_IPV4, crate::orf::RECEIVE), &ctx, both),
+        ([false, false], [true, false])
+    );
+    // We offer nothing, or the family is not negotiated: nothing.
+    let off = NegotiationContext {
+        orf_receive: false,
+        orf_send: false,
+        ..ctx_both_unicast()
+    };
+    assert_eq!(
+        negotiate_orf(&orf_open(AFI_IPV4, 3), &off, both),
+        ([false; 2], [false; 2])
+    );
+    assert_eq!(
+        negotiate_orf(&orf_open(AFI_IPV4, 3), &ctx, [false, true]),
+        ([false; 2], [false; 2])
+    );
+}
+
+fn ctx_both_unicast() -> NegotiationContext {
+    NegotiationContext {
+        expected_remote_as: 65002.into(),
+        local_asn: 65001,
+        local_hold_time: 90,
+        keepalive_override: None,
+        address_families: vec![AddressFamily::Ipv4Unicast, AddressFamily::Ipv6Unicast],
+        transport_afi: AFI_IPV4,
+        add_path: None,
+        role: None,
+        strict_mode: false,
+        own_ibgp_id: None,
+        orf_receive: false,
+        orf_send: false,
+    }
+}
+
+fn mp_fault(afi: u16, safi: u8) -> message::MpFault {
+    message::MpFault {
+        afi,
+        safi,
+        reach: true,
+        attr: Bytes::from_static(&[0, 2, 1]),
+    }
+}
+
+/// RFC 7606 section 7.11: a malformed MP attribute of a negotiated family
+/// switches it off; of an unnegotiated or the only family it resets.
+#[tokio::test]
+async fn a_malformed_mp_attribute_disables_a_family_or_resets() {
+    let rp = rpeer();
+    let peer = pctx(&rp);
+    let rib = new_rib();
+    let mut g = rib.lock().await;
+    let upd = |f| message::UpdateMessage {
+        disabled: vec![f],
+        ..Default::default()
+    };
+    let r = remote(false, true); // IPv4 and IPv6 unicast negotiated
+    assert!(disable_malformed_families(&upd(mp_fault(2, 1)), &r, &peer, &mut g).is_none());
+    // Not negotiated (EVPN): a reset, as before.
+    assert!(matches!(
+        disable_malformed_families(
+            &upd(mp_fault(message::AFI_L2VPN, message::SAFI_EVPN)),
+            &r,
+            &peer,
+            &mut g
+        ),
+        Some(WireError::MalformedMpAttribute)
+    ));
+    // The only negotiated family: a reset.
+    let only = RemoteInfo {
+        negotiated_ipv6_unicast: false,
+        ..r
+    };
+    assert!(matches!(
+        disable_malformed_families(&upd(mp_fault(1, 1)), &only, &peer, &mut g),
+        Some(WireError::MalformedMpAttribute)
+    ));
+}
+
+#[tokio::test]
+async fn route_refresh_requests_skip_a_disabled_family() {
+    use tokio::io::AsyncReadExt;
+    let rp = rpeer();
+    let peer = pctx(&rp);
+    let (a, mut b) = loopback_pair().await;
+    let (_, w) = a.into_split();
+    let mut w = SessionWriter::new(w);
+    send_route_refresh(
+        &mut w,
+        &State::Established(remote(false, true)),
+        &peer,
+        &PeerCounters::default(),
+        &[(AFI_IPV6, 1)],
+    )
+    .await;
+    drop(w);
+    let mut bytes = Vec::new();
+    b.read_to_end(&mut bytes).await.unwrap();
+    let mut buf = bytes::BytesMut::from(bytes.as_slice());
+    let mut seen = Vec::new();
+    while let Some(m) =
+        tokio_util::codec::Decoder::decode(&mut BgpCodec::default(), &mut buf).unwrap()
+    {
+        if let BgpMessage::RouteRefresh(r) = m {
+            seen.push((r.afi, r.safi));
+        }
+    }
+    assert_eq!(seen, [(AFI_IPV4, 1)], "IPv6 is not asked for");
 }

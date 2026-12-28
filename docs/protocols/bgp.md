@@ -384,7 +384,7 @@ Unrecognized path attributes (RFC 4271 sections 5 and 6.3):
 
 `set address-family ipv4|ipv6|l2vpn-evpn|ipv4-flowspec|ipv6-flowspec|vpnv4|vpnv6` adds an address family to a peer-group, and `delete address-family <af>` removes one. A peer-group needs at least one. The address families are independent of whether the peer is reached over IPv4 or IPv6: an IPv6 peer can carry IPv4 routes and the reverse.
 
-- IPv6 routes over an IPv4 session need no Extended Next Hop capability (RFC 4798, RFC 8950 section 1): the next hop is IPv4-mapped (`::ffff:a.b.c.d`, 16 octets), unmapped to the IPv4 address on receipt and sent as our session address; `nos-ribd` does not program the resulting IPv6 route (see [routing tables](routing-tables.md)). A mapped next hop on an IPv6 session is still invalid. IPv4 routes over an IPv6 session still need the peer's Extended Next Hop capability (RFC 8950).
+- IPv6 routes over an IPv4 session need no Extended Next Hop capability (RFC 4798, RFC 8950 section 1): the next hop is IPv4-mapped (`::ffff:a.b.c.d`, 16 octets), unmapped to the IPv4 address on receipt and sent as our session address; `nos-ribd` does not program the resulting unlabelled IPv6 route (see [routing tables](routing-tables.md)); an IPv6 labeled route over an IPv4 next hop is installed (6PE, see [Labeled unicast](#labeled-unicast-rfc-8277)). A mapped next hop on an IPv6 session is still invalid. IPv4 routes over an IPv6 session still need the peer's Extended Next Hop capability (RFC 8950).
 
 - `ipv4` and `ipv6` are unicast routes, installed in the routing table.
 - `l2vpn-evpn` (RFC 7432) carries EVPN routes for VXLAN broadcast domains. It is described with the rest of EVPN.
@@ -1037,7 +1037,31 @@ Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for
 - `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
 - Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
 - Set `mpls input` only on links to trusted routers: see [Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link).
-- Not supported yet: graceful restart for the labeled families (their paths go when the session ends), an IPv6 labeled route over an IPv4 next hop is shown but not installed (as for unicast).
+- Graceful restart (RFC 4724, RFC 9494, #2063): the labeled families are listed in our capability like the others. When the peer lists a labeled family too, its labeled routes of that family stay as stale across a session end, with their label, so the kernel push and the MPLS swap entry stay. A re-announcement or a withdrawal clears the mark; End-of-RIB, the restart timer, a Hard Reset or an RFC 7313 end marker purge the rest. Long-lived stale (`LLGR_STALE`, `NO_LLGR`) works as for unicast. While a restarting `nos-bgpd` defers route selection it pushes no MPLS entries; when the deferral ends it pushes the whole set. Not supported: soft reconfiguration inbound and ADD-PATH for the labeled families.
+- IPv6 over an IPv4 session (6PE, RFC 4798, RFC 8277, #2063): an IPv6 labeled route carries an IPv4-mapped next hop on an IPv4 session. It is installed as `encap mpls <labels>` over the IPv4-mapped gateway, and the MPLS data plane runs over the IPv4 IGP (the kernel resolves the IPv4 neighbour). Re-advertised next-hop-self, it carries our IPv4 session address and a label of ours. A mapped next hop on an IPv6 session is invalid. Only an unlabelled IPv6 route over an IPv4 next hop stays uninstalled (#623).
+
+### Prefix ORF (RFC 5291, RFC 5292, #2063)
+
+Outbound Route Filtering lets a peer send its own prefix list, so the other side sends it only the routes that list permits. IPv4 and IPv6 unicast.
+
+- Receive: `set orf-receive` on the peer-group. When the peer sends a prefix ORF too (FRR: `neighbor X capability orf prefix-list both`, with an inbound prefix-list), this router applies it to what it sends that peer, on top of the export policy: ADD-PATH, `default-originate` and a route refresh obey it.
+  - Entries are matched by sequence number, the lowest match decides (RFC 5292). No match in a non-empty list is a deny. An empty list or no ORF permits everything.
+  - `IMMEDIATE` puts the filter in force and sends only the difference (routes it now permits are announced, others withdrawn). `DEFER` stores it until the peer's next plain route refresh.
+  - A malformed or unknown entry removes the whole list of that type (RFC 5291 section 6). A list above 10000 entries per peer and family is removed and logged. An ORF refresh counts against the route refresh rate limit: the entries are kept, but a refused refresh puts them in force at the next one.
+  - The first dump after Established, and its End-of-RIB, wait for the peer's first ORF, at most 30 seconds (up to 35 s: the timer runs every 5 s); then everything is sent unfiltered.
+  - The filter lives as long as the session.
+- Send: `set orf-send <prefix-list>` on the peer-group. Each entry of the list (an exact match or its `range`) is sent as a permit entry, IPv4 entries as AFI 1 and IPv6 ones as AFI 2; a family with no entry gets one deny-all entry. A change of the list is sent again in place (REMOVE-ALL, then the new entries) without a reset. The list cannot be deleted while a peer-group uses it. An ORF does not replace the import policy: the peer may ignore it.
+- Setting or removing `orf-receive` or `orf-send` restarts the session (it is in the OPEN). `show bgp summary` (`GET /v1/bgp/summary`) lists `negotiated.orf` (`ipv4 receive`, `ipv4 send`, and the same for IPv6).
+- Log lines: `prefix ORF sent`, `ORF filter in force`, `malformed ORF block`.
+
+### Malformed MP attributes: AFI/SAFI disable (RFC 7606 section 7.11, RFC 4760 section 7, #2063)
+
+An `MP_REACH_NLRI` or `MP_UNREACH_NLRI` that does not decode, but whose AFI and SAFI can be read and were negotiated, does not reset the session: that family is switched off until the session ends.
+
+- Every route of the family from that peer is removed, stale ones included. Later routes (and withdrawals) of it are ignored. We still send our routes of the family, and we stop asking the peer for a refresh of it.
+- The selection deferral of a restart no longer waits for its End-of-RIB.
+- The warning `family disabled after malformed MP attribute` names the peer, the family and the attribute bytes. `show bgp summary` (`GET /v1/bgp/summary`) lists `disabled_families` for the peer. The session stays Established with the family empty, so check this list. Repair the peer, then `clear bgp <instance> <peer>`; nothing enables the family again by itself.
+- A session reset stays for the cases the RFC keeps it: the same attribute twice, no readable AFI/SAFI, a framing error, an error outside the MP attributes, a family that was not negotiated, or the only negotiated family.
 
 ### Dynamic neighbours (listen-range)
 
@@ -1125,6 +1149,7 @@ RT-Constraint routes are not exported (post-policy and dump).
 - On connect: Initiation (sysDescr `nos-bgpd <version>`, sysName the instance name, a string TLV `vrf=<table>`), then a Peer Up per Established peer, then live events.
 - A collector that goes away is redialled with a 5 s backoff doubling to 120 s; the Established peers are replayed on every reconnect.
 - Peer type is 0 (global) with a zero distinguisher, or 1 (RD instance) with the routing table's `vpn` route distinguisher when it has one.
+- Loc-RIB (RFC 9069, #2063): `set bmp-station col1 monitor-loc-rib true` adds an emulated peer of type 3 (see below). Default off; a change restarts the station.
 - Peer Down reasons: 1 when nos sent a NOTIFICATION (shutdown, hold timer, collision), 3 when the peer sent one, 4 when the peer or the transport closed with none, 2 (event 0) when a configuration change stopped the session.
 - Peer Up carries both OPEN messages re-encoded, so a capability nos does not know is missing from them.
 - SIGINT or removing a station sends Termination (reason 0) first. If the station's queue overflows (a collector that stops reading), the router sends Termination (reason 2), reconnects and replays.
@@ -1140,6 +1165,12 @@ RT-Constraint routes are not exported (post-policy and dump).
   - Pre-policy (O set, L clear): the Loc-RIB candidates for that peer before export policy, so a prefix the export policy rejects shows up here and never post-policy. IPv4/IPv6 unicast only; attributes as stored (no export prepend), next hop `0.0.0.0` / `::` (not known before export), best path only on an ADD-PATH session.
   - On connect, per peer: what the peer is sent now (rebuilt from the RIB, not a stored copy: an announcement still held by MRAI appears as current state and is sent again when released), then the pre-policy candidates, then an O=1 End-of-RIB per negotiated family (unicast only for pre-policy). Log: `bmp adj-rib-out dump sent peer=<ip> pre=<n> post=<n>`.
   - Show-bgp-bmp frame counters do not separate Out frames from In frames yet.
+- Loc-RIB (RFC 9069, #2063): what this instance selected, local and received routes alike.
+  - The peer: type 3, flags 0, address and distinguisher 0, our AS and router id. Peer Up carries two identical OPENs with 4-octet AS and the families of the instance (unicast, plus every family of its peer-groups), zero addresses and ports, and the table-name TLV (type 3, the routing table's name). Peer Down is reason 6 with the same TLV. A change of the table, AS, router id or families is a Peer Down and a new Peer Up.
+  - Route Monitoring carries the best path only (no path id, no multipath set), every family including RT-Constraint, EVPN and Flowspec, 4-octet AS. A withdrawal is sent when the best path goes. Nothing is sent while a restart defers route selection; when it ends the station is sent the whole table again.
+  - On connect, or when the peer first comes up on a live connection: every best path, then an End-of-RIB per family of the OPEN (`bmp loc-rib dump sent`).
+  - Statistics: types 8 (routes) and 10 (per AFI/SAFI) for this peer.
+  - `show bgp bmp` counts these frames as `route-monitoring loc-rib`.
 - Statistics Reports: `set bmp-station col1 statistics-interval 30` (1 to 86400 seconds; unset = none). Every interval the router sends one report per Established peer; a change restarts that station.
   - Counters (reset when the session comes up, gone with it): rejected by inbound policy (type 0, per prefix, also EVPN, Flowspec and VPN), duplicate advertisements (1), withdraws of a path not held (2), updates dropped for a `CLUSTER_LIST` loop (3), an `AS_PATH` loop (4), our own `ORIGINATOR_ID` (5), an `AS_CONFED` loop (6), updates (11) and prefixes (12) treated as withdraw (RFC 7606 parse errors, an unusable next hop, a stray confederation segment).
   - Gauges: Adj-RIB-In routes, all families (7); Loc-RIB routes (8); Adj-RIB-In per negotiated AFI/SAFI (9); Loc-RIB per IPv4/IPv6 unicast (10).
@@ -1149,7 +1180,7 @@ RT-Constraint routes are not exported (post-policy and dump).
 - `show bgp bmp` (`GET /v1/bgp/bmp`) shows each station per instance:
   - State: `Connecting`, `Connected` or `Backoff` (waiting out the reconnect delay), plus `last-error` after a failed dial or lost connection.
   - Settings: the monitored view and the statistics interval.
-  - Counts: monitored peers, messages sent by type (initiation, peer-up, peer-down, route-monitoring pre and post, end-of-rib, stats, termination), queue overflows and reconnect attempts (dials after the first).
+  - Counts: monitored peers, messages sent by type (initiation, peer-up, peer-down, route-monitoring pre, post and loc-rib, end-of-rib, stats, termination), queue overflows and reconnect attempts (dials after the first).
   - The counters survive reconnects but restart with the station, so a change to the station's settings resets them.
 
 ### RPKI origin validation (RFC 6811, RFC 8210)

@@ -143,6 +143,19 @@ async fn out_dump(
     None
 }
 
+/// The Loc-RIB dump alone, for a live connection (`Queue::redump`).
+pub(super) async fn loc_only(
+    hub: &Hub,
+    cfg: &StationCfg,
+    shared: &Shared,
+    wr: &mut OwnedWriteHalf,
+    info: &PeerUpInfo,
+    scope: &Scope,
+) -> Option<Ended> {
+    let rib = hub.rib()?;
+    loc_dump(hub, &rib, (cfg, shared, scope), wr, info).await
+}
+
 /// The Loc-RIB dump (RFC 9069 section 5.4): every best path as Route
 /// Monitoring, chunked like `one_stream`, then one End-of-RIB per family of
 /// the fabricated OPEN. Nothing while a selection deferral runs: its end

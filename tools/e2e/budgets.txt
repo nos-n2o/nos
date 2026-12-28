@@ -46,6 +46,7 @@ vpn 150
 vpn-export 70
 vpn-export-chunked 70
 srv6-ospfv3 240
+bgp-lu 90
 evpn-fdb 120
 evpn-esi 190
 evpn-esi-srl 240

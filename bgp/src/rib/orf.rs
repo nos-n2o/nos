@@ -1,6 +1,6 @@
 //! The receive side of prefix ORF (RFC 5291/5292, #2063): the filter a peer
-//! sent, applied in `build_advertisement` (so `fan_out`, ADD-PATH,
-//! default-originate, `resend_all` and the outbox backlog all obey it, ANDed
+//! sent, applied in `build_advertisement` (so `fan_out`, `ADD-PATH`,
+//! `default-originate`, `resend_all` and the outbox backlog all obey it, combined
 //! with the export policy), and the 30 s wait of a fresh session's first dump.
 
 use std::net::IpAddr;
@@ -81,7 +81,9 @@ impl BgpRib {
 
     /// How many ORF entries `peer` has in force for `family`.
     pub fn orf_entries(&self, peer: IpAddr, family: AddressFamily) -> usize {
-        self.peer_outboxes.get(&peer).map_or(0, |o| o.orf.len(family))
+        self.peer_outboxes
+            .get(&peer)
+            .map_or(0, |o| o.orf.len(family))
     }
 
     /// An ORF refresh from `peer`. `allow` is the refresh limiter's verdict

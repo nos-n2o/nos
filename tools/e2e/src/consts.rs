@@ -207,6 +207,10 @@ pub const RR_STALE_PURGED: &str = "203.0.131.0/24";
 /// `unnegotiated-family`: what the scripted speaker announces for a family it
 /// never negotiated (SAFI 2, AFI 2) and the IPv4 unicast control after them.
 pub const UNNEG_MCAST: &str = "203.0.132.0/24";
+/// #2063: the routes the scripted speaker sends around its malformed MP_REACH.
+pub const UNNEG_V6_GOOD: &str = "2001:db8:dd1::/48";
+pub const UNNEG_V6_LATE: &str = "2001:db8:dd2::/48";
+pub const UNNEG_CONTROL2: &str = "198.18.221.0/24";
 pub const UNNEG_V6: &str = "2001:db8:622::/48";
 pub const UNNEG_CONTROL: &str = "203.0.133.0/24";
 /// `evpn-fdb`: router-a's broadcast domain and its EVPN identity. The import

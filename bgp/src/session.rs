@@ -3750,6 +3750,24 @@ mod tests {
     }
 
     #[test]
+    fn diff_peers_orf_list_change_is_in_place_but_the_capability_restarts() {
+        let a = flagged(false, false);
+        let mut list = a.clone();
+        list.orf_list = Arc::new(vec![crate::orf::from_prefix_list(
+            1,
+            "10.0.0.0/8".parse().unwrap(),
+            None,
+        )]);
+        assert_eq!(reapply(&a, &list), (false, Some(Reapply::Export)));
+        let mut cap = a.clone();
+        cap.orf_send = true;
+        assert!(reapply(&a, &cap).0, "the OPEN changed: restart");
+        let mut rx = a.clone();
+        rx.orf_receive = true;
+        assert!(reapply(&a, &rx).0);
+    }
+
+    #[test]
     fn diff_peers_policy_change_with_the_flag_is_reapplied_in_place() {
         assert_eq!(
             reapply(&flagged(true, false), &flagged(true, true)),
