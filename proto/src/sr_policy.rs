@@ -77,8 +77,7 @@ pub fn share_weights<T: PartialEq>(groups: Vec<(u32, Vec<(u32, T)>)>) -> Vec<(u3
     let all = groups
         .iter()
         .map(|(_, g)| total(g))
-        .fold(1, |l, t| l / gcd(l, t) * t)
-        .min(1 << 40);
+        .fold(1, |l, t| (l / gcd(l, t) * t).min(1 << 40));
     let mut out: Vec<(u128, T)> = Vec::new();
     for (w, items) in groups {
         let unit = u128::from(w.max(1)) * all;
@@ -226,6 +225,10 @@ mod tests {
             [(256, "a"), (128, "b")]
         );
         assert_eq!(share_weights::<u8>(vec![]), []);
+        // Many coprime totals: their common multiple is far past a u128.
+        let many = (0..32).map(|k| (1, vec![(u32::MAX - 2 * k, k)]));
+        let equal: Vec<_> = (0..32).map(|k| (1, k)).collect();
+        assert_eq!(share_weights(many.collect()), equal);
     }
 
     #[test]

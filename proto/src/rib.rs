@@ -1113,7 +1113,8 @@ pub enum RibRequest {
     SubscribeBest,
     /// Push subscription (`nos-mrouted`, #1827, and `nos-bgpd`, #2059):
     /// `RibEvent::RoutesChanged` after every change of this table's winning
-    /// routes or SR policies, so RPF lookups and VPN next hops are redone. The subscriber never writes again. Appended.
+    /// routes or SR policies, so RPF lookups and VPN next hops are redone.
+    /// The subscriber never writes again. Appended.
     SubscribeRouteChanges,
     /// One-shot: the state of this table's SR policies, answered by
     /// `RibEvent::SrPolicies` (#2059). Appended (postcard indexes by
