@@ -121,6 +121,7 @@ pub(super) fn ilm(adjs: &[Adjacency]) -> Vec<nos_proto::IlmRoute> {
                 interface_id: None,
                 labels: Vec::new(),
             }],
+            sid: None,
         })
         .collect()
 }

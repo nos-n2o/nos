@@ -740,6 +740,39 @@ fn rpki_state_community_on_receipt() {
     assert_eq!(r.extended_communities, vec![RT]);
 }
 
+/// #2059: a colour steers from iBGP and confederation peers, and from eBGP
+/// only with `color-steering` or when our import policy sets it.
+#[test]
+fn only_a_trusted_or_policy_colour_steers() {
+    const RED: u64 = 0x030b_0000_0000_0064; // color:100
+    let red = nos_proto::SrColor { color: 100, co: 0 };
+    let compile = |s: &str| nos_rpl::compile(s, &nos_rpl::Symbols::EMPTY).unwrap();
+    let (plain, set) = (
+        compile("accept\n"),
+        compile("this.bgp.extended_communities.add(color(100))\naccept\n"),
+    );
+    let peer = addr("10.0.0.1");
+    let mut update = ebgp_update(vec!["1.2.3.0/24"], vec![65001], "10.0.0.1");
+    let mut run = |ibgp: bool, on: bool, received: Vec<u64>, policy| {
+        let mut rib = new_rib(65000);
+        rib.set_peer_color_steering(peer, on);
+        let _rx = register_peer(&mut rib, peer, ibgp, addr("10.0.0.254"));
+        update.attributes.as_mut().unwrap().extended_communities = received;
+        rib.handle_update(peer, ibgp, v4("192.0.2.1"), &update, policy);
+        let r = &rib.adj_rib_in[&peer][&prefix("1.2.3.0/24")][0].1;
+        assert!(r.extended_communities.contains(&RED), "still propagated");
+        rib.push_snapshot().1[&prefix("1.2.3.0/24")].8.clone()
+    };
+    let steered = vec![vec![red]];
+    let none: Vec<Vec<nos_proto::SrColor>> = vec![];
+    assert_eq!(run(true, false, vec![RED], &plain), steered, "ibgp");
+    assert_eq!(run(false, false, vec![RED], &plain), none, "ebgp");
+    assert_eq!(run(false, true, vec![RED], &plain), steered, "opted in");
+    assert_eq!(run(false, false, vec![], &set), steered, "set by policy");
+    // Received and set: the policy's own one counts.
+    assert_eq!(run(false, false, vec![RED], &set), steered);
+}
+
 /// #162 send side: exactly one RFC 8097 community, regenerated from our
 /// own state, toward an opted-in iBGP peer only; non-transitive extended
 /// communities never reach eBGP.

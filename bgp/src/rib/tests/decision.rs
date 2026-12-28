@@ -634,6 +634,7 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             true,
             None,
             Vec::new(),
+            Vec::new(),
             Vec::new()
         )
     );
@@ -652,6 +653,7 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             None,
             true,
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new()
         )
@@ -839,6 +841,7 @@ fn push_snapshot_carries_runner_up_as_backup() {
             false,
             None,
             Vec::new(),
+            Vec::new(),
             Vec::new()
         ))
     );
@@ -855,6 +858,7 @@ fn push_snapshot_carries_runner_up_as_backup() {
             None,
             false,
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new()
         ))
@@ -940,6 +944,42 @@ fn multipath_installs_equal_paths_from_the_same_neighbour_as() {
     let (hops, backup) = mp_hops(&rib);
     assert_eq!(hops.len(), 1);
     assert!(backup.is_some() && !hops.contains(&backup.unwrap()));
+}
+
+/// #2059: each next hop of a multipath set has the colours of its own path,
+/// and a colour change alone is a new push.
+#[test]
+fn multipath_next_hops_carry_their_own_colours() {
+    let mut rib = new_rib(65000);
+    rib.set_maximum_paths(Some(2), false);
+    learn_mp(&mut rib, "10.0.0.1", false, vec![65001], "10.0.0.10", None);
+    learn_mp(&mut rib, "10.0.0.2", false, vec![65001], "10.0.0.20", None);
+    let colors = |rib: &BgpRib| rib.push_snapshot().1[&prefix("1.2.3.0/24")].8.clone();
+    assert_eq!(colors(&rib).len(), 0);
+    let red = nos_rpl::compile(
+        "this.bgp.extended_communities.add(color(100))\nthis.bgp.extended_communities.add(color(200:1))\naccept\n",
+        &nos_rpl::Symbols::EMPTY,
+    )
+    .unwrap();
+    rib.handle_update(
+        addr("10.0.0.2"),
+        false,
+        v4("192.0.2.1"),
+        &update_with(
+            "1.2.3.0/24",
+            vec![65001],
+            "10.0.0.20",
+            message::Origin::Igp,
+            None,
+        ),
+        &red,
+    );
+    let c = |color, co| nos_proto::SrColor { color, co };
+    assert_eq!(
+        colors(&rib),
+        vec![vec![], vec![c(200, 1), c(100, 0)]],
+        "highest colour first"
+    );
 }
 
 /// Learns `1.2.3.0/24` from eBGP `peer` (AS 65001) with a link bandwidth

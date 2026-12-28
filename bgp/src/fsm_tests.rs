@@ -64,6 +64,7 @@ fn rpeer() -> ResolvedPeer {
         announce_rpki_state: false,
         blackhole: None,
         soft_reconfiguration_inbound: false,
+        color_steering: false,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,

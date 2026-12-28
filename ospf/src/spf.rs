@@ -107,6 +107,8 @@ pub struct RouteEntry {
     pub labels: BTreeMap<Ipv4Addr, Vec<u32>>,
     /// The Prefix-SID those labels come from.
     pub sid: Option<PrefixSid>,
+    /// The SRGB of the router that advertised `sid`, when known.
+    pub sid_srgb: Option<(u32, u32)>,
     /// External route tag of the winning E1/E2 LSA (RFC 2328 A.4.5); `None`
     /// for a tag of 0 and for intra/inter-area routes (#1561).
     pub tag: Option<u32>,
@@ -200,6 +202,7 @@ impl RouteEntry {
             area: Ipv4Addr::UNSPECIFIED,
             labels: BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
             tag: None,
         }
     }
@@ -704,9 +707,31 @@ fn attach_labels(
             if let Some(stack) = stack {
                 route.labels.insert(hop, stack);
                 route.sid = Some(sid);
+                route.sid_srgb = sr.srgb.get(&owner).copied();
             }
         }
     }
+}
+
+/// The Prefix-SID behind each label of `routes` (#2059). An index alone names
+/// one: an absolute SID has no meaning in another SRGB. The block is the
+/// owner's, ours when the owner advertises none here.
+fn ilm_sids(srgb: Option<(u32, u32)>, routes: &[RouteEntry]) -> HashMap<u32, nos_proto::IlmSid> {
+    let mut out = HashMap::new();
+    for r in routes {
+        let (Some(sid), Some(ours)) = (r.sid.filter(|s| !s.absolute), srgb) else {
+            continue;
+        };
+        if let Some(label) = nos_ospf_common::sr::label_in(srgb, &sid) {
+            out.entry(label).or_insert(nos_proto::IlmSid {
+                prefix: r.prefix.into(),
+                algorithm: sid.algorithm,
+                index: sid.value,
+                srgb: r.sid_srgb.unwrap_or(ours),
+            });
+        }
+    }
+    out
 }
 
 /// The local ILM (#1165) for `routes`: a swap or PHP pop per Prefix-SID route
@@ -733,9 +758,14 @@ pub fn ilm_routes(
             .collect();
         Some((sid, hops))
     });
+    let sids = ilm_sids(srgb, routes);
     nos_ospf_common::sr::build_ilm(srgb, own, hops)
         .into_iter()
-        .map(|(label, hops)| nos_proto::IlmRoute { label, hops })
+        .map(|(label, hops)| nos_proto::IlmRoute {
+            label,
+            hops,
+            sid: sids.get(&label).copied(),
+        })
         .collect()
 }
 
@@ -1191,6 +1221,7 @@ pub fn compute_flex(
             area: Ipv4Addr::UNSPECIFIED,
             labels,
             sid: Some(sid),
+            sid_srgb: db.srgb.get(&owner).copied(),
             tag: None,
         });
     }
@@ -1877,6 +1908,7 @@ fn collect_network_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                sid_srgb: None,
                 tag: None,
             },
         );
@@ -1930,6 +1962,7 @@ fn collect_stub_routes(
                     area: Ipv4Addr::UNSPECIFIED,
                     labels: BTreeMap::new(),
                     sid: None,
+                    sid_srgb: None,
                     tag: None,
                 },
             );
@@ -1991,6 +2024,7 @@ fn collect_intra_area_stub_routes(
                     area: Ipv4Addr::UNSPECIFIED,
                     labels: BTreeMap::new(),
                     sid: None,
+                    sid_srgb: None,
                     tag: None,
                 },
             );
@@ -2044,6 +2078,7 @@ fn collect_summary_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                sid_srgb: None,
                 tag: None,
             },
         );
@@ -2147,6 +2182,7 @@ fn collect_external_routes(
                 area: Ipv4Addr::UNSPECIFIED,
                 labels: BTreeMap::new(),
                 sid: None,
+                sid_srgb: None,
                 tag: (ext.external_route_tag != 0).then_some(ext.external_route_tag),
             },
         );
@@ -2586,6 +2622,7 @@ mod tests {
             area: Ipv4Addr::UNSPECIFIED,
             labels: BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
             tag: None,
         };
         let applied = |metric, class| {
@@ -4418,6 +4455,16 @@ mod tests {
         assert_eq!(
             by(16002).hops[0].gateway,
             std::net::IpAddr::V4(addr(10, 0, 0, 2))
+        );
+        assert_eq!(by(16001).sid, None);
+        assert_eq!(
+            by(16003).sid,
+            Some(nos_proto::IlmSid {
+                prefix: "9.9.9.3/32".parse().unwrap(),
+                algorithm: 0,
+                index: 3,
+                srgb: (18000, 8000),
+            })
         );
         assert_eq!(ilm_routes(Some((16000, 8000)), &[], &[]).len(), 0);
     }

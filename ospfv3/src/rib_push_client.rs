@@ -651,6 +651,7 @@ mod tests {
         let ilm = vec![IlmRoute {
             label: 16005,
             hops: Vec::new(),
+            sid: None,
         }];
         assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &ilm, 4).await);
         assert!(push_snapshot(&mut pushed, "i1", Vec::new(), &[], 4).await);

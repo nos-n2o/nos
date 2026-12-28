@@ -840,7 +840,8 @@ pub fn encode_nlri(nlri: &EvpnNlri, out: &mut Vec<u8>) {
 
 /// Renders an RFC 4360 / RFC 5668 / RFC 7432 extended community for `show`:
 /// Route Target / Route Origin as `RT:65000:10000`, VXLAN-style Encapsulation
-/// as `encap:8`, ES-Import as `ES-Import:…`, an ESI Label as
+/// as `encap:8`, a colour as `color:100` (`color:100:1` with a Color-Only type), ES-Import
+/// as `ES-Import:…`, an ESI Label as
 /// `esi-label:single-active|all-active`, the §7.8 Default Gateway flag as
 /// `default-gw`, an RFC 8584 DF Election as `df-election:modulo|hrw|preference|lowest-preference|alg<N>`
 /// (`,ac-df` when that capability is set), an RFC 9135 Router's MAC as
@@ -873,6 +874,10 @@ pub fn format_ext_community(c: u64) -> String {
         _ if nos_rpl::vm::is_link_bandwidth(c) => {
             let (asn, bw) = nos_rpl::vm::link_bandwidth(&[c]).unwrap_or_default();
             format!("lb:{asn}:{bw}")
+        }
+        // RFC 9012 section 4.3 (#2059): `color:<n>`.
+        _ if nos_proto::SrColor::from_ext_community(c).is_some() => {
+            nos_proto::SrColor::from_ext_community(c).map_or_default(|c| c.to_string())
         }
         (0x03, _) if b[1] == 0x0c => format!("encap:{}", u16::from_be_bytes([b[6], b[7]])),
         // RFC 7432 §7.8: an all-zero-value flag, no fields to render.
@@ -1180,6 +1185,8 @@ mod tests {
         assert_eq!(format_rd(&RD), "65000:1");
         assert_eq!(format_rd(&[0, 1, 192, 0, 2, 1, 0, 7]), "192.0.2.1:7");
         assert_eq!(format_rd(&[0, 2, 0, 1, 0, 0, 0, 9]), "65536:9");
+        assert_eq!(format_ext_community(0x030b_0000_0000_0064), "color:100");
+        assert_eq!(format_ext_community(0x030b_4000_0000_0064), "color:100:1");
         assert_eq!(
             format_ext_community(0x0002_fde8_0000_2710),
             "RT:65000:10000"

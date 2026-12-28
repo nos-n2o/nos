@@ -144,12 +144,13 @@ pub(crate) use vpn_out::VpnCopy;
 
 use adj_in::{evpn_mac_key, mobility_key, AddPathSent, PathCounts, PathKey, PeerTable};
 pub use decision::Hops;
+use decision::Multipath;
 /// `rib_push_client`'s drain: per changed prefix, its entry now.
 pub type UnicastDrained = Drained<IpNet, Option<Hops>>;
 use decision::{
-    best_index, best_path, build_advertisement, eligibility, igp_lookup, multipath_next_hops,
-    multipath_weights, origin_rank, otc_leak, rank, redistributed_route, runner_up_next_hop,
-    Candidate,
+    best_index, best_path, build_advertisement, eligibility, igp_lookup, multipath_colors,
+    multipath_next_hops, multipath_weights, origin_rank, otc_leak, rank, redistributed_route,
+    runner_up_next_hop, Candidate,
 };
 pub use flowspec_validate::{FlowValidity, InvalidReason};
 
@@ -261,6 +262,8 @@ fn to_policy_input<'a>(
 /// Runs a compiled RPL policy against a candidate route — a peer's import
 /// policy against a freshly-received UPDATE, or the redistribute policy
 /// against a locally-redistributed route (see `apply_redistribute_update`).
+/// Received colours that do not count (`RibRoute::ignored_colors`) do when the
+/// policy also sets them itself (#2059).
 /// `None` means reject: for peer import, the caller treats the prefix like
 /// an explicit withdrawal instead of inserting it, since a rejected route
 /// must not linger in `adj_rib_in` from an earlier, now-superseded UPDATE;
@@ -273,10 +276,28 @@ fn apply_policy(
     rd: Option<[u8; 8]>,
 ) -> Option<RibRoute> {
     let segs = policy_segments(&candidate);
+    let mut ignored = None;
+    if !candidate.ignored_colors.is_empty() {
+        // The same run without them tells which ones the policy adds.
+        let mut bare = candidate.clone();
+        bare.extended_communities
+            .retain(|c| !candidate.ignored_colors.contains(c));
+        if let nos_rpl::Verdict::Accept {
+            extended_communities: set,
+            ..
+        } = nos_rpl::vm::run(policy, &to_policy_input(prefix, &bare, &segs, peer, rd))
+        {
+            let left = candidate.ignored_colors.iter().copied();
+            ignored = Some(left.filter(|c| !set.contains(c)).collect());
+        }
+    }
     let verdict = nos_rpl::vm::run(
         policy,
         &to_policy_input(prefix, &candidate, &segs, peer, rd),
     );
+    if let Some(i) = ignored {
+        candidate.ignored_colors = i;
+    }
     // VPN routes (`rd`) carry a next hop of either family; others are checked.
     // ponytail: the session transport is unknown on import, so a v4 prefix is
     // checked as if ENH were possible (v6 literal kept); `build_advertisement`
@@ -626,6 +647,26 @@ pub struct RibRoute {
     /// Local route tag (`this.bgp.tag`, #1591): set by import/redistribute
     /// policy, never sent to a peer and not a path attribute. `None` = 0.
     pub tag: Option<u32>,
+    /// The Color extended communities of an eBGP peer without
+    /// `color-steering`: they are propagated, but steer nothing (#2059).
+    pub ignored_colors: Arc<[u64]>,
+}
+
+impl RibRoute {
+    /// The colours that steer this route onto an SR policy, highest first
+    /// (RFC 9256 section 8.4.1).
+    #[must_use]
+    pub fn steering_colors(&self) -> Vec<nos_proto::SrColor> {
+        let mut c: Vec<_> = self
+            .extended_communities
+            .iter()
+            .filter(|c| !self.ignored_colors.contains(c))
+            .filter_map(|c| nos_proto::SrColor::from_ext_community(*c))
+            .collect();
+        c.sort_unstable_by(|a, b| b.cmp(a));
+        c.dedup();
+        c
+    }
 }
 
 /// RFC 7999: `communities` carry BLACKHOLE and `prefix` is inside the peer's
@@ -961,6 +1002,8 @@ pub struct BgpRib {
     first_as_warned: HashMap<IpAddr, (Instant, u64)>,
     /// iBGP peers exchanging RFC 8097 states (`set_peer_rpki_state`).
     rpki_state_peers: HashSet<IpAddr>,
+    /// eBGP peers whose received colours steer (`set_peer_color_steering`).
+    color_steering_peers: HashSet<IpAddr>,
     /// RFC 7999 blackhole prefix-lists per peer (`set_peer_blackhole`); a peer
     /// not in it honours nothing.
     blackhole_peers: HashMap<IpAddr, Arc<Vec<nos_rpl::PrefixListEntry>>>,
@@ -1159,7 +1202,7 @@ pub struct BgpRib {
     /// Per prefix, the multipath next-hop set (`multipath_next_hops`) when
     /// it holds two or more — absent means the winner's own next hop alone —
     /// with its UCMP weights (`multipath_weights`, empty = equal cost).
-    multipaths: HashMap<IpNet, (Vec<IpAddr>, Vec<u32>)>,
+    multipaths: HashMap<IpNet, Multipath>,
     /// `BgpInstance.maximum_paths` (1 when unset): how many next hops a
     /// prefix may install.
     maximum_paths: usize,
@@ -1227,6 +1270,7 @@ impl BgpRib {
             first_as_warned: HashMap::new(),
             blackhole_peers: HashMap::new(),
             rpki_state_peers: HashSet::new(),
+            color_steering_peers: HashSet::new(),
             gs_peers: HashMap::new(),
             local_router_id: Ipv4Addr::UNSPECIFIED,
             cluster_id: Ipv4Addr::UNSPECIFIED,
@@ -1678,6 +1722,16 @@ impl BgpRib {
         }
     }
 
+    /// Records whether the colours an eBGP `peer` sends steer its routes
+    /// (`color-steering`, #2059). Call before `peer_established`.
+    pub fn set_peer_color_steering(&mut self, peer: IpAddr, on: bool) {
+        if on {
+            self.color_steering_peers.insert(peer);
+        } else {
+            self.color_steering_peers.remove(&peer);
+        }
+    }
+
     /// Sets the broadcast domains fed by `fdb_push_client`.
     pub fn set_fdb_domains(&mut self, domains: Vec<String>) {
         self.fdb_domains = domains;
@@ -1742,6 +1796,7 @@ impl BgpRib {
                 r.tag,
                 labeled::push_labels(p.label),
                 Vec::new(),
+                decision::hop_colors([r]),
             ));
         }
         let route = self.loc_rib.get(&prefix)?;
@@ -1756,13 +1811,14 @@ impl BgpRib {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ));
         }
-        let (hops, weights) = self
+        let (hops, weights, colors) = self
             .multipaths
             .get(&prefix)
             .cloned()
-            .unwrap_or_else(|| (vec![next_hop], Vec::new()));
+            .unwrap_or_else(|| (vec![next_hop], Vec::new(), decision::hop_colors([route])));
         Some((
             hops,
             self.backups.get(&prefix).copied(),
@@ -1773,6 +1829,7 @@ impl BgpRib {
             route.tag,
             Vec::new(),
             weights,
+            colors,
         ))
     }
 
@@ -2609,7 +2666,10 @@ impl BgpRib {
                 (Some(b), true) => multipath_weights(&candidates, b, &self.igp, &multipath),
                 _ => Vec::new(),
             };
-            let set = (multipath.clone(), weights);
+            let colors = best.as_ref().map_or_else(Vec::new, |b| {
+                multipath_colors(&candidates, b, &self.igp, &multipath)
+            });
+            let set = (multipath.clone(), weights, colors);
             if self.multipaths.get(&prefix) != Some(&set) {
                 debug!(
                     next_hops = multipath.len(),

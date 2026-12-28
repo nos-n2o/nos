@@ -307,6 +307,7 @@ fn resolve_one(
         shutdown: shutdown.or_else(|| group.shutdown.clone()),
         maximum_prefix: group.maximum_prefix,
         announce_rpki_state: group.announce_rpki_state,
+        color_steering: group.color_steering,
         soft_reconfiguration_inbound: group.soft_reconfiguration_inbound,
         blackhole: group.blackhole.as_ref().map(|b| {
             Arc::new(

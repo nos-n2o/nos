@@ -54,6 +54,7 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         announce_rpki_state: false,
         blackhole: None,
         soft_reconfiguration_inbound: false,
+        color_steering: false,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,

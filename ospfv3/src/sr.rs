@@ -280,6 +280,7 @@ pub fn adj_ilm(adjs: &[Adjacency]) -> Vec<nos_proto::IlmRoute> {
                 interface_id: Some(a.interface_id),
                 labels: Vec::new(),
             }],
+            sid: None,
         })
         .collect()
 }
@@ -644,6 +645,10 @@ pub fn attach_labels(
             ) {
                 route.labels.insert(hop, stack);
                 route.sid = Some(sid);
+                // An ABR's or ASBR's copy: the owner is not `owner`.
+                route.sid_srgb = matches!(route.class, PathClass::Intra)
+                    .then(|| sr.srgb.get(&owner).copied())
+                    .flatten();
             }
         }
     }
@@ -709,6 +714,7 @@ pub fn compute_flex(
         r.class = PathClass::Intra;
         r.labels = labels;
         r.sid = Some(sid);
+        r.sid_srgb = db.srgb.get(&owner).copied();
         out.push(r);
     }
     out.sort_by_key(|r| r.prefix);
@@ -747,6 +753,27 @@ pub fn compute_flex(
     (out, locators)
 }
 
+/// The Prefix-SID behind each label of `routes` (#2059). An index alone names
+/// one: an absolute SID has no meaning in another SRGB. The block is the
+/// owner's, ours when the owner advertises none here.
+fn ilm_sids(srgb: Option<(u32, u32)>, routes: &[RouteEntry]) -> HashMap<u32, nos_proto::IlmSid> {
+    let mut out = HashMap::new();
+    for r in routes {
+        let (Some(sid), Some(ours)) = (r.sid.filter(|s| !s.absolute), srgb) else {
+            continue;
+        };
+        if let Some(label) = sr::label_in(srgb, &sid) {
+            out.entry(label).or_insert(nos_proto::IlmSid {
+                prefix: r.prefix.into(),
+                algorithm: sid.algorithm,
+                index: sid.value,
+                srgb: r.sid_srgb.unwrap_or(ours),
+            });
+        }
+    }
+    out
+}
+
 /// The local ILM for `routes` (SPF-algorithm routes and flexible-algorithm
 /// ones): a swap or PHP pop per Prefix-SID route and an egress entry per own
 /// SID, keyed by label. `srgb` is this router's own block.
@@ -769,9 +796,14 @@ pub fn ilm_routes(
             .collect();
         Some((sid, hops))
     });
+    let sids = ilm_sids(srgb, routes);
     sr::build_ilm(srgb, own, hops)
         .into_iter()
-        .map(|(label, hops)| nos_proto::IlmRoute { label, hops })
+        .map(|(label, hops)| nos_proto::IlmRoute {
+            label,
+            hops,
+            sid: sids.get(&label).copied(),
+        })
         .collect()
 }
 

@@ -148,6 +148,8 @@ pub struct ResolvedPeer {
     pub maximum_prefix: nos_proto::BgpMaximumPrefix,
     /// The peer-group's RFC 8097 `announce_rpki_state` (see `BgpRib::set_peer_rpki_state`).
     pub announce_rpki_state: bool,
+    /// The peer-group's `color_steering` (see `BgpRib::set_peer_color_steering`).
+    pub color_steering: bool,
     /// The peer-group's `soft_reconfiguration_inbound` (see `BgpRib::set_peer_soft_reconfig`).
     pub soft_reconfiguration_inbound: bool,
     /// The peer-group's RFC 7999 blackhole prefix-list, resolved to its entries
@@ -3140,6 +3142,7 @@ mod tests {
             announce_rpki_state: false,
             blackhole: None,
             soft_reconfiguration_inbound: false,
+            color_steering: false,
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,

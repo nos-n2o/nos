@@ -166,6 +166,7 @@ impl RouteEntry {
             tag: None,
             labels: std::collections::BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
         }
     }
 }
@@ -207,6 +208,7 @@ impl RouteEntry {
             tag: None,
             labels: std::collections::BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
         }
     }
 
@@ -291,6 +293,9 @@ pub struct RouteEntry {
     pub labels: std::collections::BTreeMap<(Ipv6Addr, u32), Vec<u32>>,
     /// The Prefix-SID the labels come from.
     pub sid: Option<nos_ospf_common::sr::PrefixSid>,
+    /// The SRGB of the router that owns the prefix of `sid`; `None` when it
+    /// is in another area or advertises none.
+    pub sid_srgb: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4220,6 +4225,24 @@ mod tests {
             assert_eq!(by(16003).hops[0].labels, vec![17003]);
             assert_eq!(by(16003).hops[0].interface_id, Some(1));
             assert_eq!(by(16002).hops[0].labels.len(), 0);
+            assert_eq!(by(16001).sid, None);
+            assert_eq!(
+                by(16003).sid,
+                Some(nos_proto::IlmSid {
+                    prefix: "2001:db8::3/128".parse().unwrap(),
+                    algorithm: 0,
+                    index: 3,
+                    srgb: (18000, 1000),
+                })
+            );
+            // Another area's router: its block is unknown here, ours is used.
+            let mut far = routes.clone();
+            for r in &mut far {
+                r.sid_srgb = None;
+            }
+            let ilm = crate::sr::ilm_routes(Some((16000, 1000)), &own, &far);
+            let sid = ilm.iter().find(|r| r.label == 16003).unwrap().sid;
+            assert_eq!(sid.unwrap().srgb, (16000, 1000));
         }
 
         #[test]

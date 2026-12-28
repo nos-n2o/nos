@@ -2,8 +2,7 @@ use std::path::Path;
 
 use ipnet::IpNet;
 use nos_daemon::ipc::one_shot;
-use nos_proto::{ResolvedNextHop, RibEvent, RibRequest, Role};
-use std::net::IpAddr;
+use nos_proto::{NextHopQuery, ResolvedNextHop, RibEvent, RibRequest, Role};
 use tracing::trace;
 
 /// One-shot query of a `nos-ribd` instance's Linux VRF interface name.
@@ -44,14 +43,20 @@ pub async fn get_bgp_route_count(rib_socket: &Path) -> Option<u32> {
     }
 }
 
-/// One-shot `RibRequest::ResolveNextHop`: one answer per address, in order.
+/// One-shot `RibRequest::ResolveNextHop`: one answer per query, in order.
 /// `None` on any failure (or a reply of the wrong length).
 pub async fn resolve_next_hops(
     rib_socket: &Path,
-    addrs: Vec<IpAddr>,
+    queries: Vec<NextHopQuery>,
 ) -> Option<Vec<Option<ResolvedNextHop>>> {
-    let n = addrs.len();
-    match one_shot(rib_socket, Role::Ribd, RibRequest::ResolveNextHop { addrs }).await? {
+    let n = queries.len();
+    match one_shot(
+        rib_socket,
+        Role::Ribd,
+        RibRequest::ResolveNextHop { queries },
+    )
+    .await?
+    {
         RibEvent::NextHops(hops) if hops.len() == n => Some(hops),
         _ => None,
     }
@@ -201,20 +206,29 @@ mod tests {
     #[tokio::test]
     async fn resolves_next_hops_in_order_and_rejects_a_short_reply() {
         let hop = ResolvedNextHop {
-            gateway: "10.0.0.3".parse().unwrap(),
-            interface_id: None,
+            hops: vec![nos_proto::NextHop {
+                gateway: "10.0.0.3".parse().unwrap(),
+                interface_id: None,
+                labels: vec![16003],
+                weight: None,
+            }],
+            backup: None,
+            discard: false,
+            sr_policy: None,
             source: nos_proto::RouteSourceKind::Connected,
         };
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("rib.sock");
         let h = hop.clone();
         serve_once(&path, move |req| match req {
-            RibRequest::ResolveNextHop { addrs } if addrs.len() == 2 => {
+            RibRequest::ResolveNextHop { queries } if queries.len() == 2 => {
                 Some(RibEvent::NextHops(vec![Some(h.clone()), None]))
             }
             _ => None,
         });
-        let addrs = vec!["10.0.0.3".parse().unwrap(), "10.9.0.1".parse().unwrap()];
+        let addrs: Vec<NextHopQuery> = ["10.0.0.3", "10.9.0.1"]
+            .map(|a| a.parse::<std::net::IpAddr>().unwrap().into())
+            .to_vec();
         assert_eq!(
             resolve_next_hops(&path, addrs.clone()).await,
             Some(vec![Some(hop), None])

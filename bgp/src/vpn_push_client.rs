@@ -1,13 +1,16 @@
 //! Pushes the VPN routes this (underlay) instance imports into each VRF
 //! (`rib::vpn_import`) to that VRF table's `nos-ribd`
 //! (`RibRequest::PushVpnRoutes`, the `Vpn` route source), with each PE next
-//! hop resolved in this instance's own table (`RibRequest::ResolveNextHop`).
+//! hop resolved in this instance's own table (`RibRequest::ResolveNextHop`):
+//! the hops and the transport labels of the IGP, or of the SR policy that the
+//! colours of the path name (#2059), above the received label.
 //! A next hop whose PE does not resolve there is withheld until it does
 //! (the route goes once none resolves); the rest of its multipath set stays.
 //!
 //! The loop is `fdb_push_client`'s `Feed::Tables` one: a persistent
 //! connection per VRF, `Full` on connect then `Add`/`Remove`, woken by
-//! `SessionManager::push_changed` (plus `FALLBACK_TICK`, which also
+//! `SessionManager::push_changed`, by a change of the underlay table that
+//! concerns a PE (`SubscribeRouteChanges`) and by `FALLBACK_TICK` (which also
 //! re-resolves), EOF-watched so a restarted `nos-ribd` gets a fresh `Full`.
 //! Each wake drains the changed customer prefixes (`vpn_import_drain`,
 //! #1892) into a `Mirror`, resolves the distinct PEs and rebuilds only the
@@ -21,19 +24,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::SinkExt;
+use futures::{SinkExt, StreamExt};
 use ipnet::IpNet;
 use nos_proto::{
-    IpcCodec, ResolvedNextHop, RibRequest, Role, ServiceRef, VpnPath, VpnRoute, VpnRouteUpdate,
+    IpcCodec, NextHop, NextHopQuery, ResolvedNextHop, RibEvent, RibRequest, Role, ServiceRef,
+    VpnPath, VpnRoute, VpnRouteUpdate,
 };
 use tokio::io::WriteHalf;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use tokio_util::codec::FramedWrite;
+use tokio_util::codec::{FramedRead, FramedWrite};
 use tracing::{debug, info, warn};
 
 use crate::push_conn::{any_eof, split, PushReader};
-use crate::rib::{SooSkip, VpnImport, VpnImportDrain};
+use crate::rib::{SooSkip, VpnImport, VpnImportDrain, VpnImportPath};
 use crate::rib_client::resolve_next_hops;
 use crate::session::SessionManager;
 use crate::vpn::{format_rd, format_soo};
@@ -44,7 +48,7 @@ const HOLD_DOWN: Duration = Duration::from_millis(50);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 type Routes = HashMap<IpNet, VpnRoute>;
-type Resolved = HashMap<IpAddr, ResolvedNextHop>;
+type Resolved = HashMap<NextHopQuery, ResolvedNextHop>;
 
 pub fn spawn(
     watchdog_socket: PathBuf,
@@ -65,8 +69,8 @@ struct Conn {
 struct Mirror {
     imports: HashMap<IpNet, HashMap<String, VpnImport>>,
     soo: HashMap<IpNet, HashSet<SooSkip>>,
-    /// Per PE, the prefixes whose import names it.
-    pes: HashMap<IpAddr, HashSet<IpNet>>,
+    /// Per PE and colours, the prefixes whose import names it.
+    pes: HashMap<NextHopQuery, HashSet<IpNet>>,
     resolved: Resolved,
     /// Per VRF table, what its `nos-ribd` holds (once every send succeeded).
     sent: HashMap<String, Routes>,
@@ -167,11 +171,21 @@ impl Mirror {
     }
 }
 
-fn pes_of(imports: Option<&HashMap<String, VpnImport>>) -> HashSet<IpAddr> {
+/// How `p` is resolved: an `SRv6` path through its SID's locator route.
+fn query_of(p: &VpnImportPath) -> NextHopQuery {
+    NextHopQuery {
+        address: p.srv6.map_or(p.pe, IpAddr::V6),
+        colors: p.colors.clone(),
+        srv6_sid: p.srv6,
+        next_hop: (p.srv6.is_some() && !p.colors.is_empty()).then_some(p.pe),
+    }
+}
+
+fn pes_of(imports: Option<&HashMap<String, VpnImport>>) -> HashSet<NextHopQuery> {
     imports
         .into_iter()
         .flat_map(HashMap::values)
-        .flat_map(|i| i.paths.iter().map(|p| p.srv6.map_or(p.pe, IpAddr::V6)))
+        .flat_map(|i| i.paths.iter().map(query_of))
         .collect()
 }
 
@@ -183,6 +197,8 @@ async fn run(
     let mut conns: HashMap<String, Conn> = HashMap::new();
     let mut mirror = Mirror::default();
     let mut changed = sessions.push_changed();
+    // The underlay table followed for route changes.
+    let mut follow: Option<(String, Following)> = None;
     while !*shutdown.borrow() {
         let mut unconnected = false;
         // `None`: no VRF, or deferring (graceful restart): every VRF keeps
@@ -192,7 +208,12 @@ async fn run(
             let mut dirty = mirror.absorb(d);
             // A failed query keeps the last answers: dropping them would
             // withdraw every VPN route on a transient error.
-            let pes: Vec<IpAddr> = mirror.pes.keys().copied().collect();
+            if follow.as_ref().map(|(t, _)| t) != underlay.as_ref() {
+                follow = underlay
+                    .clone()
+                    .map(|t| (t.clone(), Following::start(watchdog_socket.clone(), t)));
+            }
+            let pes: Vec<NextHopQuery> = mirror.pes.keys().cloned().collect();
             if let Some(r) = resolve(&watchdog_socket, underlay, pes).await {
                 dirty.extend(mirror.resolve(r));
             }
@@ -218,6 +239,7 @@ async fn run(
         } else {
             mirror = Mirror::default();
             conns.clear();
+            follow = None;
         }
         let tick = if unconnected {
             RETRY_DELAY
@@ -234,9 +256,81 @@ async fn run(
                 }
             }
             () = eof => {}
+            () = moved(follow.as_mut().map(|(_, f)| f), &mirror.pes) => {}
             _ = shutdown.changed() => {}
         }
     }
+}
+
+/// The route changes of the underlay table (`SubscribeRouteChanges`): a new
+/// path to a PE moves its VPN routes at once, not at the next tick. Stops
+/// when dropped.
+struct Following(mpsc::Receiver<Vec<IpNet>>);
+
+impl Following {
+    fn start(watchdog_socket: PathBuf, table: String) -> Self {
+        let (tx, rx) = mpsc::channel(64);
+        tokio::spawn(async move {
+            while !tx.is_closed() {
+                follow_once(&watchdog_socket, &table, &tx).await;
+                tokio::select! {
+                    () = tokio::time::sleep(RETRY_DELAY) => {}
+                    () = tx.closed() => {}
+                }
+            }
+        });
+        Self(rx)
+    }
+}
+
+/// Forwards one subscription until either end closes.
+async fn follow_once(watchdog_socket: &Path, table: &str, tx: &mpsc::Sender<Vec<IpNet>>) {
+    let table = ServiceRef::RibTable(table.to_string());
+    let Some(socket) = resolve_once(watchdog_socket, &table).await else {
+        return;
+    };
+    let Ok(stream) = nos_pki::connect_role(&socket, Role::Ribd).await else {
+        return;
+    };
+    let (r, w) = tokio::io::split(stream);
+    let mut writer = FramedWrite::new(w, IpcCodec::<RibRequest>::default());
+    let mut reader = FramedRead::new(r, IpcCodec::<RibEvent>::default());
+    if writer
+        .send(RibRequest::SubscribeRouteChanges)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        let event = tokio::select! {
+            e = reader.next() => e,
+            () = tx.closed() => return,
+        };
+        let Some(Ok(RibEvent::RoutesChanged(prefixes))) = event else {
+            return;
+        };
+        if tx.send(prefixes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Resolves once a change that may move one of `pes` arrives (no prefix:
+/// anything may have changed), after the hold-down.
+async fn moved(follow: Option<&mut Following>, pes: &HashMap<NextHopQuery, HashSet<IpNet>>) {
+    let Some(Following(rx)) = follow else {
+        return std::future::pending().await;
+    };
+    while let Some(prefixes) = rx.recv().await {
+        let hits = |q: &NextHopQuery| prefixes.iter().any(|p| p.contains(&q.address));
+        if !pes.is_empty() && (prefixes.is_empty() || pes.keys().any(hits)) {
+            tokio::time::sleep(HOLD_DOWN).await;
+            while rx.try_recv().is_ok() {}
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Resolves every distinct PE `pes` in the `underlay` table; `None` when the
@@ -244,7 +338,7 @@ async fn run(
 async fn resolve(
     watchdog_socket: &Path,
     underlay: Option<String>,
-    mut pes: Vec<IpAddr>,
+    mut pes: Vec<NextHopQuery>,
 ) -> Option<Resolved> {
     pes.sort_unstable();
     pes.dedup();
@@ -261,34 +355,80 @@ async fn resolve(
     )
 }
 
-/// One prefix's route in `table` as pushed: the import's paths whose PE
-/// resolved, their gateway the resolution (`None`: withheld). Pure.
+/// One prefix's route in `table` as pushed: one path per underlay hop of each
+/// import path whose PE resolved (`None`: withheld), the received label under
+/// the transport ones; every PE takes an equal share of the traffic. Pure.
 fn build_route(
     table: &str,
     prefix: IpNet,
     imp: &VpnImport,
     resolved: &Resolved,
 ) -> Option<VpnRoute> {
-    let paths: Vec<VpnPath> = imp
-        .paths
-        .iter()
-        .filter_map(|p| {
-            // An SRv6 path is reached through its SID's locator route.
-            let Some(hop) = resolved.get(&p.srv6.map_or(p.pe, IpAddr::V6)) else {
-                debug!(table = %table, prefix = %prefix, next_hop = %p.pe, "vpn route withheld, pe next hop unresolved in the underlay");
-                return None;
+    let mut groups: Vec<(u32, Vec<(u32, VpnPath)>)> = Vec::new();
+    let mut backups: Vec<NextHop> = Vec::new();
+    let mut sr_policy: Vec<String> = Vec::new();
+    let mut any = false;
+    for p in &imp.paths {
+        let Some(r) = resolved.get(&query_of(p)) else {
+            debug!(table = %table, prefix = %prefix, next_hop = %p.pe, "vpn route withheld, pe next hop unresolved in the underlay");
+            continue;
+        };
+        any = true;
+        // The hops to an SRv6 service hold every segment already.
+        let service = |mut h: NextHop| {
+            if p.srv6.is_none() {
+                h.labels.extend(&p.labels);
+            }
+            h
+        };
+        if let Some(name) = &r.sr_policy
+            && !sr_policy.contains(name)
+        {
+            sr_policy.push(name.clone());
+        }
+        backups.extend(r.backup.clone().map(service));
+        let share = r.hops.iter().map(|h| {
+            let hop = NextHop {
+                weight: None,
+                ..service(h.clone())
             };
-            Some(VpnPath {
+            let path = VpnPath {
                 srv6_sid: p.srv6,
                 pe_next_hop: p.pe,
                 rd: format_rd(&p.rd),
-                gateway: hop.gateway,
-                interface_id: hop.interface_id,
-                labels: p.labels.clone(),
-            })
+                hop,
+            };
+            (h.weight.unwrap_or(1), path)
+        });
+        if !r.hops.is_empty() {
+            groups.push((1, share.collect()));
+        }
+    }
+    if !any {
+        return None;
+    }
+    let shared = nos_proto::share_weights(groups);
+    let equal = shared.iter().all(|(w, _)| *w == 1);
+    let paths: Vec<VpnPath> = shared
+        .into_iter()
+        .map(|(w, mut p)| {
+            p.hop.weight = (!equal).then_some(w);
+            p
         })
         .collect();
-    (!paths.is_empty()).then_some(VpnRoute { prefix, paths })
+    let used = |b: &NextHop| {
+        paths
+            .iter()
+            .any(|p| (p.hop.gateway, &p.hop.labels) == (b.gateway, &b.labels))
+    };
+    Some(VpnRoute {
+        prefix,
+        backup: backups.into_iter().find(|b| !used(b)),
+        // Every PE that resolves is behind a policy that drops.
+        discard: paths.is_empty(),
+        sr_policy,
+        paths,
+    })
 }
 
 /// Logs each path newly refused by Site of Origin, once; `held` becomes `now`.
@@ -305,12 +445,12 @@ fn log_change(table: &str, prefix: IpNet, old: Option<&VpnRoute>, new: Option<&V
         (None, Some(r)) => {
             // One line per next hop, the single-path format unchanged.
             for p in &r.paths {
-                info!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, evt_key = "*", evt = "vpn-route-imported", "vpn route imported");
+                info!(table = %table, prefix = %prefix, labels = ?p.hop.labels, rd = %p.rd, next_hop = %p.pe_next_hop, evt_key = "*", evt = "vpn-route-imported", "vpn route imported");
             }
         }
         (Some(b), Some(r)) if b != r => {
             for p in &r.paths {
-                debug!(table = %table, prefix = %prefix, labels = ?p.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route import changed");
+                debug!(table = %table, prefix = %prefix, labels = ?p.hop.labels, rd = %p.rd, next_hop = %p.pe_next_hop, "vpn route import changed");
             }
         }
         (Some(_), None) => {
@@ -410,9 +550,132 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn hop(gw: &str, oif: u32, labels: &[u32]) -> NextHop {
+        NextHop {
+            gateway: ip(gw),
+            interface_id: Some(oif),
+            labels: labels.to_vec(),
+            weight: None,
+        }
+    }
+
+    fn answer(hops: Vec<NextHop>) -> ResolvedNextHop {
+        ResolvedNextHop {
+            hops,
+            backup: None,
+            discard: false,
+            sr_policy: None,
+            source: RouteSourceKind::Ospf,
+        }
+    }
+
+    /// #2059: the transport stack goes above the VPN label, two PEs share
+    /// equally whatever their hop count, the policy's backup and name are kept,
+    /// a dropped PE leaves its share, and all dropped is a discard.
+    #[test]
+    fn transport_labels_weights_backup_and_discard() {
+        let color = nos_proto::SrColor { color: 100, co: 0 };
+        let mut gold = path("192.0.2.1", 100);
+        gold.colors = vec![color];
+        let q = NextHopQuery {
+            colors: vec![color],
+            ..ip("192.0.2.1").into()
+        };
+        let mut steered = answer(vec![
+            hop("10.0.0.3", 5, &[16103, 16104]),
+            hop("10.0.0.4", 6, &[16104]),
+        ]);
+        steered.backup = Some(hop("10.0.0.1", 3, &[16004]));
+        steered.sr_policy = Some("GOLD".into());
+        let plain = answer(vec![hop("10.0.0.2", 4, &[16005])]);
+        let mut r: Resolved = [
+            (q.clone(), steered),
+            (ip("192.0.2.2").into(), plain.clone()),
+        ]
+        .into();
+        let imp = VpnImport {
+            paths: vec![gold, path("192.0.2.2", 200)],
+        };
+        let p: IpNet = "10.1.0.0/24".parse().unwrap();
+        let route = build_route("red", p, &imp, &r).unwrap();
+        let got: Vec<_> = route
+            .paths
+            .iter()
+            .map(|p| (p.hop.labels.clone(), p.hop.weight))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (vec![16103, 16104, 100], Some(1)),
+                (vec![16104, 100], Some(1)),
+                (vec![16005, 200], Some(2))
+            ]
+        );
+        assert_eq!(route.backup, Some(hop("10.0.0.1", 3, &[16004, 100])));
+        assert_eq!(route.sr_policy, ["GOLD"]);
+        // The policy goes down and drops: the other PE carries on, then none.
+        let dropped = ResolvedNextHop {
+            discard: true,
+            sr_policy: Some("GOLD".into()),
+            ..answer(vec![])
+        };
+        r.insert(q, dropped.clone());
+        let route = build_route("red", p, &imp, &r).unwrap();
+        assert_eq!((route.paths.len(), route.discard), (1, false));
+        r.insert(ip("192.0.2.2").into(), dropped);
+        let route = build_route("red", p, &imp, &r).unwrap();
+        assert!(route.paths.is_empty() && route.discard);
+    }
+
+    /// #2059: an `SRv6` path is resolved by its SID and pushes the segments
+    /// of the answer as they are.
+    #[test]
+    fn an_srv6_path_keeps_the_resolved_segments() {
+        let sid: std::net::Ipv6Addr = "fc00:0:3:e064::".parse().unwrap();
+        let mut srv6 = path("192.0.2.1", 0xe0640);
+        srv6.srv6 = Some(sid);
+        let q = query_of(&srv6);
+        assert_eq!((q.address, q.srv6_sid), (IpAddr::V6(sid), Some(sid)));
+        assert_eq!(q.next_hop, None, "no colour, no policy endpoint");
+        srv6.colors = vec![nos_proto::SrColor { color: 100, co: 0 }];
+        assert_eq!(query_of(&srv6).next_hop, Some(srv6.pe));
+        srv6.colors.clear();
+        let segments = nos_proto::srv6_labels(&["fc00:0:2:3:e064::".parse().unwrap()]);
+        let r: Resolved = [(q, answer(vec![hop("fe80::1", 3, &segments)]))].into();
+        let imp = VpnImport { paths: vec![srv6] };
+        let route = build_route("red", "10.1.0.0/24".parse().unwrap(), &imp, &r).unwrap();
+        assert_eq!(route.paths[0].hop.labels, segments);
+    }
+
+    /// #2059: only a change that covers a PE, or an unknown one, wakes.
+    #[tokio::test(start_paused = true)]
+    async fn an_underlay_change_wakes_only_for_a_pe() {
+        let (tx, rx) = mpsc::channel(8);
+        let mut f = Following(rx);
+        let mut pes: HashMap<NextHopQuery, HashSet<IpNet>> =
+            [(ip("192.0.2.1").into(), HashSet::new())].into();
+        let wait = Duration::from_secs(5);
+        let net = |s: &str| vec![s.parse::<IpNet>().unwrap()];
+        tx.send(net("10.0.0.0/24")).await.unwrap();
+        assert!(tokio::time::timeout(wait, moved(Some(&mut f), &pes))
+            .await
+            .is_err());
+        for hit in [net("192.0.2.1/32"), vec![]] {
+            tx.send(hit).await.unwrap();
+            moved(Some(&mut f), &pes).await;
+        }
+        pes.clear();
+        tx.send(vec![]).await.unwrap();
+        assert!(tokio::time::timeout(wait, moved(Some(&mut f), &pes))
+            .await
+            .is_err());
+        assert!(tokio::time::timeout(wait, moved(None, &pes)).await.is_err());
+    }
+
     fn path(pe: &str, label: u32) -> VpnImportPath {
         VpnImportPath {
             srv6: None,
+            colors: vec![],
             pe: ip(pe),
             labels: vec![label],
             rd: [0, 0, 0xfd, 0xe9, 0, 0, 0, 1],
@@ -430,12 +693,8 @@ mod tests {
     fn resolved2() -> Resolved {
         let mut r = resolved("10.0.0.1");
         r.insert(
-            ip("192.0.2.2"),
-            ResolvedNextHop {
-                gateway: ip("10.0.0.2"),
-                interface_id: Some(4),
-                source: RouteSourceKind::Ospf,
-            },
+            ip("192.0.2.2").into(),
+            answer(vec![hop("10.0.0.2", 4, &[])]),
         );
         r
     }
@@ -447,7 +706,7 @@ mod tests {
         let red = |t: &HashMap<String, Routes>| t["red"].clone();
         let full = build(&both, &resolved2());
         assert_eq!(full["red"][&key].paths.len(), 2);
-        assert_eq!(full["red"][&key].paths[1].labels, vec![200]);
+        assert_eq!(full["red"][&key].paths[1].hop.labels, vec![200]);
         // One PE unresolved: a subset, an Add with the smaller set, no Remove.
         let subset = build(&both, &resolved("10.0.0.1"));
         assert_eq!(subset["red"][&key].paths.len(), 1);
@@ -489,15 +748,7 @@ mod tests {
     }
 
     fn resolved(gw: &str) -> Resolved {
-        [(
-            ip("192.0.2.1"),
-            ResolvedNextHop {
-                gateway: ip(gw),
-                interface_id: Some(3),
-                source: RouteSourceKind::Ospf,
-            },
-        )]
-        .into()
+        [(ip("192.0.2.1").into(), answer(vec![hop(gw, 3, &[])]))].into()
     }
 
     #[test]
@@ -513,9 +764,7 @@ mod tests {
                 srv6_sid: None,
                 pe_next_hop: ip("192.0.2.1"),
                 rd: "65001:1".to_string(),
-                gateway: ip("10.0.0.1"),
-                interface_id: Some(3),
-                labels: vec![100],
+                hop: hop("10.0.0.1", 3, &[100]),
             }]
         );
     }
@@ -603,6 +852,9 @@ mod tests {
     async fn a_snapshot_over_the_frame_budget_goes_as_parts_then_a_full() {
         let routes: Vec<VpnRoute> = (0..20_000u32)
             .map(|i| VpnRoute {
+                backup: None,
+                discard: false,
+                sr_policy: vec![],
                 prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
                 paths: vec![build(&imports(7), &resolved("10.0.0.1"))["red"]
                     .values()
@@ -638,7 +890,10 @@ mod tests {
             resolve(tmp.path(), None, vec![]).await,
             Some(Resolved::new())
         );
-        assert_eq!(resolve(tmp.path(), None, vec![ip("192.0.2.1")]).await, None);
+        assert_eq!(
+            resolve(tmp.path(), None, vec![ip("192.0.2.1").into()]).await,
+            None
+        );
     }
 
     /// Against a fake underlay `nos-ribd` (it resolves nothing) and a fake
@@ -652,7 +907,12 @@ mod tests {
         let underlay = FakeRibd::new(&tmp.path().join("rt1.sock"), "rt1");
         watchdog.set(ServiceRef::RibTable("rt1".into()), underlay.path().into());
         assert_eq!(
-            resolve(watchdog.path(), Some("rt1".into()), vec![ip("192.0.2.1")]).await,
+            resolve(
+                watchdog.path(),
+                Some("rt1".into()),
+                vec![ip("192.0.2.1").into()]
+            )
+            .await,
             Some(Resolved::new())
         );
 

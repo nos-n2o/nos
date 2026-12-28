@@ -98,6 +98,7 @@ pub(super) fn flow_rib_route(peer: IpAddr, r: &FlowspecRoute, confed: bool) -> R
         aggregator: a.aggregator,
         otc: a.otc,
         unknown: std::sync::Arc::default(),
+        ignored_colors: std::sync::Arc::default(),
         validation_state: nos_rpl::ValidationState::NotFound,
         received_ov: None,
         tag: None,
