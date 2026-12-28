@@ -311,6 +311,17 @@ impl OspfProfileOp {
     /// Applies this edit to `config`; fails with an `OpError` when its target is missing.
     pub fn apply(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            OspfProfileOp::SetSrlg {
+                instance,
+                area_id,
+                name,
+                srlg,
+            } => {
+                find_profile_mut(config, instance, *area_id, name)?
+                    .srlg
+                    .clone_from(srlg);
+                Ok(())
+            }
             OspfProfileOp::Ensure { .. }
             | OspfProfileOp::Delete { .. }
             | OspfProfileOp::SetHelloInterval { .. }
@@ -322,7 +333,6 @@ impl OspfProfileOp {
             | OspfProfileOp::SetPriority { .. }
             | OspfProfileOp::ClearPriority { .. }
             | OspfProfileOp::SetMtu { .. }
-            | OspfProfileOp::SetSrlg { .. }
             | OspfProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
             OspfProfileOp::SetMtuIgnore { .. }
             | OspfProfileOp::SetLls { .. }
@@ -345,17 +355,6 @@ impl OspfProfileOp {
     /// new one still fails to compile until it is routed to a part.
     fn apply_part1(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
-            OspfProfileOp::SetSrlg {
-                instance,
-                area_id,
-                name,
-                srlg,
-            } => {
-                find_profile_mut(config, instance, *area_id, name)?
-                    .srlg
-                    .clone_from(srlg);
-                Ok(())
-            }
             OspfProfileOp::SetFlexLinkAttributes {
                 instance,
                 area_id,

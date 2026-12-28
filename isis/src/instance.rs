@@ -137,6 +137,7 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
             lsp_size = lsp_size.min(usize::try_from(c.mtu).unwrap_or(1500).saturating_sub(3));
         }
         adjacencies.sort_by_key(|a| (a.level, a.system_id));
+        let (attrs, srlg) = cfg.links.get(&spec.name).cloned().unwrap_or_default();
         circuits.push(CircuitInfo {
             name: spec.name.clone(),
             ifindex: c.ifindex,
@@ -148,6 +149,8 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
             adjacencies,
             dis,
             is_dis,
+            attrs,
+            srlg,
         });
     }
     circuits.sort_by(|a, b| a.name.cmp(&b.name));
@@ -174,6 +177,8 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
         sr: cfg.segment_routing.clone(),
         lfa: cfg.lfa,
         remote_lfa: cfg.remote_lfa,
+        ti_lfa: cfg.ti_lfa,
+        algorithms: engine.algorithms.clone(),
         srv6_locators: cfg.srv6_locators.clone(),
     })
 }
@@ -331,6 +336,8 @@ mod tests {
             segment_routing: None,
             lfa: false,
             remote_lfa: false,
+            ti_lfa: None,
+            links: std::collections::BTreeMap::new(),
         }
     }
 

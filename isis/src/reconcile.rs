@@ -5,13 +5,14 @@
 //! a circuit whose spec changed is restarted, one that ended on its own is
 //! respawned.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
 use nos_proto::schema::{parse_net, BfdProfile, IsisType};
 use nos_proto::{Config, DiffScope, Event};
+use nos_spf::flex::{groups_to_words, LinkAttrs};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -66,6 +67,8 @@ pub fn desired_instance(cfg: &Config, instance: &str) -> Option<InstanceCfg> {
             .then(|| inst.segment_routing.clone()),
         lfa: inst.lfa,
         remote_lfa: inst.remote_lfa,
+        ti_lfa: inst.ti_lfa,
+        links: desired_links(cfg, instance),
         srv6_locators: cfg
             .routing_tables
             .iter()
@@ -189,6 +192,32 @@ pub fn desired_circuits(cfg: &Config, instance: &str) -> Vec<CircuitSpec> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// The flexible-algorithm link attributes and the shared risk link groups of
+/// every circuit whose profile has some, by circuit name.
+fn desired_links(cfg: &Config, instance: &str) -> BTreeMap<String, (LinkAttrs, Vec<u32>)> {
+    let table = desired_table(cfg, instance);
+    cfg.interfaces
+        .iter()
+        .flat_map(|i| i.subinterfaces.iter().map(move |s| (i, s)))
+        .filter(|(_, s)| table.is_some() && s.routing_table == table)
+        .filter_map(|(i, s)| {
+            let profile = s.isis_profile.as_ref()?;
+            let p = cfg.isis_profiles.iter().find(|p| &p.name == profile)?;
+            let attrs = LinkAttrs {
+                admin_groups: groups_to_words(&p.admin_groups),
+                te_metric: p.te_metric,
+                delay: p.delay,
+            };
+            let name = if s.tag == 0 {
+                i.name.clone()
+            } else {
+                format!("{}.{}", i.name, s.tag)
+            };
+            (!attrs.is_empty() || !p.srlg.is_empty()).then(|| (name, (attrs, p.srlg.clone())))
+        })
+        .collect()
 }
 
 /// The `bfd-profile` of every non-passive circuit that names one (RFC 6213),
@@ -490,6 +519,18 @@ mod tests {
         cfg.isis_instances[0].remote_lfa = true;
         let d = desired_instance(&cfg, "i").unwrap();
         assert!(d.segment_routing.is_some() && d.remote_lfa && !d.lfa);
+        assert!(d.ti_lfa.is_none() && d.links.is_empty());
+        // The link attributes reach the engine and leave the circuit alone.
+        let before = desired_circuits(&cfg, "i");
+        cfg.isis_instances[0].ti_lfa = Some(nos_proto::TiLfaMode::Node);
+        cfg.isis_profiles[0].admin_groups = vec![1];
+        cfg.isis_profiles[0].srlg = vec![7];
+        let d = desired_instance(&cfg, "i").unwrap();
+        assert_eq!(d.ti_lfa, Some(nos_proto::TiLfaMode::Node));
+        let (attrs, srlg) = d.links.values().next().unwrap();
+        assert_eq!((&attrs.admin_groups[..], &srlg[..]), (&[2][..], &[7][..]));
+        assert!(before.iter().any(|c| d.links.contains_key(&c.name)));
+        assert_eq!(desired_circuits(&cfg, "i"), before);
         assert!(mt(&cfg).iter().all(|m| *m));
         cfg.isis_profiles[0].multi_topology_ipv6 = IsisCircuitMt::Disabled;
         assert!(mt(&cfg).iter().all(|m| !m));

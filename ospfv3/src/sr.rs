@@ -399,16 +399,20 @@ impl SrDb {
 
     /// The FAD the area uses for `algo` (`nos_spf::flex::select_fad`), among
     /// the originators in `reachable`. `Err`: why this router must not take part.
-    pub fn select_fad(
+    pub fn select_fad<S: std::hash::BuildHasher>(
         &self,
-        reachable: &HashSet<Ipv4Addr>,
+        reachable: &HashSet<Ipv4Addr, S>,
         algo: u8,
     ) -> Result<(Ipv4Addr, Fad), &'static str> {
         nos_spf::flex::select_fad(self.all_fads(), |r| reachable.contains(&r), algo)
     }
 
     /// The router whose FAD wins for `algo`, supported or not.
-    pub fn winning_fad(&self, reachable: &HashSet<Ipv4Addr>, algo: u8) -> Option<Ipv4Addr> {
+    pub fn winning_fad<S: std::hash::BuildHasher>(
+        &self,
+        reachable: &HashSet<Ipv4Addr, S>,
+        algo: u8,
+    ) -> Option<Ipv4Addr> {
         nos_spf::flex::winning_fad(self.all_fads(), |r| reachable.contains(&r), algo)
             .map(|(r, _)| r)
     }
@@ -512,8 +516,7 @@ pub(crate) fn ti_lfas(
             srlg: srlg
                 .iter()
                 .find(|(i, _)| *i == e.hop.1)
-                .map(|(_, g)| g.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(_, g)| g.clone()),
         })
         .collect();
     let mut planner = Planner::new(
@@ -715,7 +718,9 @@ pub fn ilm_routes(
 /// `show ospfv3 segment-routing`: the SRGBs, Prefix-SIDs, Adj-SIDs, algorithms
 /// and flexible algorithm definitions, one `SrDb` per area with the routers
 /// reachable in it.
-pub fn summary(dbs: &[(SrDb, HashSet<Ipv4Addr>)]) -> nos_proto::Ospfv3SrSummary {
+pub fn summary<S: std::hash::BuildHasher>(
+    dbs: &[(SrDb, HashSet<Ipv4Addr, S>)],
+) -> nos_proto::Ospfv3SrSummary {
     let mut out = nos_proto::Ospfv3SrSummary::default();
     for (db, near) in dbs {
         out.srgb.extend(

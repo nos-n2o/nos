@@ -288,6 +288,8 @@ pub enum Resolved {
     ShowIsisNeigh,
     /// `show isis interface`.
     ShowIsisInterface,
+    /// `show isis segment-routing`.
+    ShowIsisSegmentRouting,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     ShowOspfv3SegmentRouting,
@@ -494,6 +496,7 @@ impl Resolved {
             | Resolved::ShowOspfv3SegmentRouting
             | Resolved::ShowIsisNeigh
             | Resolved::ShowIsisInterface
+            | Resolved::ShowIsisSegmentRouting
             | Resolved::Error(_) => false,
         }
     }
@@ -654,6 +657,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowOspfv3Interface => Resolved::ShowOspfv3Interface,
         Command::ShowIsisNeigh => Resolved::ShowIsisNeigh,
         Command::ShowIsisInterface => Resolved::ShowIsisInterface,
+        Command::ShowIsisSegmentRouting => Resolved::ShowIsisSegmentRouting,
         Command::ShowOspfv3Route => Resolved::ShowOspfv3Route,
         Command::ShowOspfv3SegmentRouting => Resolved::ShowOspfv3SegmentRouting,
         Command::ShowOspfv3Database {
@@ -822,6 +826,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowOspfv3Interface
         | Command::ShowIsisNeigh
         | Command::ShowIsisInterface
+        | Command::ShowIsisSegmentRouting
         | Command::ShowOspfv3Route
         | Command::ShowOspfv3SegmentRouting
         | Command::ShowOspfv3Database { .. }

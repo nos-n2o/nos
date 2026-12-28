@@ -12,6 +12,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use nos_proto::{IsisLevel, IsisThreeWay};
+use nos_spf::flex::{self, Fad, LinkAttrs};
 
 /// Intradomain Routeing Protocol Discriminator: the NLPID of IS-IS
 /// (ISO 10589 section 9.5; Wireshark `isis`, FRR `ISO10589_ISIS`).
@@ -399,6 +400,33 @@ pub mod sr {
     pub const SUB_PREFIX_SID: u8 = 3;
     /// SR-Algorithm sub-TLV of TLV 242 (section 3.2).
     pub const SUB_SR_ALGORITHM: u8 = 19;
+    /// Flexible Algorithm Definition sub-TLV of TLV 242 (RFC 9350 section
+    /// 5.1).
+    pub const SUB_FAD: u8 = 26;
+    /// Its sub-TLVs (section 6): exclude, include-any and include-all admin
+    /// groups, flags. 5 (exclude SRLG) is not built.
+    pub const FAD_EXCLUDE: u8 = 1;
+    /// Include-any admin groups.
+    pub const FAD_INCLUDE_ANY: u8 = 2;
+    /// Include-all admin groups.
+    pub const FAD_INCLUDE_ALL: u8 = 3;
+    /// Definition flags.
+    pub const FAD_FLAGS: u8 = 4;
+    /// Application-Specific Link Attributes sub-TLV of TLV 22/222 (RFC 8919
+    /// section 4.2). The attributes below keep their TLV 22 numbers in it.
+    pub const SUB_ASLA: u8 = 16;
+    /// Administrative group (RFC 5305): one word.
+    pub const ATTR_ADMIN_GROUP: u8 = 3;
+    /// Extended administrative group (RFC 7308).
+    pub const ATTR_EXT_ADMIN_GROUP: u8 = 14;
+    /// TE default metric (RFC 5305): 3 bytes.
+    pub const ATTR_TE_METRIC: u8 = 18;
+    /// Min/max unidirectional link delay (RFC 8570).
+    pub const ATTR_MIN_MAX_DELAY: u8 = 34;
+    /// The L flag of an ASLA: read the attributes outside it.
+    pub const ASLA_L: u8 = 0x80;
+    /// The X bit of the standard application bit mask: flexible algorithm.
+    pub const SABM_X: u8 = 0x10;
     /// SR Local Block sub-TLV of TLV 242 (section 3.3), kept raw.
     pub const SUB_SR_LOCAL_BLOCK: u8 = 22;
     /// SRMS Preference sub-TLV of TLV 242 (section 3.4), kept raw.
@@ -483,6 +511,12 @@ pub fn sub_tlvs(mut b: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
         b = &rest[usize::from(len)..];
         Some((ty, v))
     })
+}
+
+/// [`sub_tlvs`], or `None` when the block does not end with a whole sub-TLV.
+fn sub_tlvs_exact(b: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    let all: Vec<_> = sub_tlvs(b).collect();
+    (all.iter().map(|(_, v)| 2 + v.len()).sum::<usize>() == b.len()).then_some(all)
 }
 
 fn put_sub(out: &mut Vec<u8>, ty: u8, v: &[u8]) {
@@ -606,6 +640,89 @@ pub fn adj_sids(sub: &[u8]) -> Vec<AdjSid> {
         .collect()
 }
 
+/// The flexible-algorithm ASLA sub-TLV (RFC 8919 section 4.2) of a link's
+/// attributes, empty when it has none.
+#[must_use]
+pub fn encode_link_attrs(a: &LinkAttrs) -> Vec<u8> {
+    let mut out = Vec::new();
+    if a.is_empty() {
+        return out;
+    }
+    let mut v = vec![1, 0, sr::SABM_X];
+    if !a.admin_groups.is_empty() {
+        put_sub(
+            &mut v,
+            sr::ATTR_EXT_ADMIN_GROUP,
+            &flex::words_bytes(&a.admin_groups),
+        );
+    }
+    if let Some(m) = a.te_metric {
+        put_sub(&mut v, sr::ATTR_TE_METRIC, &m.to_be_bytes()[1..]);
+    }
+    if let Some(d) = a.delay {
+        put_sub(&mut v, sr::ATTR_MIN_MAX_DELAY, &flex::delay_value(d));
+    }
+    put_sub(&mut out, sr::SUB_ASLA, &v);
+    out
+}
+
+/// What the flexible algorithms read of the raw sub-TLVs of a TLV 22/222
+/// entry (RFC 8919 section 4.2): the ASLAs with the X bit, or without any
+/// those with both masks empty; with the L flag on one of them the legacy
+/// sub-TLVs of the entry instead. The first value of an attribute counts.
+#[must_use]
+pub fn link_attrs(sub: &[u8]) -> LinkAttrs {
+    let (mut named, mut any): (Vec<(bool, &[u8])>, _) = (Vec::new(), Vec::new());
+    for (_, v) in sub_tlvs(sub).filter(|(t, _)| *t == sr::SUB_ASLA) {
+        let [s, u, rest @ ..] = v else { continue };
+        let (sabm, udabm) = (usize::from(s & 0x7f), usize::from(u & 0x7f));
+        let Some(attrs) = rest.get(sabm + udabm..).filter(|_| sabm <= 8 && udabm <= 8) else {
+            continue;
+        };
+        let legacy = s & sr::ASLA_L != 0;
+        if sabm == 0 && udabm == 0 {
+            any.push((legacy, attrs));
+        } else if sabm > 0 && rest[0] & sr::SABM_X != 0 {
+            named.push((legacy, attrs));
+        }
+    }
+    let set = if named.is_empty() { any } else { named };
+    let mut out = LinkAttrs::default();
+    let mut group = None;
+    let mut read = |attrs: &[u8]| {
+        for (t, v) in sub_tlvs(attrs) {
+            match (t, v) {
+                (sr::ATTR_ADMIN_GROUP, &[a, b, c, d]) => {
+                    group = group.or(Some(u32::from_be_bytes([a, b, c, d])));
+                }
+                (sr::ATTR_EXT_ADMIN_GROUP, _) if out.admin_groups.is_empty() => {
+                    out.admin_groups = flex::bytes_words(v).unwrap_or_default();
+                }
+                (sr::ATTR_TE_METRIC, &[a, b, c]) => {
+                    out.te_metric = out.te_metric.or(Some(u32::from_be_bytes([0, a, b, c])));
+                }
+                (sr::ATTR_MIN_MAX_DELAY, _) => out.delay = out.delay.or(flex::min_delay(v)),
+                _ => {}
+            }
+        }
+    };
+    if set.iter().any(|(legacy, _)| *legacy) {
+        read(sub);
+    } else {
+        for (_, a) in set {
+            read(a);
+        }
+    }
+    // RFC 7308 section 2.3.1: the plain group is the first word, and wins.
+    if let Some(g) = group {
+        match out.admin_groups.first_mut() {
+            Some(w) => *w = g,
+            None => out.admin_groups.push(g),
+        }
+    }
+    out
+}
+
 /// RFC 8667 section 3.1 SR-Capabilities: flags and the SRGB descriptors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SrCapabilities {
@@ -632,6 +749,72 @@ impl RouterCap {
             flags,
             sub_tlvs,
         }
+    }
+
+    /// A TLV 242 carrying one flexible algorithm definition (S and D clear,
+    /// RFC 9350 section 5.1).
+    #[must_use]
+    pub fn fad(router_id: Ipv4Addr, f: &Fad) -> Self {
+        let mut v = vec![f.algorithm, f.metric_type, f.calc_type, f.priority];
+        for (t, words) in [
+            (sr::FAD_EXCLUDE, &f.exclude),
+            (sr::FAD_INCLUDE_ANY, &f.include_any),
+            (sr::FAD_INCLUDE_ALL, &f.include_all),
+        ] {
+            if !words.is_empty() {
+                put_sub(&mut v, t, &flex::words_bytes(words));
+            }
+        }
+        if !f.flags.is_empty() {
+            put_sub(&mut v, sr::FAD_FLAGS, &f.flags);
+        }
+        let mut sub_tlvs = Vec::new();
+        put_sub(&mut sub_tlvs, sr::SUB_FAD, &v);
+        Self {
+            router_id,
+            flags: 0,
+            sub_tlvs,
+        }
+    }
+
+    /// The flexible algorithm definitions, one per sub-TLV; the parts of one
+    /// split over several are joined by [`merge_fad`]. A malformed one, or
+    /// one with a sub-TLV twice (RFC 9350 section 6), is ignored; one with a
+    /// sub-TLV this router does not build is `unsupported`.
+    #[must_use]
+    pub fn fads(&self) -> Vec<Fad> {
+        sub_tlvs(&self.sub_tlvs)
+            .filter(|(t, _)| *t == sr::SUB_FAD)
+            .filter_map(|(_, v)| {
+                let &[algorithm, metric_type, calc_type, priority, ref rest @ ..] = v else {
+                    return None;
+                };
+                if algorithm < 128 {
+                    return None;
+                }
+                let mut f = Fad {
+                    algorithm,
+                    metric_type,
+                    calc_type,
+                    priority,
+                    ..Fad::default()
+                };
+                let mut seen = [false; 256];
+                for (t, v) in sub_tlvs_exact(rest)? {
+                    if std::mem::replace(&mut seen[usize::from(t)], true) {
+                        return None;
+                    }
+                    match t {
+                        sr::FAD_EXCLUDE => f.exclude = flex::bytes_words(v)?,
+                        sr::FAD_INCLUDE_ANY => f.include_any = flex::bytes_words(v)?,
+                        sr::FAD_INCLUDE_ALL => f.include_all = flex::bytes_words(v)?,
+                        sr::FAD_FLAGS => f.flags = v.to_vec(),
+                        _ => f.unsupported = true,
+                    }
+                }
+                Some(f)
+            })
+            .collect()
     }
 
     /// The first SR-Capabilities sub-TLV; `None` when absent or malformed.
@@ -664,6 +847,23 @@ impl RouterCap {
             .find(|(t, _)| *t == sr::SUB_SR_ALGORITHM)
             .map(|(_, v)| v.to_vec())
     }
+}
+
+/// Joins a later part of a split definition to `into` (RFC 9350 sections 5.1
+/// and 6): the first occurrence of the fixed part and of each sub-TLV counts.
+pub fn merge_fad(into: &mut Fad, part: Fad) {
+    let fill = |a: &mut Vec<u32>, b| {
+        if a.is_empty() {
+            *a = b;
+        }
+    };
+    fill(&mut into.exclude, part.exclude);
+    fill(&mut into.include_any, part.include_any);
+    fill(&mut into.include_all, part.include_all);
+    if into.flags.is_empty() {
+        into.flags = part.flags;
+    }
+    into.unsupported |= part.unsupported;
 }
 
 /// One TLV. Unknown types are kept so a PDU re-encodes unchanged.
@@ -2155,6 +2355,143 @@ mod tests {
         }
     }
 
+    /// RFC 8919 section 4.2: what a flexible algorithm reads of a link.
+    #[test]
+    fn link_attributes_round_trip_and_follow_the_asla_rules() {
+        let a = LinkAttrs {
+            admin_groups: vec![0b1010],
+            te_metric: Some(0x01_0203),
+            delay: Some(500),
+        };
+        let wire = encode_link_attrs(&a);
+        assert_eq!(
+            wire,
+            [
+                16, 24, 1, 0, 0x10, 14, 4, 0, 0, 0, 0b1010, 18, 3, 1, 2, 3, 34, 8, 0, 0, 1, 0xf4,
+                0, 0, 1, 0xf4
+            ]
+        );
+        assert_eq!(link_attrs(&wire), a);
+        assert_eq!(encode_link_attrs(&LinkAttrs::default()), Vec::<u8>::new());
+
+        let te = |m: u8| [18u8, 3, 0, 0, m];
+        let asla = |head: &[u8], attrs: &[u8]| {
+            let mut v = Vec::new();
+            put_sub(&mut v, 16, &[head, attrs].concat());
+            v
+        };
+        let x: &[u8] = &[1, 0, 0x10];
+        let got = |parts: &[Vec<u8>]| link_attrs(&parts.concat()).te_metric;
+        // Legacy sub-TLVs alone say nothing, nor does another application.
+        assert_eq!(got(&[te(1).to_vec()]), None);
+        assert_eq!(got(&[asla(&[1, 0, 0x80], &te(1))]), None);
+        // The first advertisement counts.
+        assert_eq!(got(&[asla(x, &te(1)), asla(x, &te(2))]), Some(1));
+        // Empty masks: any application, unless one names ours.
+        assert_eq!(got(&[asla(&[0, 0], &te(3))]), Some(3));
+        assert_eq!(got(&[asla(&[0, 0], &te(3)), asla(x, &te(4))]), Some(4));
+        assert_eq!(got(&[asla(&[0, 1, 0xff], &te(3))]), None);
+        // The L flag, on one of them: the legacy values, not the ASLA's.
+        let l = asla(&[0x81, 0, 0x10], &te(5));
+        assert_eq!(got(&[te(9).to_vec(), l.clone()]), Some(9));
+        assert_eq!(got(&[asla(x, &te(1)), l.clone(), te(9).to_vec()]), Some(9));
+        assert_eq!(got(&[l]), None);
+        // A mask longer than 8 octets, or than the sub-TLV: ignored.
+        assert_eq!(
+            got(&[asla(&[9, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0], &te(1))]),
+            None
+        );
+        assert_eq!(
+            got(&[asla(&[0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0], &te(1))]),
+            None
+        );
+        assert_eq!(got(&[vec![16, 3, 8, 0, 0x10]]), None);
+        // A longer mask that fits is read.
+        assert_eq!(got(&[asla(&[2, 1, 0x10, 0, 0xff], &te(7))]), Some(7));
+        // The plain group is the first word of the extended one, and wins;
+        // the A bit of the delay is ignored.
+        let groups = [3u8, 4, 0, 0, 0, 1, 14, 8, 0, 0, 0, 2, 0, 0, 0, 4];
+        let delay = [34u8, 8, 0x80, 0, 0, 9, 0, 0, 0, 9];
+        let got = link_attrs(&asla(x, &[&groups[..], &delay].concat()));
+        assert_eq!(got.admin_groups, [1, 4]);
+        assert_eq!(got.delay, Some(9));
+        // Bad lengths of each attribute.
+        let bad = [
+            3u8, 3, 0, 0, 1, 14, 2, 0, 1, 18, 4, 0, 0, 0, 1, 34, 4, 0, 0, 0, 1,
+        ];
+        assert!(link_attrs(&asla(x, &bad)).is_empty());
+    }
+
+    /// RFC 9350 sections 5.1 and 6.
+    #[test]
+    fn flexible_algorithm_definitions() {
+        let f = Fad {
+            algorithm: 128,
+            metric_type: 1,
+            calc_type: 0,
+            priority: 200,
+            exclude: vec![2],
+            include_any: vec![4],
+            include_all: vec![8],
+            flags: vec![0],
+            unsupported: false,
+        };
+        let c = RouterCap::fad("192.0.2.1".parse().unwrap(), &f);
+        assert_eq!(c.flags, 0, "S and D clear");
+        assert_eq!(c.sub_tlvs[..12], [26, 25, 128, 1, 0, 200, 1, 4, 0, 0, 0, 2]);
+        assert_eq!(c.fads(), std::slice::from_ref(&f));
+        let read = |sub: &[u8]| {
+            let mut sub_tlvs = Vec::new();
+            put_sub(&mut sub_tlvs, 26, sub);
+            RouterCap {
+                sub_tlvs,
+                ..c.clone()
+            }
+            .fads()
+        };
+        // Exclude SRLG and an unknown sub-TLV: kept, but not usable.
+        for t in [5u8, 99] {
+            let got = read(&[128, 0, 0, 1, t, 4, 0, 0, 0, 1]);
+            assert!(got[0].unsupported && !got[0].supported(), "{t}");
+        }
+        // Too short, a number below 128, a group list that is no word, a
+        // sub-TLV cut short, a sub-TLV twice.
+        for bad in [
+            &[128u8, 0, 0][..],
+            &[127, 0, 0, 1],
+            &[128, 0, 0, 1, 1, 3, 0, 0, 1],
+            &[128, 0, 0, 1, 1, 0],
+            &[128, 0, 0, 1, 1, 9, 0],
+            &[128, 0, 0, 1, 7],
+            &[128, 0, 0, 1, 2, 4, 0, 0, 0, 1, 2, 4, 0, 0, 0, 2],
+        ] {
+            assert_eq!(read(bad), vec![], "{bad:?}");
+        }
+        // A split definition: the first of everything counts.
+        let mut first = Fad {
+            include_any: vec![],
+            flags: vec![],
+            ..f.clone()
+        };
+        let second = Fad {
+            metric_type: 0,
+            priority: 1,
+            exclude: vec![1],
+            flags: vec![0x40],
+            unsupported: true,
+            ..f.clone()
+        };
+        merge_fad(&mut first, second);
+        assert_eq!(
+            first,
+            Fad {
+                flags: vec![0x40],
+                unsupported: true,
+                ..f
+            }
+        );
+    }
+
     #[test]
     fn sr_sub_tlv_parsers_never_panic_on_garbage() {
         let mut base = PrefixSid {
@@ -2190,6 +2527,13 @@ mod tests {
                         *x = v;
                     }
                     let _ = prefix_sids(&m);
+                    let _ = link_attrs(&m);
+                    let _ = RouterCap {
+                        router_id: Ipv4Addr::LOCALHOST,
+                        flags: 0,
+                        sub_tlvs: m.clone(),
+                    }
+                    .fads();
                     let _ = adj_sids(&m);
                     let c = RouterCap {
                         router_id: Ipv4Addr::LOCALHOST,

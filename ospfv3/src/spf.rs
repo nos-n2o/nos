@@ -858,65 +858,62 @@ impl Topology {
             };
             for l in &routers[&r].links {
                 let Some(metric) = cost(r, l) else { continue };
-                match l.link_type {
-                    LINK_TYPE_POINT_TO_POINT => {
-                        let w = l.neighbor_router_id;
-                        let Some(&j) = index.get(&Vertex::Router(w)) else {
-                            continue;
-                        };
-                        let back = routers[&w].links.iter().any(|b| {
-                            b.link_type == LINK_TYPE_POINT_TO_POINT
-                                && b.neighbor_router_id == r
-                                && b.interface_id == l.neighbor_interface_id
-                                && back_ok(b)
+                if l.link_type == LINK_TYPE_POINT_TO_POINT {
+                    let w = l.neighbor_router_id;
+                    let Some(&j) = index.get(&Vertex::Router(w)) else {
+                        continue;
+                    };
+                    let back = routers[&w].links.iter().any(|b| {
+                        b.link_type == LINK_TYPE_POINT_TO_POINT
+                            && b.neighbor_router_id == r
+                            && b.interface_id == l.neighbor_interface_id
+                            && back_ok(b)
+                    });
+                    let key = (w, lsa::interface_id_key(l.neighbor_interface_id));
+                    let hop = links.get(&key);
+                    if !back || (r == root && hop.is_none()) {
+                        continue;
+                    }
+                    if let Some(&addr) = hop.filter(|_| r == root) {
+                        root_edges.push(RootEdge {
+                            neighbour: w,
+                            hop: (addr, l.interface_id),
+                            lan: None,
                         });
-                        if !back {
-                            continue;
-                        }
-                        if r == root {
-                            let key = (w, lsa::interface_id_key(l.neighbor_interface_id));
-                            let Some(&addr) = links.get(&key) else {
-                                continue;
-                            };
-                            root_edges.push(RootEdge {
-                                neighbour: w,
-                                hop: (addr, l.interface_id),
-                                lan: None,
-                            });
-                        }
+                    }
+                    graph.add_edge(i, j, metric);
+                    continue;
+                }
+                if l.link_type != LINK_TYPE_TRANSIT_NETWORK {
+                    continue;
+                }
+                let id = (
+                    l.neighbor_router_id,
+                    lsa::interface_id_key(l.neighbor_interface_id),
+                );
+                let Some(&n) = index.get(&Vertex::Network(id)) else {
+                    continue;
+                };
+                let attached = &networks[&id].attached_routers;
+                if !attached.contains(&r) {
+                    continue;
+                }
+                if r != root {
+                    graph.add_edge(i, n, metric);
+                    continue;
+                }
+                for w in attached.iter().filter(|w| **w != root) {
+                    if let Some(&j) = index.get(&Vertex::Router(*w))
+                        && on_network(*w, id)
+                        && let Some(addr) = network_next_hop(routers, links, id, *w)
+                    {
                         graph.add_edge(i, j, metric);
+                        root_edges.push(RootEdge {
+                            neighbour: *w,
+                            hop: (addr, l.interface_id),
+                            lan: Some(n),
+                        });
                     }
-                    LINK_TYPE_TRANSIT_NETWORK => {
-                        let id = (
-                            l.neighbor_router_id,
-                            lsa::interface_id_key(l.neighbor_interface_id),
-                        );
-                        let Some(&n) = index.get(&Vertex::Network(id)) else {
-                            continue;
-                        };
-                        let attached = &networks[&id].attached_routers;
-                        if !attached.contains(&r) {
-                            continue;
-                        }
-                        if r != root {
-                            graph.add_edge(i, n, metric);
-                            continue;
-                        }
-                        for w in attached.iter().filter(|w| **w != root) {
-                            if let Some(&j) = index.get(&Vertex::Router(*w))
-                                && on_network(*w, id)
-                                && let Some(addr) = network_next_hop(routers, links, id, *w)
-                            {
-                                graph.add_edge(i, j, metric);
-                                root_edges.push(RootEdge {
-                                    neighbour: *w,
-                                    hop: (addr, l.interface_id),
-                                    lan: Some(n),
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
                 }
             }
         }

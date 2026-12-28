@@ -1,13 +1,20 @@
 #![no_main]
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Instant;
 
 use libfuzzer_sys::fuzz_target;
 use nos_isis::auth::{Key, KeySet};
 use nos_isis::engine::{CircuitView, Engine, InstanceCfg};
 use nos_isis::lsdb::Timers;
-use nos_isis::originate::OwnInfo;
-use nos_isis::packet::{adj_sids, decode, prefix_sids, LanId, Pdu, SystemId, Tlv};
-use nos_proto::schema::{IsisAuthAlgorithm, IsisNetworkType, IsisRestartMode, IsisType};
+use nos_isis::originate::{AdjInfo, CircuitInfo, OwnInfo};
+use nos_isis::packet::{
+    adj_sids, decode, link_attrs, merge_fad, prefix_sids, LanId, Pdu, SystemId, Tlv,
+};
+use nos_proto::schema::{
+    FlexAlgorithm, IsisAuthAlgorithm, IsisNetworkType, IsisRestartMode, IsisSegmentRouting,
+    IsisType,
+};
+use nos_proto::{IsisLevel, TiLfaMode};
 
 fuzz_target!(|data: &[u8]| {
     // Authentication (#1967) reads untrusted bytes before the decoder does:
@@ -35,7 +42,8 @@ fuzz_target!(|data: &[u8]| {
     for t in tlvs {
         match t {
             Tlv::ExtendedIsReach(n) | Tlv::MtIsReach(_, n) => {
-                n.iter().for_each(|x| drop(adj_sids(&x.sub_tlvs)));
+                n.iter()
+                    .for_each(|x| drop((adj_sids(&x.sub_tlvs), link_attrs(&x.sub_tlvs))));
             }
             Tlv::ExtendedIpReach(p) | Tlv::MtIpReach(_, p) => {
                 p.iter().for_each(|x| drop(prefix_sids(&x.sub_tlvs)));
@@ -45,6 +53,10 @@ fuzz_target!(|data: &[u8]| {
             }
             Tlv::RouterCapability(c) => {
                 let _ = (c.sr_capabilities(), c.sr_algorithms());
+                let mut fads = c.fads().into_iter();
+                if let Some(mut first) = fads.next() {
+                    fads.for_each(|f| merge_fad(&mut first, f));
+                }
             }
             Tlv::Restart(r) => {
                 let _ = r.valid_combination();
@@ -74,6 +86,8 @@ fuzz_target!(|data: &[u8]| {
             segment_routing: None,
             lfa: true,
             remote_lfa: true,
+            ti_lfa: None,
+            links: std::collections::BTreeMap::new(),
             srv6_locators: Vec::new(),
         }),
         now,
@@ -90,6 +104,10 @@ fuzz_target!(|data: &[u8]| {
         },
         now,
     );
+    let neighbor = match &pdu {
+        Pdu::Lsp(p) => Some(p.lsp_id.system_id),
+        _ => None,
+    };
     engine.on_pdu("c", pdu, data, now);
     let info = OwnInfo {
         system_id: SystemId([0, 0, 0, 0, 0, 1]),
@@ -102,7 +120,45 @@ fuzz_target!(|data: &[u8]| {
     // RFC 5120: the MT 2 decision process reads TLVs 222, 229 and 237.
     let _ = engine.run_spf(&OwnInfo {
         mt_ipv6: true,
-        ..info
+        ..info.clone()
     });
+    // TI-LFA and a flexible algorithm (#2060) over whatever the LSDB holds, in
+    // MT 0 and MT 2, next to the router that sent it.
+    let sr = OwnInfo {
+        mt_ipv6: true,
+        ti_lfa: Some(TiLfaMode::Node),
+        sr: Some(IsisSegmentRouting {
+            enabled: true,
+            flex_algorithms: vec![FlexAlgorithm {
+                id: 128,
+                advertise_definition: true,
+                ..FlexAlgorithm::default()
+            }],
+            ..IsisSegmentRouting::default()
+        }),
+        circuits: vec![CircuitInfo {
+            name: "c".into(),
+            ifindex: 1,
+            levels: [true, true],
+            metric: [10, 10],
+            adjacencies: neighbor
+                .iter()
+                .flat_map(|n| {
+                    [IsisLevel::L1, IsisLevel::L2].map(|level| AdjInfo {
+                        level,
+                        system_id: *n,
+                        nh4: Some(Ipv4Addr::LOCALHOST),
+                        nh6: Some(Ipv6Addr::LOCALHOST),
+                        mt_ipv6: true,
+                        adj_sid: [Some(24000), Some(24001)],
+                    })
+                })
+                .collect(),
+            ..CircuitInfo::default()
+        }],
+        ..info
+    };
+    let _ = engine.run_spf(&sr);
+    let _ = (engine.ilm(), engine.sr_summary());
     let _ = engine.poll_tx("c", now);
 });

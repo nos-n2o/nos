@@ -962,16 +962,20 @@ fn fads(db: &SrDb) -> impl Iterator<Item = (Ipv4Addr, &crate::lsa::Fad)> {
 /// The FAD the area uses for flexible algorithm `algo`
 /// (`nos_spf::flex::select_fad`). `Err` is the reason this router must leave
 /// the algorithm: no definition, or one this router does not build.
-pub fn select_fad(
+pub fn select_fad<S: std::hash::BuildHasher>(
     db: &SrDb,
-    reachable: &HashSet<Ipv4Addr>,
+    reachable: &HashSet<Ipv4Addr, S>,
     algo: u8,
 ) -> Result<(Ipv4Addr, crate::lsa::Fad), &'static str> {
     nos_spf::flex::select_fad(fads(db), |r| reachable.contains(&r), algo)
 }
 
 /// The router whose FAD wins for `algo`, supported or not.
-pub fn winning_fad(db: &SrDb, reachable: &HashSet<Ipv4Addr>, algo: u8) -> Option<Ipv4Addr> {
+pub fn winning_fad<S: std::hash::BuildHasher>(
+    db: &SrDb,
+    reachable: &HashSet<Ipv4Addr, S>,
+    algo: u8,
+) -> Option<Ipv4Addr> {
     nos_spf::flex::winning_fad(fads(db), |r| reachable.contains(&r), algo).map(|(r, _)| r)
 }
 
@@ -1070,49 +1074,50 @@ impl Topology {
             };
             for l in &routers[&r].links {
                 let Some(metric) = cost(r, l) else { continue };
-                match l.link_type {
-                    LINK_TYPE_POINT_TO_POINT => {
-                        if let Some(&j) = index.get(&Vertex::Router(l.link_id))
-                            && let Some(b) = back(l.link_id, LINK_TYPE_POINT_TO_POINT, r)
-                        {
-                            graph.add_edge(i, j, metric);
-                            if r == root {
-                                root_edges.push(RootEdge {
-                                    neighbour: l.link_id,
-                                    addr: b.link_data,
-                                    lan: None,
-                                    link: l.link_data,
-                                });
-                            }
-                        }
+                if l.link_type == LINK_TYPE_POINT_TO_POINT {
+                    let (Some(&j), Some(b)) = (
+                        index.get(&Vertex::Router(l.link_id)),
+                        back(l.link_id, LINK_TYPE_POINT_TO_POINT, r),
+                    ) else {
+                        continue;
+                    };
+                    graph.add_edge(i, j, metric);
+                    if r == root {
+                        root_edges.push(RootEdge {
+                            neighbour: l.link_id,
+                            addr: b.link_data,
+                            lan: None,
+                            link: l.link_data,
+                        });
                     }
-                    LINK_TYPE_TRANSIT_NETWORK => {
-                        let Some(&n) = index.get(&Vertex::Network(l.link_id)) else {
-                            continue;
-                        };
-                        let attached = &networks[&l.link_id].attached_routers;
-                        if !attached.contains(&r) {
-                            continue;
-                        }
-                        if r != root {
-                            graph.add_edge(i, n, metric);
-                            continue;
-                        }
-                        for w in attached.iter().filter(|w| **w != root) {
-                            if let Some(&j) = index.get(&Vertex::Router(*w))
-                                && let Some(b) = back(*w, LINK_TYPE_TRANSIT_NETWORK, l.link_id)
-                            {
-                                graph.add_edge(i, j, metric);
-                                root_edges.push(RootEdge {
-                                    neighbour: *w,
-                                    addr: b.link_data,
-                                    lan: Some(n),
-                                    link: l.link_data,
-                                });
-                            }
-                        }
+                    continue;
+                }
+                if l.link_type != LINK_TYPE_TRANSIT_NETWORK {
+                    continue;
+                }
+                let Some(&n) = index.get(&Vertex::Network(l.link_id)) else {
+                    continue;
+                };
+                let attached = &networks[&l.link_id].attached_routers;
+                if !attached.contains(&r) {
+                    continue;
+                }
+                if r != root {
+                    graph.add_edge(i, n, metric);
+                    continue;
+                }
+                for w in attached.iter().filter(|w| **w != root) {
+                    if let Some(&j) = index.get(&Vertex::Router(*w))
+                        && let Some(b) = back(*w, LINK_TYPE_TRANSIT_NETWORK, l.link_id)
+                    {
+                        graph.add_edge(i, j, metric);
+                        root_edges.push(RootEdge {
+                            neighbour: *w,
+                            addr: b.link_data,
+                            lan: Some(n),
+                            link: l.link_data,
+                        });
                     }
-                    _ => {}
                 }
             }
         }
@@ -1249,8 +1254,7 @@ fn ti_lfas(
             srlg: srlg
                 .iter()
                 .find(|(l, _)| *l == e.link)
-                .map(|(_, g)| g.clone())
-                .unwrap_or_default(),
+                .map_or_default(|(_, g)| g.clone()),
         })
         .collect();
     let mut planner = Planner::new(

@@ -629,10 +629,11 @@ mod tests {
         assert!(i.multi_topology_ipv6 && i.lfa && i.remote_lfa);
         assert_eq!(i.segment_routing.prefix_sids[0].index, 1);
         assert_eq!(i.ti_lfa, Some(nos_proto::TiLfaMode::Node));
-        let f = &i.segment_routing.flex_algorithms[0];
-        assert!(f.id == 128 && f.advertise_definition && f.exclude_admin_groups == [1]);
-        let s = &i.segment_routing.prefix_sids[0].flex_sids[0];
-        assert_eq!((s.algorithm, s.index), (128, 101));
+        let fad = &i.segment_routing.flex_algorithms[0];
+        assert!(fad.id == 128 && fad.advertise_definition);
+        assert_eq!(fad.exclude_admin_groups, [1]);
+        let sid = &i.segment_routing.prefix_sids[0].flex_sids[0];
+        assert_eq!((sid.algorithm, sid.index), (128, 101));
         let p = &cfg.isis_profiles[0];
         assert_eq!((p.te_metric, p.delay), (Some(9), Some(100)));
         assert!(p.admin_groups == [1, 2] && p.srlg == [7]);

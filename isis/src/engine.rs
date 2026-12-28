@@ -17,6 +17,7 @@ use nos_proto::{
     IlmRoute, IsisLevel, IsisLspSummary, IsisRoute, IsisRouteSummary, IsisSrSummary,
     RedistributedRoute,
 };
+use nos_spf::flex::{select_fad, winning_fad, Fad, LinkAttrs};
 use tracing::{debug, info, warn};
 
 use crate::auth::{AuthError, KeySet, LogLimit};
@@ -68,6 +69,12 @@ pub struct InstanceCfg {
     pub lfa: bool,
     /// RFC 7490 remote LFA.
     pub remote_lfa: bool,
+    /// TI-LFA (RFC 9855).
+    pub ti_lfa: Option<nos_proto::TiLfaMode>,
+    /// Per circuit, what the flexible algorithms and TI-LFA read of its link:
+    /// the attributes and the shared risk link groups. Here and not in
+    /// `CircuitSpec`: a change must not restart the circuit.
+    pub links: BTreeMap<String, (LinkAttrs, Vec<u32>)>,
     /// `SRv6` locators of the instance's routing table (RFC 9352, #1862).
     pub srv6_locators: Vec<ipnet::Ipv6Net>,
 }
@@ -168,6 +175,13 @@ pub struct Engine {
     sr: [SrDb; 2],
     /// The ILM of the last SPF (empty with segment routing off).
     ilm: Vec<IlmRoute>,
+    /// The flexible algorithms we take part in, per level (`run_spf`).
+    pub algorithms: [Vec<u8>; 2],
+    /// The originator of the winning definition per level and algorithm.
+    fad_winners: [BTreeMap<u8, SystemId>; 2],
+    /// Per level and configured algorithm, the winning originator or why we
+    /// do not take part, as last logged.
+    flex_state: BTreeMap<(IsisLevel, u8), Result<SystemId, &'static str>>,
     /// The Prefix-SID conflicts already logged.
     conflicts: BTreeSet<(IsisLevel, Conflict)>,
     /// The PQ nodes without a Prefix-SID already logged.
@@ -257,6 +271,9 @@ impl Engine {
             planned_shutdown: None,
             sr: [SrDb::default(), SrDb::default()],
             ilm: Vec::new(),
+            algorithms: [Vec::new(), Vec::new()],
+            fad_winners: [BTreeMap::new(), BTreeMap::new()],
+            flex_state: BTreeMap::new(),
             conflicts: BTreeSet::new(),
             pq_without_sid: BTreeSet::new(),
             adj_labels: AdjLabels::default(),
@@ -1022,8 +1039,9 @@ impl Engine {
         self.spf_due.get_or_insert(now);
     }
 
-    /// Runs the SPF of both levels; returns whether the leak or attached
-    /// inputs of our own LSPs changed (the caller regenerates).
+    /// Runs the SPF of both levels; returns whether the leak, attached or
+    /// flexible algorithm inputs of our own LSPs changed (the caller
+    /// regenerates).
     pub fn run_spf(&mut self, info: &OwnInfo) -> bool {
         self.spf_due = None;
         self.stats.spf_runs += 1;
@@ -1045,6 +1063,8 @@ impl Engine {
         }
         self.merged = spf::merge(&[&self.spf[0], &self.spf[1], &self.spf_mt[0], &self.spf_mt[1]]);
         self.log_conflicts();
+        let (algorithms, flex_routes) = self.run_flex(info);
+        let labelled: Vec<Route> = self.merged.iter().cloned().chain(flex_routes).collect();
         self.ilm = info.sr.as_ref().map_or_else(Vec::new, |s| {
             let adjs: Vec<segment::AdjPop> = info
                 .circuits
@@ -1061,7 +1081,13 @@ impl Engine {
                     })
                 })
                 .collect();
-            segment::ilm(s.srgb(), &s.prefix_sids, &self.merged, &adjs)
+            segment::ilm(
+                s.srgb(),
+                &s.prefix_sids,
+                &algorithms.concat(),
+                &labelled,
+                &adjs,
+            )
         });
         let both = info.runs(IsisLevel::L1) && info.runs(IsisLevel::L2);
         let attached = both && self.spf[1].other_area;
@@ -1082,10 +1108,94 @@ impl Engine {
                 leaked[0] = conv(spf::leaked(&self.merged, IsisLevel::L1));
             }
         }
-        let changed = attached != self.attached || leaked != self.leaked;
+        let changed =
+            attached != self.attached || leaked != self.leaked || algorithms != self.algorithms;
+        self.algorithms = algorithms;
         self.attached = attached;
         self.leaked = leaked;
         changed
+    }
+
+    /// Elects the definition of every flexible algorithm (RFC 9350 section
+    /// 5.3) per level and runs those we take part in: configured, with a
+    /// winning definition we support. Returns their numbers per level and
+    /// their routes, for the ILM. Logs what changed.
+    fn run_flex(&mut self, info: &OwnInfo) -> ([Vec<u8>; 2], Vec<Route>) {
+        let configured: &[nos_proto::FlexAlgorithm] =
+            info.sr.as_ref().map_or(&[], |s| &s.flex_algorithms);
+        let own: Vec<Fad> = configured
+            .iter()
+            .filter(|a| a.advertise_definition)
+            .map(segment::own_fad)
+            .collect();
+        let mut active = [Vec::new(), Vec::new()];
+        let mut state = BTreeMap::new();
+        let mut runs: BTreeMap<u8, Vec<SpfResult>> = BTreeMap::new();
+        for (l, active) in active.iter_mut().enumerate() {
+            let level = level_of_idx(l);
+            self.fad_winners[l].clear();
+            if !info.runs(level) {
+                continue;
+            }
+            // Ours count before our LSP carries them.
+            let fads: Vec<(SystemId, &Fad)> = self.sr[l]
+                .fads
+                .iter()
+                .filter(|(s, _)| **s != info.system_id)
+                .flat_map(|(s, f)| f.iter().map(move |f| (*s, f)))
+                .chain(own.iter().map(|f| (info.system_id, f)))
+                .collect();
+            let reach = &self.spf[l].reach;
+            let reachable = |s: SystemId| s == info.system_id || reach.contains_key(&s);
+            for a in fads
+                .iter()
+                .map(|(_, f)| f.algorithm)
+                .collect::<BTreeSet<_>>()
+            {
+                if let Some((s, _)) = winning_fad(fads.iter().copied(), reachable, a) {
+                    self.fad_winners[l].insert(a, s);
+                }
+            }
+            for a in configured {
+                let fad = match select_fad(fads.iter().copied(), reachable, a.id) {
+                    Ok((s, fad)) => {
+                        state.insert((level, a.id), Ok(s));
+                        fad
+                    }
+                    Err(reason) => {
+                        state.insert((level, a.id), Err(reason));
+                        continue;
+                    }
+                };
+                active.push(a.id);
+                let out = runs.entry(a.id).or_default();
+                let mts = [(0, &self.spf[l]), (MT_IPV6, &self.spf_mt[l])];
+                for (mt, base) in mts.into_iter().take(1 + usize::from(info.mt_ipv6)) {
+                    let (db, sr) = (&self.db[l], &self.sr[l]);
+                    out.push(spf::run_flex(db, info, level, mt, sr, &fad, base));
+                }
+            }
+        }
+        for ((level, algorithm), now) in &state {
+            match now {
+                _ if self.flex_state.get(&(*level, *algorithm)) == Some(now) => {}
+                Ok(s) => {
+                    info!(level = %level, algorithm, fad_router = %s, evt = "isis-flex-algo-participating", "isis flex-algo participating");
+                }
+                Err(reason) => {
+                    info!(level = %level, algorithm, reason, evt = "isis-flex-algo-stopped", "isis flex-algo stopped");
+                }
+            }
+        }
+        for (level, algorithm) in self.flex_state.keys().filter(|k| !state.contains_key(k)) {
+            info!(level = %level, algorithm, reason = "removed", evt = "isis-flex-algo-stopped", "isis flex-algo stopped");
+        }
+        self.flex_state = state;
+        let routes = runs
+            .values()
+            .flat_map(|r| spf::merge(&r.iter().collect::<Vec<_>>()))
+            .collect();
+        (active, routes)
     }
 
     /// Logs (once) every Prefix-SID conflict and every PQ node without a
@@ -1122,7 +1232,7 @@ impl Engine {
     /// `GET /v1/isis/segment-routing`.
     #[must_use]
     pub fn sr_summary(&self) -> IsisSrSummary {
-        segment::summary(&self.sr)
+        segment::summary(&self.sr, &self.fad_winners)
     }
 
     /// The routes to install, as the RIB wants them.
@@ -1351,6 +1461,8 @@ mod tests {
             segment_routing: None,
             lfa: false,
             remote_lfa: false,
+            ti_lfa: None,
+            links: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1399,6 +1511,8 @@ mod tests {
                 },
                 dis: [None, None],
                 is_dis: [false, false],
+                attrs: LinkAttrs::default(),
+                srlg: vec![],
             }],
             ..Default::default()
         }
@@ -1922,6 +2036,183 @@ mod tests {
         assert_eq!(label_text(None), "-");
         assert_eq!(label_text(Some(&[])), "implicit-null");
         assert_eq!(label_text(Some(&[1, 2])), "1/2");
+    }
+
+    /// Installs in `level` the LSP of system `n` next to us, advertising
+    /// `algorithms`, `fad` and a flexible SID.
+    fn flex_neighbor(e: &mut Engine, level: IsisLevel, n: u8, algorithms: &[u8], fad: Option<Fad>) {
+        use crate::packet::{
+            sr, IpReach4, IsReach, PrefixSid, RouterCap, SidLabel, SrCapabilities,
+        };
+        let id = "192.0.2.2".parse().unwrap();
+        let caps = SrCapabilities {
+            flags: sr::CAP_I,
+            srgb: vec![(20000, 1000)],
+        };
+        let sid_of = |algorithm, i| {
+            PrefixSid {
+                flags: sr::PREFIX_N | sr::PREFIX_P,
+                algorithm,
+                sid: SidLabel::Index(i),
+            }
+            .encode()
+        };
+        let mut tlvs = vec![
+            Tlv::RouterCapability(RouterCap::sr(id, 0, &caps, algorithms)),
+            Tlv::ExtendedIsReach(vec![IsReach {
+                neighbor: LanId {
+                    system_id: sid(1),
+                    pseudonode: 0,
+                },
+                metric: 10,
+                sub_tlvs: vec![],
+            }]),
+            Tlv::ExtendedIpReach(vec![IpReach4 {
+                metric: 0,
+                up_down: false,
+                prefix: "192.0.2.2/32".parse().unwrap(),
+                sub_tlvs: [sid_of(0, 2), sid_of(128, 102)].concat(),
+            }]),
+        ];
+        tlvs.extend(fad.map(|f| Tlv::RouterCapability(RouterCap::fad(id, &f))));
+        let lsp = Lsp {
+            level,
+            remaining_lifetime: 1000,
+            lsp_id: LspId {
+                system_id: sid(n),
+                pseudonode: 0,
+                fragment: 0,
+            },
+            sequence: 1,
+            checksum: 0,
+            flags: 3,
+            tlvs,
+        };
+        e.db[idx(level)].install(lsp, None, Instant::now(), false, &[]);
+    }
+
+    fn flex_info(advertise: bool) -> OwnInfo {
+        let mut i = info(true);
+        i.sr = Some(nos_proto::schema::IsisSegmentRouting {
+            enabled: true,
+            prefix_sids: vec![nos_proto::schema::IsisPrefixSid {
+                prefix: "192.0.2.1/32".parse().unwrap(),
+                index: 1,
+                flex_sids: vec![nos_proto::OspfFlexSid {
+                    algorithm: 128,
+                    index: 101,
+                    no_php: false,
+                    explicit_null: false,
+                }],
+                ..Default::default()
+            }],
+            flex_algorithms: vec![nos_proto::FlexAlgorithm {
+                id: 128,
+                priority: Some(50),
+                advertise_definition: advertise,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        i
+    }
+
+    /// RFC 9350 section 5.3, per level: no definition or one we do not build
+    /// keeps us out, and one counts whatever its originator takes part in.
+    #[test]
+    fn a_flexible_algorithm_needs_a_supported_definition_per_level() {
+        let labels = |e: &Engine| e.ilm().iter().map(|x| x.label).collect::<Vec<_>>();
+        let fad = Fad {
+            algorithm: 128,
+            priority: 100,
+            ..Default::default()
+        };
+        let i = flex_info(false);
+        // No definition at all.
+        let (mut e, _) = engine();
+        flex_neighbor(&mut e, IsisLevel::L2, 2, &[0, 128], None);
+        e.run_spf(&i);
+        assert_eq!(e.algorithms, [Vec::<u8>::new(), vec![]]);
+        assert_eq!(labels(&e), [16001, 16002]);
+        // Defined in level 2 by a router that takes part: we do too, there.
+        let (mut e, _) = engine();
+        flex_neighbor(&mut e, IsisLevel::L1, 2, &[0, 128], None);
+        flex_neighbor(&mut e, IsisLevel::L2, 2, &[0, 128], Some(fad.clone()));
+        assert!(e.run_spf(&i), "our LSP changes");
+        assert_eq!(e.algorithms, [vec![], vec![128]]);
+        assert_eq!(labels(&e), [16001, 16002, 16101, 16102]);
+        let hop = &e.ilm()[3].hops[0];
+        assert_eq!(
+            (hop.gateway.to_string(), &hop.labels),
+            ("10.0.0.2".into(), &vec![20102])
+        );
+        // No IP route comes of it.
+        assert_eq!(e.rib_routes().len(), 1);
+        assert_eq!(
+            e.flex_state[&(IsisLevel::L1, 128)],
+            Err("no-fad"),
+            "level 1 has none"
+        );
+        // The originator does not take part: its definition counts all the
+        // same (so we announce), but no path crosses it.
+        let (mut e, _) = engine();
+        flex_neighbor(&mut e, IsisLevel::L2, 2, &[0], Some(fad.clone()));
+        e.run_spf(&i);
+        assert_eq!(e.algorithms, [vec![], vec![128]]);
+        assert_eq!(labels(&e), [16001, 16002, 16101]);
+        // A definition we cannot build: out.
+        let (mut e, _) = engine();
+        let bad = Fad {
+            flags: vec![0x40],
+            ..fad.clone()
+        };
+        flex_neighbor(&mut e, IsisLevel::L2, 2, &[0, 128], Some(bad));
+        e.run_spf(&i);
+        assert_eq!(e.algorithms, [Vec::<u8>::new(), vec![]]);
+        // Ours, before our LSP carries it, in both levels; the neighbor's in
+        // level 2 has the higher priority.
+        let (mut e, now) = engine();
+        flex_neighbor(&mut e, IsisLevel::L2, 2, &[0, 128], Some(fad));
+        let mut i = flex_info(true);
+        e.run_spf(&i);
+        assert_eq!(e.algorithms, [vec![128], vec![128]]);
+        assert_eq!(e.fad_winners[0][&128], sid(1));
+        assert_eq!(e.fad_winners[1][&128], sid(2));
+        // Announced, and shown.
+        i.algorithms.clone_from(&e.algorithms);
+        e.regenerate(&i, now);
+        assert!(!e.run_spf(&i), "stable");
+        let s = e.sr_summary();
+        let ours: Vec<_> = s
+            .algorithms
+            .iter()
+            .filter(|a| a.system_id == sid(1).to_string())
+            .map(|a| (a.level, a.algorithms.clone()))
+            .collect();
+        assert_eq!(
+            ours,
+            [(IsisLevel::L1, vec![0, 128]), (IsisLevel::L2, vec![0, 128])]
+        );
+        let win: Vec<_> = s
+            .flex_definitions
+            .iter()
+            .map(|d| (d.level, d.system_id.clone(), d.winning))
+            .collect();
+        assert_eq!(
+            win,
+            [
+                (IsisLevel::L1, sid(1).to_string(), true),
+                (IsisLevel::L2, sid(1).to_string(), false),
+                (IsisLevel::L2, sid(2).to_string(), true)
+            ]
+        );
+        assert!(s.flex_sids.iter().any(|f| f.label == Some(20102)));
+        assert!(s.prefix_sids.iter().all(|p| p.label != Some(20102)));
+        // Not configured any more.
+        i.sr.as_mut().unwrap().flex_algorithms.clear();
+        assert!(e.run_spf(&i));
+        assert!(e.flex_state.is_empty());
+        assert_eq!(labels(&e), [16001, 16002]);
     }
 
     /// The three backup forms on the RIB wire and in `show isis route`, and

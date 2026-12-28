@@ -421,6 +421,8 @@ mod tests {
             segment_routing: None,
             lfa: false,
             remote_lfa: false,
+            ti_lfa: None,
+            links: std::collections::BTreeMap::new(),
         };
         e.set_config(Some(cfg(IsisRestartMode::Restarter, true)), Instant::now());
         e.stats.auth_failures = [4, 9];

@@ -403,6 +403,14 @@ const ISIS_IF_DOC: Doc = Doc::Local {
              of adjacencies that are Up.",
 };
 
+const ISIS_SR_DOC: Doc = Doc::Local {
+    summary: "Show IS-IS segment routing: SRGBs, SIDs and flexible algorithms.",
+    detail: "Queries every configured IsisInstance's nos-isisd for the segment routing state in \
+             its two LSDBs, ours and every other router's: SRGB ranges, Prefix-SIDs, the \
+             algorithms each router takes part in, the flexible algorithm definitions (the \
+             winning one of each level is marked) with their Prefix-SIDs, and Adj-SIDs.",
+};
+
 const OSPFV3_NEIGH_DOC: Doc = Doc::Local {
     summary: "Show a one-line-per-neighbor OSPFv3 adjacency summary across every instance.",
     detail: "Mirrors 'show ospf neigh' for OSPFv3 (RFC 5340): queries every configured \
@@ -1974,6 +1982,7 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
     cmd!(["show" "isis" "neighbors"], ISIS_NEIGH_DOC, Always, Command::ShowIsisNeigh),
     cmd!(["show" "isis" "interface"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
     cmd!(["show" "isis" "interfaces"], ISIS_IF_DOC, Always, Command::ShowIsisInterface),
+    cmd!(["show" "isis" "segment-routing"], ISIS_SR_DOC, Always, Command::ShowIsisSegmentRouting),
     cmd!(["show" "ospfv3" "database"],
         OSPFV3_DB_DOC,
         Always,

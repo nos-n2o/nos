@@ -277,6 +277,9 @@ pub enum Command {
     ShowIsisNeigh,
     /// `show isis interface`: the circuits of every configured `IsisInstance`.
     ShowIsisInterface,
+    /// `show isis segment-routing` (#2060): SRGBs, SIDs and flexible
+    /// algorithms across every configured `IsisInstance`.
+    ShowIsisSegmentRouting,
     /// `show ospfv3 route` (#1453).
     ShowOspfv3Route,
     /// `show ospfv3 segment-routing` (#1815): SRGBs, Prefix-SIDs and Adj-SIDs
@@ -1255,6 +1258,10 @@ mod tests {
         assert_eq!(
             Command::parse("show ospfv3 segment-routing"),
             Command::ShowOspfv3SegmentRouting
+        );
+        assert_eq!(
+            Command::parse("show isis segment-routing"),
+            Command::ShowIsisSegmentRouting
         );
         assert_eq!(Command::parse("show ospf route"), Command::ShowOspfRoute);
         assert_eq!(
