@@ -1,6 +1,7 @@
 //! IS-IS flexible algorithms (RFC 9350) with FRR `isisd` as the oracle, group
 //! `isis` (#2060). FRR 10.7.1 supports the IGP metric only, so the TE and delay
-//! metrics are unit-tested. State is read from the REST views first, then
+//! metrics are unit-tested, and elects a definition from its level 1 LSDB only
+//! (`_isis_flex_algo_elected`), so the phase runs in level 1. State is read from the REST views first, then
 //! FRR's, then the kernel's ILM and MPLS counters.
 
 use serde_json::{json, Value};
@@ -35,7 +36,7 @@ fn frr_conf() -> String {
     format!(
         "frr defaults traditional\nhostname router-f\n!\naffinity-map RED bit-position 1\n!\n\
          interface lo\n ip address {lo}\n ip router isis 1\n isis passive\nexit\n!\n\
-         {}{}router isis 1\n net {FRR_NET}\n is-type level-2-only\n metric-style wide\n \
+         {}{}router isis 1\n net {FRR_NET}\n is-type level-1\n metric-style wide\n \
          mpls-te on\n mpls-te router-address {}\n \
          segment-routing on\n segment-routing global-block {SRGB} 23999\n \
          segment-routing prefix {lo} index 4\n \
@@ -82,7 +83,11 @@ fn flags(n: usize, iface: &str) -> Vec<String> {
         extra.extend(strings(&["--isis-admin-groups", "1"]));
     }
     let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-    isis_flags(id, n, (iface, address), profile, &extra)
+    let mut f = isis_flags(id, n, (iface, address), profile, &extra);
+    for x in f.iter_mut().filter(|x| *x == "level-2") {
+        *x = "level-1".into();
+    }
+    f
 }
 
 /// The system ID whose definition of algorithm 128 wins, in a `SHOW_SR` reply.
@@ -214,7 +219,7 @@ pub async fn isis_flex_algo_frr(w: &mut World) -> anyhow::Result<()> {
             Cursor::START,
             "isis-flex-algo-participating",
             &[
-                ("level".to_string(), "L2".to_string()),
+                ("level".to_string(), "L1".to_string()),
                 ("algorithm".to_string(), "128".to_string()),
                 ("fad_router".to_string(), FRR_SID.to_string()),
             ],
@@ -272,7 +277,7 @@ pub async fn isis_flex_algo_frr(w: &mut World) -> anyhow::Result<()> {
             "isis-flex-algo-stopped",
             &[
                 ("algorithm".to_string(), "128".to_string()),
-                ("reason".to_string(), "no-fad".to_string()),
+                ("reason".to_string(), "\"no-fad\"".to_string()),
             ],
             60,
         )
@@ -336,6 +341,7 @@ mod tests {
         assert!(frr_route_over(out, "eth2") && !frr_route_over(out, "eth1"));
         assert!(flags(2, "eth2").iter().any(|f| f == "--isis-admin-groups"));
         assert!(!flags(2, "eth1").iter().any(|f| f == "--isis-admin-groups"));
+        assert!(!flags(1, "eth1").iter().any(|f| f == "level-2"));
         assert!(frr_conf().contains("  affinity exclude-any RED\n"));
     }
 }
