@@ -119,6 +119,11 @@ pub fn end_xs(sub: &[u8]) -> Vec<EndX> {
         .collect()
 }
 
+/// Adjacencies are up on the interface of an `end-x` entry and its next hop is
+/// none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAdjacency;
+
 /// The adjacency among `adjs` (those of one interface) that `next_hop` of an
 /// `end-x` entry leads to: the one with that link-local address, or the only
 /// one for a global address.
@@ -129,7 +134,7 @@ pub fn end_xs(sub: &[u8]) -> Vec<EndX> {
 pub fn end_x_neighbor<'a>(
     adjs: &[&'a Adjacency],
     next_hop: std::net::IpAddr,
-) -> Result<Option<&'a Adjacency>, ()> {
+) -> Result<Option<&'a Adjacency>, NoAdjacency> {
     let std::net::IpAddr::V6(hop) = next_hop else {
         return Ok(None);
     };
@@ -140,7 +145,7 @@ pub fn end_x_neighbor<'a>(
             .iter()
             .find(|a| a.gateway == hop)
             .map(|a| Some(*a))
-            .ok_or(()),
+            .ok_or(NoAdjacency),
     }
 }
 
@@ -165,7 +170,7 @@ pub fn link_end_xs<'a>(
                 continue;
             }
             match end_x_neighbor(&here, x.next_hop) {
-                Err(()) => {
+                Err(NoAdjacency) => {
                     unidentified.insert((loc.name.clone(), interface.to_string()));
                 }
                 Ok(Some(a)) if a.lan || a.neighbor == l.neighbor_router_id => {

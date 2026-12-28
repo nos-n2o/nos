@@ -3570,22 +3570,22 @@ impl LinkManager {
                     &mut self.adj_labels.lock().unwrap(),
                 );
                 for l in &mut all_links {
-                    if let Some((cfg, _)) = links
+                    let Some((cfg, _)) = links.iter().find(|(c, _)| {
+                        c.interface_id == l.interface_id && c.virtual_link.is_none()
+                    }) else {
+                        continue;
+                    };
+                    if sr_on {
+                        l.sub_tlvs = crate::sr::link_sub_tlvs(l, &cfg.attach_point, &adjs, &sr);
+                    }
+                    let usable = locators
                         .iter()
-                        .find(|(c, _)| c.interface_id == l.interface_id && c.virtual_link.is_none())
-                    {
-                        if sr_on {
-                            l.sub_tlvs = crate::sr::link_sub_tlvs(l, &cfg.attach_point, &adjs, &sr);
-                        }
-                        let usable = locators
-                            .iter()
-                            .filter(|x| x.algorithm == 0 || algorithms.contains(&x.algorithm));
-                        let dev = &cfg.kernel_interface;
-                        if end_x {
-                            let bad = &mut end_x_bad;
-                            l.sub_tlvs
-                                .extend(crate::srv6::link_end_xs(l, dev, &adjs, usable, bad));
-                        }
+                        .filter(|x| x.algorithm == 0 || algorithms.contains(&x.algorithm));
+                    let dev = &cfg.kernel_interface;
+                    if end_x {
+                        let bad = &mut end_x_bad;
+                        l.sub_tlvs
+                            .extend(crate::srv6::link_end_xs(l, dev, &adjs, usable, bad));
                     }
                 }
             }

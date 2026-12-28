@@ -1071,14 +1071,14 @@ mod tests {
         assert_eq!(s.srv6.routers[0].router, "0000.0000.0004");
         let l = &s.srv6.locators[0];
         assert_eq!((l.prefix.as_str(), l.metric), ("fc00:0:a::/48", 10));
-        let sids: Vec<_> = s
+        let listed: Vec<_> = s
             .srv6
             .sids
             .iter()
             .map(|x| (x.neighbor.as_deref(), x.sid))
             .collect();
         assert_eq!(
-            sids,
+            listed,
             [
                 (None, un),
                 (Some("0000.0000.0005.09"), ua),

@@ -352,13 +352,15 @@ commit
 ```
 
 - Per locator and attached area: one SRv6 Locator LSA (`0xa02a`, `show ospfv3 database` type `srv6-locator`) with route type 1, algorithm 0, metric 10 and the End SID with its SID Structure; a router prefix for the locator in the Intra-Area-Prefix-LSA; and the SRv6 Capabilities TLV in the Router Information LSA (also originated when segment routing is off).
-- A receiver installs a route to the locator from either the prefix or the Locator TLV (the prefix wins when both exist), as intra-area (type 1) or inter-area (type 2). A SID learned from another router is never installed. Algorithms other than 0 are skipped.
+- A receiver installs a route to the locator from either the prefix or the Locator TLV (the prefix wins when both exist), as intra-area (type 1) or inter-area (type 2). A SID learned from another router is never installed. A locator of a flexible algorithm this router takes part in is routed on that algorithm's topology; others are skipped.
 - An ABR re-originates a locator into its other areas as route type 2, with the metric of its cheapest path to the locator. Types 3 and 4 (external) are copied unchanged into every non-stub area; types 5 and 6 (NSSA) are routed inside the NSSA only and never re-originated. A locator inside an `area-range` is summarized with its prefix: no Locator LSA is re-originated for it.
 - Milestones in `GET /v1/events`: `ospfv3-srv6-locator-originated` (`area`, `prefix`, `route_type`, `metric`) and `ospfv3-srv6-locator-received` (`router_id`, `prefix`, `route_type`, `metric`).
-- Not built: Flex-Algo locators, a per-locator metric, translating types 5 and 6 at an NSSA border.
+- `end-x` SIDs go in the E-Router-LSA link of the adjacency (sub-TLV 31, or 32 on a LAN), so they need `extended-lsa`.
+- A locator with `algorithm` is a Locator LSA only (no router prefix); an ABR does not pass it to another area.
+- Not built: a per-locator metric, translating types 5 and 6 at an NSSA border.
 - No daemon originates route types 3 to 6 yet, so those paths are only unit-tested.
 
-Verified by the `srv6-ospfv3` (two PEs, data plane) and `srv6-ospfv3-abr` (ABR re-origination) e2e phases.
+Verified by the `srv6-ospfv3` (two PEs, data plane), `srv6-ospfv3-abr` (ABR re-origination) and `srv6-usid` (uSID, `End.X`, flexible algorithm) e2e phases.
 
 ### Restart without dropping routes (RFC 5187)
 

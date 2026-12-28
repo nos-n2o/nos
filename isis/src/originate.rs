@@ -202,6 +202,11 @@ fn srv6_loc(l: &Srv6Locator) -> Srv6Loc {
     }
 }
 
+/// Adjacencies are up on the interface of an `end-x` entry and its next hop is
+/// none of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoAdjacency;
+
 /// The adjacency of `c` at `level` that `next_hop` of an `end-x` entry leads
 /// to: the one with that link-local address, or the only one of the circuit
 /// for a global address. With RFC 5120 on (`mt`), only one in MT 2 counts.
@@ -214,7 +219,7 @@ pub fn end_x_neighbor(
     level: IsisLevel,
     mt: bool,
     next_hop: IpAddr,
-) -> Result<Option<&AdjInfo>, ()> {
+) -> Result<Option<&AdjInfo>, NoAdjacency> {
     let IpAddr::V6(hop) = next_hop else {
         return Ok(None);
     };
@@ -231,11 +236,11 @@ pub fn end_x_neighbor(
             .into_iter()
             .find(|a| a.nh6 == Some(hop))
             .map(Some)
-            .ok_or(());
+            .ok_or(NoAdjacency);
     }
     match ups[..] {
         [one] => Ok(Some(one)),
-        _ => Err(()),
+        _ => Err(NoAdjacency),
     }
 }
 
@@ -646,12 +651,16 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                     if mt {
                         let mut r6 = reach.clone();
                         push_sub(&mut r6, &adj_sid_subs(a, false, true, false));
-                        srv6.iter().for_each(|x| push_sub(&mut r6, x));
+                        for x in &srv6 {
+                            push_sub(&mut r6, x);
+                        }
                         items.push(Item::MtIs(r6));
                     }
                     push_sub(&mut reach, &adj_sid_subs(a, true, !mt, false));
                     if !info.mt_ipv6 {
-                        srv6.iter().for_each(|x| push_sub(&mut reach, x));
+                        for x in &srv6 {
+                            push_sub(&mut reach, x);
+                        }
                     }
                     items.push(Item::Is(reach));
                 }
@@ -1129,7 +1138,10 @@ mod tests {
         assert!(end_x_neighbor(&c, l2, false, hop("2001:db8::2"))
             .unwrap()
             .is_some());
-        assert_eq!(end_x_neighbor(&c, l2, false, hop("fe80::3")), Err(()));
+        assert_eq!(
+            end_x_neighbor(&c, l2, false, hop("fe80::3")),
+            Err(NoAdjacency)
+        );
         assert_eq!(end_x_neighbor(&c, l2, false, hop("192.0.2.1")), Ok(None));
         assert_eq!(end_x_neighbor(&c, l2, true, hop("fe80::2")), Ok(None));
         assert_eq!(
@@ -1139,7 +1151,10 @@ mod tests {
         let mut other = c.adjacencies[0].clone();
         other.nh6 = Some("fe80::3".parse().unwrap());
         c.adjacencies.push(other);
-        assert_eq!(end_x_neighbor(&c, l2, false, hop("2001:db8::2")), Err(()));
+        assert_eq!(
+            end_x_neighbor(&c, l2, false, hop("2001:db8::2")),
+            Err(NoAdjacency)
+        );
         let mut i = info(c);
         i.srv6_locators = vec![locator("fc00:0:a::/48", 0)];
         i.srv6_locators[0].end_x[0].next_hop = hop("fe80::7");

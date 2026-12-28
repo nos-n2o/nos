@@ -2237,6 +2237,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "one entry per TLV")]
     fn all_tlvs() -> Vec<Tlv> {
         vec![
             Tlv::AreaAddresses(vec![vec![0x49, 0, 1], vec![0x49, 0, 2]]),

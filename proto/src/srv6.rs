@@ -96,15 +96,15 @@ impl Srv6Locator {
         } else {
             (self.sid(function)?, self.function_bits())
         };
-        let used = block.checked_add(node)?.checked_add(f)?;
-        let free = 128u8.checked_sub(used)?;
+        let taken = block.checked_add(node)?.checked_add(f)?;
+        let free = 128u8.checked_sub(taken)?;
         let (behavior, prefix_len, argument_len, next_csid) = match (kind, usid) {
             (Kind::End, false) => (BEHAVIOR_END, 128, self.argument_bits(), None),
             (Kind::EndX, false) => (BEHAVIOR_END_X, 128, self.argument_bits(), None),
             (Kind::Dt46, false) => (BEHAVIOR_END_DT46, 128, self.argument_bits(), None),
             // What follows the shifted bits is the rest of the uSID carrier.
-            (Kind::End, true) => (BEHAVIOR_UN, used, free, Some((block, node))),
-            (Kind::EndX, true) => (BEHAVIOR_UA, used, free, Some((block, node + f))),
+            (Kind::End, true) => (BEHAVIOR_UN, taken, free, Some((block, node))),
+            (Kind::EndX, true) => (BEHAVIOR_UA, taken, free, Some((block, node + f))),
             // The last SID of a carrier: nothing to shift, so no flavor.
             (Kind::Dt46, true) => (BEHAVIOR_UDT46, 128, 0, None),
         };

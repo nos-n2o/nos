@@ -183,7 +183,7 @@ mod tests {
         }
     }
 
-    /// What FRR 10 sends for a uDT46 of the locator fc00:0:b::/48: the
+    /// What FRR 10 sends for a uDT46 of the locator `fc00:0:b::/48`: the
     /// locator as the SID, 16 function bits at bit 48 in the label.
     fn frr(structure: [u8; 6]) -> RawAttribute {
         let mut v = vec![5, 0, 34, 0, 1, 0, 30, 0];
@@ -196,7 +196,9 @@ mod tests {
     #[test]
     fn a_transposed_function_comes_back_from_the_label() {
         let a = frr([32, 16, 16, 0, 16, 48]);
-        let got = decode(&[a.clone()], &[0xE001 << 4]).unwrap().unwrap();
+        let got = decode(std::slice::from_ref(&a), &[0xE001 << 4])
+            .unwrap()
+            .unwrap();
         assert_eq!(got.sid.to_string(), "fc00:0:b:e001::");
         assert_eq!((got.behavior, got.structure()), (64, [32, 16, 16, 0]));
         assert_eq!(decode(&[a], &[]), Err(Malformed), "no label to read");

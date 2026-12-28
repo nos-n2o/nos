@@ -152,7 +152,7 @@ commit
 - NOS pushes the label of the destination's Prefix-SID in each next hop's SRGB, installs the MPLS entries of every SID and of its Adj-SIDs, and removes them when segment routing is off.
 - When two routers claim one prefix with different SIDs, or one SID for two prefixes, the lowest system ID wins (`isis prefix-sid conflict`).
 - Give OSPF and IS-IS different SRGB ranges: one label has one owner, the first wins.
-- Limits: the first SRGB range only, no SR Local Block, no mapping server. SRv6 is [separate](srv6.md): a locator is advertised, but no SRv6 Capabilities sub-TLV, no End SID sub-TLV and no SRv6 SPF.
+- Limits: the first SRGB range only, no SR Local Block, no mapping server. [SRv6](srv6.md) is separate and works without `segment-routing enabled`: Capabilities, locators, `End` and `End.X` SIDs (RFC 9352). `show isis segment-routing` lists them. A locator of a flexible algorithm needs that algorithm in `segment-routing`.
 - `show isis segment-routing` and `GET /v1/isis/segment-routing` list every SRGB, Prefix-SID and Adj-SID, the algorithms of each router, the flexible algorithm definitions and their Prefix-SIDs, per level. `labels` in `GET /v1/isis/routes` shows the stack per next hop (`implicit-null` for PHP).
 - FRR: `segment-routing on`, `segment-routing global-block 16000 23999`, `segment-routing prefix <lo>/32 index <n> [no-php-flag]`.
 

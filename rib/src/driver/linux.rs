@@ -2181,9 +2181,10 @@ impl RibDriver for LinuxRibDriver {
             // An older kernel drops the flavor without an error: read the
             // route back, once per route.
             let known = needs.is_none() || old.contains(&i);
-            let has_flavor = match known {
-                true => Ok(true),
-                false => self.csid_kept(&i).await,
+            let has_flavor = if known {
+                Ok(true)
+            } else {
+                self.csid_kept(&i).await
             };
             if let Err(e) = has_flavor {
                 self.del_sid(table_name, &i).await;
@@ -2196,7 +2197,9 @@ impl RibDriver for LinuxRibDriver {
                 self.del_sid(table_name, &i).await;
                 continue;
             }
-            info!(table = %table_name, %sid, prefix_len = len, action = ?i.action, evt = "srv6-sid-installed", "installed seg6local route");
+            if !old.contains(&i) {
+                info!(table = %table_name, %sid, prefix_len = len, action = ?i.action, evt = "srv6-sid-installed", "installed seg6local route");
+            }
             kept.push(i);
         }
         let same =

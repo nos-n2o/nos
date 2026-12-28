@@ -77,4 +77,7 @@ The kernel filter checks the destination group and the LLC; the discriminator an
 
 ## SRv6 locator (#1862)
 
-- `OwnInfo.srv6_locators` (from the routing table that claims the instance) become TLV 27 (RFC 9352, as `Tlv::Unknown`, MT 0, fixed metric 10) in fragment 0 and an IPv6 reachability entry, at the highest level the instance runs. The SPF installs the prefix like any other; TLV 27 itself is not read, there is no SRv6 Capabilities sub-TLV and no End SID sub-TLV.
+- `OwnInfo.locators` (from the routing table that claims the instance) become TLV 27 (`Tlv::Srv6Locator`, through `pack`, fixed metric 10, the MTID of IPv6 under multi-topology) with an End SID sub-TLV, at the highest level the instance runs; an algorithm 0 locator also gets an IPv6 reachability entry. A malformed TLV 27 stays `Unknown`.
+- `RouterCap::add_srv6` adds the Capabilities sub-TLV (25), also without SR-MPLS; the TLV then carries algorithm 0 and, without an IPv4 /32, the IPv6 TE Router ID.
+- `originate::end_x_neighbor` ties a configured `end-x` to an `Up` adjacency; sub-TLV 43 (point-to-point) or 44 (LAN) goes in TLV 22 or 222. No match: `isis-end-x-no-adjacency`, once.
+- `spf.rs` routes algorithm 0 locators like prefixes and `run_flex` returns `SpfResult.locators`, the routes of the algorithm locators (no backup). `sr::SrDb` keeps the capability, locators and SIDs for `show`. TLV 27 is not leaked between levels.

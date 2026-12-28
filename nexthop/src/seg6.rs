@@ -208,7 +208,7 @@ mod tests {
             }),
         });
         assert_eq!(a[2], (7, 3u32.to_ne_bytes().to_vec()));
-        assert_eq!(a[3].0, 11 | 0x8000);
+        assert_eq!(a[3].0, 0x800B);
         let attr = |len: u16, kind: u16, v: [u8; 4]| {
             [&len.to_ne_bytes()[..], &kind.to_ne_bytes(), &v].concat()
         };
