@@ -4203,14 +4203,16 @@ mod tests {
 
     #[test]
     fn an_orf_refresh_decodes_only_where_it_was_negotiated() {
-        let orf = crate::orf::refresh_for(
+        let orf = crate::orf::refreshes_for(
             1,
             &[crate::orf::from_prefix_list(
                 1,
                 "10.0.0.0/8".parse().unwrap(),
                 None,
             )],
-        );
+            4096,
+        )
+        .remove(1);
         let wire = encoded(BgpMessage::OrfRefresh(orf.clone()));
         // Not negotiated: any length but 4 is a malformed refresh, as before.
         assert!(matches!(
@@ -4227,7 +4229,9 @@ mod tests {
         );
         // Negotiated for IPv4 only: an IPv6 one stays malformed; a plain
         // four-octet refresh is a plain refresh either way.
-        let v6 = encoded(BgpMessage::OrfRefresh(crate::orf::refresh_for(2, &[])));
+        let v6 = encoded(BgpMessage::OrfRefresh(
+            crate::orf::refreshes_for(2, &[], 4096).remove(1),
+        ));
         assert!(codec.decode(&mut BytesMut::from(v6.as_slice())).is_err());
         let plain = encoded(BgpMessage::RouteRefresh(RouteRefreshMessage {
             afi: AFI_IPV4,
@@ -4239,7 +4243,9 @@ mod tests {
             Some(BgpMessage::RouteRefresh(_))
         ));
         // An ORF refresh with a bad subtype resets like any bad refresh.
-        let mut bad = encoded(BgpMessage::OrfRefresh(crate::orf::refresh_for(1, &[])));
+        let mut bad = encoded(BgpMessage::OrfRefresh(
+            crate::orf::refreshes_for(1, &[], 4096).remove(1),
+        ));
         bad[HEADER_LEN + 2] = 1;
         assert!(codec.decode(&mut BytesMut::from(bad.as_slice())).is_err());
     }

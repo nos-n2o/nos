@@ -164,6 +164,46 @@ pub async fn bgp_orf_frr(w: &mut World) -> anyhow::Result<()> {
         a.count_established() == est,
         "the session was reset by a list change"
     );
+
+    log("a list of 450 entries needs three messages: FRR obeys the entry of the last one");
+    // 450 IPv4 /24 entries are about 5 KB: over the 4096 octets of one message.
+    // The entry FRR must obey comes last, so only the last message carries it;
+    // the one before it (FRR_ORF_2) goes.
+    let fillers: Vec<String> = (0..450u32)
+        .map(|i| format!("10.{}.{}.0/24", 200 + (i >> 8), i & 255))
+        .collect();
+    let mut extra = vec!["--orf-send".to_string(), "orf-out".to_string()];
+    for f in &fillers {
+        extra.extend(["--orf-send-prefix".to_string(), f.clone()]);
+    }
+    extra.extend(
+        [
+            "--orf-send-prefix",
+            FRR_ORF_1,
+            "--orf-send-remove-prefix",
+            FRR_ORF_2,
+        ]
+        .map(String::from),
+    );
+    let relearned =
+        crate::events::RouteQ::keys("loc-rib-best-path-updated", [format!("{FRR_ORF_1} ")]);
+    let before = a.count_route(&relearned);
+    let mut big = flags.clone();
+    big.extend(extra);
+    a.provision_flags(&big).await?;
+    a.wait_n_route(&relearned, before, 60).await?;
+    wait_peer(
+        a,
+        IP_G.s(),
+        "only the last entry's prefix accepted",
+        60,
+        |p| p["accepted_prefixes"]["ipv4"] == 1,
+    )
+    .await?;
+    anyhow::ensure!(
+        a.count_established() == est,
+        "the session was reset by a long list"
+    );
     // FRR still sees router-a's ORF capability and its own routes.
     let v = frr_vtysh_json(w, "show bgp ipv4 unicast summary json").await?;
     anyhow::ensure!(v.to_string().contains(IP_A.s()), "FRR lost the peer: {v}");

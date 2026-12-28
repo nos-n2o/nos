@@ -4,7 +4,7 @@ Done features: `docs/protocols/bgp.md`. This list holds only what has no impleme
 
 ## Capabilities and peers
 
-- Dynamic capability negotiation. ORF other than the IPv4/IPv6 unicast address prefix type (the Cisco pre-standard type 128 is not decoded).
+- Dynamic capability negotiation. ORF types other than the address prefix type (64) and families other than IPv4/IPv6 unicast.
 - `dual-as` (`docs/protocols/bgp.md`).
 - Default TTL 1 for a direct eBGP session (`docs/protocols/bgp.md`).
 - Optimal route reflection (RFC 9107, not built, #2063): ADD-PATH send already lets each client choose its own exit, and ORR needs the IGP cost seen from another router's position, i.e. a new query in `nos-ospfd`, `nos-ospfv3d` and `nos-isisd`, a test with four routers and an IGP, and no oracle (FRR 10.7.1 has none). Reopen when a real network has route-reflector clients without ADD-PATH.

@@ -4,7 +4,7 @@
 //! out. The peer is untrusted: a malformed block is a value (`entries: None`),
 //! never a panic or a session reset, and a list is capped at [`MAX_ENTRIES`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bytes::Bytes;
 use ipnet::IpNet;
@@ -155,9 +155,11 @@ fn decode_entries(afi: u16, mut data: &[u8]) -> Option<Vec<OrfEntry>> {
         if reserved != 0 {
             return None;
         }
-        // FRR (and Cisco before it) write REMOVE-ALL as Action 3 (0xC0), where
-        // RFC 5291 section 4 has 2 (0x80); either empties the list, which is
-        // also what an unrecognized value does (section 6).
+        // FRR 10.7.1 writes REMOVE-ALL as Action 3 (0xC0, seen on the wire),
+        // where RFC 5291 section 4 has 2 (0x80); either empties the list, which
+        // is also what an unrecognized value does (section 6). FRR's constant
+        // for REMOVE is 0x80, the RFC's REMOVE-ALL; 10.7.1 never sends REMOVE,
+        // so nothing breaks today.
         if action == ACTION_REMOVE_ALL || action == ACTION_REMOVE_ALL_FRR {
             out.push(OrfEntry::RemoveAll);
             data = rest;
@@ -290,17 +292,59 @@ pub fn encode_refresh(r: &OrfRefresh) -> Vec<u8> {
     out
 }
 
-/// The filter a peer sent for one family: entries by sequence number.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// The filter a peer sent for one family: entries by sequence number, and an
+/// index so that a lookup costs one probe per distinct prefix length of the
+/// list, not one scan of the list (the lookup runs for every prefix of the
+/// Loc-RIB, twice per commit, under the RIB lock).
+#[derive(Debug, Clone, Default)]
 pub struct OrfList {
     entries: BTreeMap<u32, PrefixOrf>,
+    /// Entry prefix to the sequence numbers of its entries, ascending.
+    index: HashMap<IpNet, Vec<u32>>,
+    /// Prefix length to how many entries have it.
+    lens: BTreeMap<u8, usize>,
 }
+
+/// Two lists are equal when their entries are: the index follows from them.
+impl PartialEq for OrfList {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+impl Eq for OrfList {}
 
 impl OrfList {
     /// RFC 5292 section 4: the matching entry with the smallest sequence
     /// decides; no match in a non-empty list is a deny. An empty list (no
     /// ORF) permits everything.
     pub fn permits(&self, p: IpNet) -> bool {
+        if self.entries.is_empty() {
+            return true;
+        }
+        let mut best: Option<&PrefixOrf> = None;
+        // An entry covers `p` only if its length is at most `p`'s and its
+        // network is `p` cut to that length.
+        for (&len, _) in self.lens.range(..=p.prefix_len()) {
+            let Ok(net) = IpNet::new(p.addr(), len) else {
+                continue;
+            };
+            for seq in self.index.get(&net.trunc()).into_iter().flatten() {
+                if best.is_some_and(|b| b.seq < *seq) {
+                    break;
+                }
+                let e = &self.entries[seq];
+                if e.matches(p) {
+                    best = Some(e);
+                    break;
+                }
+            }
+        }
+        best.is_some_and(|e| e.permit)
+    }
+
+    /// The same answer by scanning every entry: the reference of the tests.
+    #[cfg(test)]
+    fn permits_linear(&self, p: IpNet) -> bool {
         if self.entries.is_empty() {
             return true;
         }
@@ -318,25 +362,61 @@ impl OrfList {
         self.entries.is_empty()
     }
 
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+        self.lens.clear();
+    }
+
+    fn unindex(&mut self, e: &PrefixOrf) {
+        let net = e.prefix.trunc();
+        if let Some(v) = self.index.get_mut(&net) {
+            v.retain(|s| *s != e.seq);
+            if v.is_empty() {
+                self.index.remove(&net);
+            }
+        }
+        let len = e.prefix.prefix_len();
+        if let Some(n) = self.lens.get_mut(&len) {
+            *n -= 1;
+            if *n == 0 {
+                self.lens.remove(&len);
+            }
+        }
+    }
+
+    fn insert(&mut self, e: PrefixOrf) {
+        if let Some(old) = self.entries.insert(e.seq, e) {
+            self.unindex(&old);
+        }
+        let v = self.index.entry(e.prefix.trunc()).or_default();
+        if let Err(at) = v.binary_search(&e.seq) {
+            v.insert(at, e.seq);
+        }
+        *self.lens.entry(e.prefix.prefix_len()).or_default() += 1;
+    }
+
     /// Applies `entries`; `None` (a malformed block) clears the list
     /// (RFC 5291 section 6). Returns whether the entry cap tripped: the list
     /// is then cleared as well.
     pub fn apply(&mut self, entries: Option<&[OrfEntry]>) -> bool {
         let Some(entries) = entries else {
-            self.entries.clear();
+            self.clear();
             return false;
         };
         for e in entries {
             match e {
-                OrfEntry::RemoveAll => self.entries.clear(),
+                OrfEntry::RemoveAll => self.clear(),
                 // A REMOVE of an entry not held is ignored (RFC 5291 section 6).
                 OrfEntry::Remove(p) => {
-                    self.entries.remove(&p.seq);
+                    if let Some(old) = self.entries.remove(&p.seq) {
+                        self.unindex(&old);
+                    }
                 }
                 OrfEntry::Add(p) => {
-                    self.entries.insert(p.seq, *p);
+                    self.insert(*p);
                     if self.entries.len() > MAX_ENTRIES {
-                        self.entries.clear();
+                        self.clear();
                         return true;
                     }
                 }
@@ -363,28 +443,34 @@ pub fn from_prefix_list(seq: u32, cidr: IpNet, range: Option<(u8, u8)>) -> Prefi
     }
 }
 
-/// The two messages that put `entries` in place of an earlier list, for the
-/// family `afi`: `REMOVE-ALL` (DEFER, nothing in force yet), then the entries
-/// (IMMEDIATE). Two messages, not one block: FRR stops reading a block at a
-/// `REMOVE-ALL` and sends its own the same way.
-pub fn refreshes_for(afi: u16, entries: &[PrefixOrf]) -> [OrfRefresh; 2] {
-    let clear = OrfRefresh {
-        afi,
-        safi: 1,
-        when: DEFER,
-        blocks: vec![OrfBlock {
-            orf_type: TYPE_PREFIX,
-            entries: Some(vec![OrfEntry::RemoveAll]),
-        }],
-    };
-    [clear, refresh_for(afi, entries)]
+/// The longest BGP message of a session (RFC 4271, RFC 8654 when negotiated).
+pub const fn max_message(extended: bool) -> usize {
+    if extended {
+        65535
+    } else {
+        4096
+    }
 }
 
-/// The refresh that adds `list`'s entries of the family `afi` (an IPv4 list
-/// goes out as AFI 1, IPv6 as AFI 2). A family with no entry gets one
-/// deny-all entry, so the peer still sends nothing it was not asked for.
-pub fn refresh_for(afi: u16, entries: &[PrefixOrf]) -> OrfRefresh {
-    let mine: Vec<PrefixOrf> = entries
+/// Octets of an ORF refresh besides its entries: header (19), `AFI SAFI
+/// when` (5) and one `type length` pair (3).
+const REFRESH_FIXED: usize = 19 + 5 + 3;
+
+/// Octets one entry takes on the wire.
+fn wire_len(e: &PrefixOrf) -> usize {
+    1 + 4 + 1 + 1 + 1 + usize::from(e.prefix.prefix_len()).div_ceil(8)
+}
+
+/// The messages that put `entries` in place of an earlier list, for the
+/// family `afi` (an IPv4 list goes out as AFI 1, IPv6 as AFI 2): `REMOVE-ALL`
+/// in a message of its own (FRR stops reading a block at a `REMOVE-ALL` and
+/// sends its own the same way), then the entries, as many messages as a
+/// message of `max_message` octets needs. Every one but the last is DEFER, the
+/// last IMMEDIATE: the filter comes into force once the list is whole. A
+/// family with no entry gets one deny-all entry, so the peer still sends
+/// nothing it was not asked for.
+pub fn refreshes_for(afi: u16, entries: &[PrefixOrf], max_message: usize) -> Vec<OrfRefresh> {
+    let mut mine: Vec<PrefixOrf> = entries
         .iter()
         .copied()
         .filter(|e| match e.prefix {
@@ -392,32 +478,46 @@ pub fn refresh_for(afi: u16, entries: &[PrefixOrf]) -> OrfRefresh {
             IpNet::V6(_) => afi == 2,
         })
         .collect();
-    let mut block = Vec::new();
     if mine.is_empty() {
         let all: IpNet = if afi == 1 {
             "0.0.0.0/0".parse().expect("v4 default")
         } else {
             "::/0".parse().expect("v6 default")
         };
-        block.push(OrfEntry::Add(PrefixOrf {
+        mine.push(PrefixOrf {
             seq: 1,
             permit: false,
             minlen: 0,
             maxlen: max_bits(afi).unwrap_or(0),
             prefix: all,
-        }));
-    } else {
-        block.extend(mine.into_iter().map(OrfEntry::Add));
+        });
     }
-    OrfRefresh {
+    let msg = |when, block: Vec<OrfEntry>| OrfRefresh {
         afi,
         safi: 1,
-        when: IMMEDIATE,
+        when,
         blocks: vec![OrfBlock {
             orf_type: TYPE_PREFIX,
             entries: Some(block),
         }],
+    };
+    let budget = max_message
+        .saturating_sub(REFRESH_FIXED)
+        .min(usize::from(u16::MAX));
+    let mut out = vec![msg(DEFER, vec![OrfEntry::RemoveAll])];
+    let mut block = Vec::new();
+    let mut used = 0;
+    for e in mine {
+        let n = wire_len(&e);
+        if used + n > budget && !block.is_empty() {
+            out.push(msg(DEFER, std::mem::take(&mut block)));
+            used = 0;
+        }
+        used += n;
+        block.push(OrfEntry::Add(e));
     }
+    out.push(msg(IMMEDIATE, block));
+    out
 }
 
 /// The raw bytes of a ROUTE-REFRESH, kept for the log of a message that does
@@ -486,6 +586,73 @@ mod tests {
         assert!(!l.permits(net("10.1.2.0/24")), "seq 10 matches first");
         assert!(l.permits(net("10.2.0.0/16")));
         assert!(!l.permits(net("192.0.2.0/24")), "no match is a deny");
+    }
+
+    /// The index answers as the scan of every entry, for entries with and
+    /// without bounds, overlapping, replaced and removed.
+    #[test]
+    fn the_index_agrees_with_the_linear_scan() {
+        let mut state = 0x2545_f491u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let mut l = OrfList::default();
+        let mut adds = Vec::new();
+        for i in 0..600u32 {
+            let len = u8::try_from(next() % 25).unwrap() + 8;
+            let ip = std::net::Ipv4Addr::from(next());
+            let prefix = IpNet::V4(ipnet::Ipv4Net::new(ip, len).unwrap()).trunc();
+            let (min, max) = match next() % 4 {
+                0 => (0, 0),
+                1 => (0, len + u8::try_from(next() % 4).unwrap().min(32 - len)),
+                2 => (len + 1, 32),
+                _ => (0, 32),
+            };
+            adds.push(OrfEntry::Add(PrefixOrf {
+                // Some sequence numbers repeat: the later entry replaces.
+                seq: next() % 400 + i % 3,
+                permit: next() % 3 != 0,
+                minlen: if min > 32 { 0 } else { min },
+                maxlen: max,
+                prefix,
+            }));
+        }
+        l.apply(Some(&adds));
+        // Remove a few, then probe addresses near the entries and far away.
+        let removals: Vec<OrfEntry> = adds
+            .iter()
+            .step_by(7)
+            .map(|e| match e {
+                OrfEntry::Add(p) => OrfEntry::Remove(*p),
+                _ => unreachable!(),
+            })
+            .collect();
+        for round in 0..2 {
+            for _ in 0..4000 {
+                let near = adds[usize::try_from(next()).unwrap() % adds.len()];
+                let OrfEntry::Add(e) = near else {
+                    unreachable!()
+                };
+                let len = u8::try_from(next() % 33).unwrap();
+                let base = if next() % 2 == 0 {
+                    match e.prefix.addr() {
+                        std::net::IpAddr::V4(a) => u32::from(a) ^ (next() & 0xff),
+                        std::net::IpAddr::V6(_) => unreachable!(),
+                    }
+                } else {
+                    next()
+                };
+                let p =
+                    IpNet::V4(ipnet::Ipv4Net::new(std::net::Ipv4Addr::from(base), len).unwrap())
+                        .trunc();
+                assert_eq!(l.permits(p), l.permits_linear(p), "round {round}: {p}");
+            }
+            l.apply(Some(&removals));
+        }
+        assert!(l.len() < 600);
     }
 
     #[test]
@@ -583,7 +750,8 @@ mod tests {
         let unknown = decode_refresh(&[0, 1, 0, 1, 1, 200, 0, 1, 0]).unwrap();
         assert_eq!(unknown.blocks[0].entries, None);
         // Every truncation of a good message decodes to something or None.
-        let good = encode_refresh(&refresh_for(1, &[entry(1, true, "10.0.0.0/8", 16, 24)]));
+        let good =
+            encode_refresh(&refreshes_for(1, &[entry(1, true, "10.0.0.0/8", 16, 24)], 4096)[1]);
         for n in 0..good.len() {
             let _ = decode_refresh(&good[..n]);
         }
@@ -610,21 +778,75 @@ mod tests {
 
     #[test]
     fn the_sent_list_is_remove_all_then_entries_per_family() {
-        let [clear, _] = refreshes_for(1, &[]);
-        assert_eq!(
-            (clear.when, clear.blocks[0].entries.clone()),
-            (DEFER, Some(vec![OrfEntry::RemoveAll]))
-        );
         let list = [
             from_prefix_list(1, net("10.0.0.0/8"), None),
             from_prefix_list(2, net("2001:db8::/32"), None),
         ];
-        let v4 = refresh_for(1, &list);
-        assert_eq!(v4.blocks[0].entries.as_ref().unwrap().len(), 1);
-        let none = refresh_for(1, &list[1..]);
+        let v4 = refreshes_for(1, &list, 4096);
+        assert_eq!(v4.len(), 2);
+        assert_eq!(
+            (v4[0].when, v4[0].blocks[0].entries.clone()),
+            (DEFER, Some(vec![OrfEntry::RemoveAll]))
+        );
+        assert_eq!(
+            (v4[1].when, v4[1].blocks[0].entries.as_ref().unwrap().len()),
+            (IMMEDIATE, 1)
+        );
+        let none = &refreshes_for(1, &list[1..], 4096)[1];
         let e = none.blocks[0].entries.as_ref().unwrap();
         assert!(matches!(e[0], OrfEntry::Add(p) if !p.permit && p.maxlen == 32));
         // Both directions of the family check hold.
-        assert_eq!(decode_refresh(&encode_refresh(&none)), Some(none));
+        assert_eq!(decode_refresh(&encode_refresh(none)), Some(none.clone()));
+    }
+
+    /// A list bigger than one message (about 370 IPv4 /24 entries in 4096
+    /// octets) goes out in as many as it needs, DEFER but the last: every
+    /// frame encodes within the session limit and the receiver ends with
+    /// exactly the source list.
+    #[test]
+    fn a_long_list_is_split_to_the_message_limit_and_arrives_whole() {
+        use crate::message::{BgpCodec, BgpMessage};
+        use tokio_util::codec::{Decoder, Encoder};
+        let v4: Vec<PrefixOrf> = (0..1200u32)
+            .map(|i| from_prefix_list(i + 1, net(&format!("10.{}.{}.0/24", i >> 8, i & 255)), None))
+            .collect();
+        let v6: Vec<PrefixOrf> = (0..1200u32)
+            .map(|i| from_prefix_list(i + 1, net(&format!("2001:db8:{i:x}::/48")), Some((48, 64))))
+            .collect();
+        for (afi, src) in [(1u16, &v4), (2, &v6)] {
+            for extended in [false, true] {
+                let mut codec = BgpCodec {
+                    extended,
+                    orf_afis: [(afi, 1u8)].into_iter().collect(),
+                    ..BgpCodec::default()
+                };
+                let msgs = refreshes_for(afi, src, max_message(extended));
+                assert!(msgs.len() > 2 || extended, "{afi}: split for 4096");
+                let (last, rest) = msgs.split_last().unwrap();
+                assert_eq!(last.when, IMMEDIATE);
+                assert!(rest.iter().all(|m| m.when == DEFER));
+                let mut got = OrfList::default();
+                for m in &msgs {
+                    let mut buf = bytes::BytesMut::new();
+                    codec
+                        .encode(BgpMessage::OrfRefresh(m.clone()), &mut buf)
+                        .expect("every message fits the limit");
+                    assert!(buf.len() <= max_message(extended));
+                    let Some(BgpMessage::OrfRefresh(r)) = codec.decode(&mut buf).unwrap() else {
+                        panic!("an ORF refresh");
+                    };
+                    assert_eq!(&r, m);
+                    for b in &r.blocks {
+                        got.apply(b.entries.as_deref());
+                    }
+                }
+                let mut want = OrfList::default();
+                want.apply(Some(
+                    &src.iter().copied().map(OrfEntry::Add).collect::<Vec<_>>(),
+                ));
+                assert_eq!(got, want, "{afi} extended={extended}");
+                assert_eq!(got.len(), 1200);
+            }
+        }
     }
 }

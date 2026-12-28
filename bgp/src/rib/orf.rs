@@ -30,8 +30,11 @@ pub(super) struct PeerOrf {
     /// Filter in force, per `[ipv4, ipv6]`.
     active: [OrfList; 2],
     /// Entries received and not yet in force (a DEFER, or a refresh the rate
-    /// limiter held back): committed by the next refresh of the family.
+    /// limiter held back).
     staged: [Option<OrfList>; 2],
+    /// An IMMEDIATE refresh (or a plain one after a DEFER) found no
+    /// refresh-limiter token: the staged list goes in force at the next tick.
+    pending: [bool; 2],
     /// The first dump of the family still waits for the peer's first refresh.
     waiting: [bool; 2],
     /// The peer may send entries for the family (negotiated).
@@ -87,8 +90,9 @@ impl BgpRib {
     }
 
     /// An ORF refresh from `peer`. `allow` is the refresh limiter's verdict
-    /// for the family: entries are always stored, but a refused one is put in
-    /// force by the next refresh. A malformed block removes the list of its
+    /// for the family: the entries are always stored; a refused one stays
+    /// pending and the next tick puts it in force (never dropped, never more
+    /// than one commit per tick). A malformed block removes the list of its
     /// type (RFC 5291 section 6), an unknown type is ignored.
     pub fn orf_refresh(&mut self, peer: IpAddr, r: &OrfRefresh, allow: bool) {
         let family = match (r.afi, r.safi) {
@@ -112,24 +116,38 @@ impl BgpRib {
                 warn!(peer = %peer, family = %family, evt = "orf-block-malformed", "bgp: malformed ORF block, the list of this type was removed");
             }
         }
-        if r.when == IMMEDIATE && allow {
+        if r.when == IMMEDIATE {
+            self.orf_commit_or_hold(peer, i, allow);
+        }
+    }
+
+    /// Every commit a peer triggers costs a refresh-limiter token (`allow`):
+    /// without one it stays pending for the tick. The commit that ends a
+    /// family's first-dump wait is free, once per session.
+    fn orf_commit_or_hold(&mut self, peer: IpAddr, i: usize, allow: bool) {
+        let Some(o) = self.peer_outboxes.get_mut(&peer) else {
+            return;
+        };
+        if allow || o.orf.waiting[i] {
             self.orf_commit(peer, i);
-        } else if r.when == IMMEDIATE {
-            info!(peer = %peer, family = %family, evt = "orf-refresh-rate-limited", "bgp: ORF refresh rate-limited, entries kept for the next refresh");
+        } else {
+            o.orf.pending[i] = true;
+            info!(peer = %peer, family = %FAMILIES[i], evt = "orf-refresh-rate-limited", "bgp: ORF refresh rate-limited, it goes in force at the next tick");
         }
     }
 
     /// A plain ROUTE-REFRESH of `family` from `peer`: entries stored by a
     /// DEFER (or held by the limiter) come into force, and a dump that
-    /// waited for the filter goes out (RFC 5291 section 4).
-    pub fn orf_plain_refresh(&mut self, peer: IpAddr, family: AddressFamily) {
+    /// waited for the filter goes out (RFC 5291 section 4). `allow` is the
+    /// limiter's verdict for this refresh, as for `orf_refresh`.
+    pub fn orf_plain_refresh(&mut self, peer: IpAddr, family: AddressFamily, allow: bool) {
         if let Some(i) = slot(family)
             && self
                 .peer_outboxes
                 .get(&peer)
                 .is_some_and(|o| o.orf.recv[i] && (o.orf.staged[i].is_some() || o.orf.waiting[i]))
         {
-            self.orf_commit(peer, i);
+            self.orf_commit_or_hold(peer, i, allow);
         }
     }
 
@@ -143,6 +161,7 @@ impl BgpRib {
                 o.orf.active[i] = list;
             }
             was_waiting = std::mem::replace(&mut o.orf.waiting[i], false);
+            o.orf.pending[i] = false;
         });
         let Some(o) = self.peer_outboxes.get(&peer) else {
             return;
@@ -154,10 +173,19 @@ impl BgpRib {
         }
     }
 
-    /// Ends the first-dump wait of every peer whose 30 s ran out: what it
-    /// sent is put in force, else the family is sent unfiltered.
+    /// Puts in force what the limiter held back, and ends the first-dump wait
+    /// of every peer whose 30 s ran out: what it sent is put in force, else
+    /// the family is sent unfiltered.
     // ponytail: driven by the 5 s `gr_tick`, so the wait may run to 35 s.
     pub(super) fn orf_tick_at(&mut self, now: Instant) {
+        let held: Vec<(IpAddr, usize)> = self
+            .peer_outboxes
+            .iter()
+            .flat_map(|(p, o)| (0..2).filter(|i| o.orf.pending[*i]).map(move |i| (*p, i)))
+            .collect();
+        for (peer, i) in held {
+            self.orf_commit(peer, i);
+        }
         let due: Vec<(IpAddr, usize)> = self
             .peer_outboxes
             .iter()

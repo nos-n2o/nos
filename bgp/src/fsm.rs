@@ -1024,13 +1024,24 @@ fn disable_malformed_families(
     rib: &mut crate::rib::RibGuard<'_>,
 ) -> Option<WireError> {
     let wire = negotiated_wire_families(remote);
+    let mut off = rib.disabled_wire(peer.remote_address);
     for f in &update.disabled {
+        let key = (f.afi, f.safi);
+        if off.contains(&key) {
+            // Already off: the peer keeps repeating it, neither a reset nor
+            // one warning of 128 octets for each UPDATE.
+            debug!(peer = %peer.remote_address, afi = f.afi, safi = f.safi, "bgp: malformed MP attribute of a disabled family, ignored");
+            continue;
+        }
         let hex = f.attr.iter().fold(String::new(), |mut s, b| {
             let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
             s
         });
-        let family = gr::family_of(f.afi, f.safi).filter(|_| wire.contains(&(f.afi, f.safi)));
-        let Some(family) = family.filter(|_| wire.len() > 1) else {
+        // The last family still on cannot go: an empty session would only
+        // hide the fault (the same reason as for a single negotiated family).
+        let enabled = wire.iter().filter(|w| !off.contains(w)).count();
+        let family = gr::family_of(f.afi, f.safi).filter(|_| wire.contains(&key));
+        let Some(family) = family.filter(|_| enabled > 1) else {
             warn!(
                 peer = %peer.remote_address, afi = f.afi, safi = f.safi, reach = f.reach, attribute = %hex,
                 evt = "malformed-mp-attribute-resetting-session",
@@ -1039,6 +1050,7 @@ fn disable_malformed_families(
             return Some(WireError::MalformedMpAttribute);
         };
         let removed = rib.disable_family(peer.remote_address, family);
+        off.push(key);
         warn!(
             peer = %peer.remote_address, family = %family, reach = f.reach, removed, attribute = %hex,
             evt = "family-disabled-after-malformed-mp-attribute",
@@ -1096,12 +1108,14 @@ async fn resend_loc_rib(
     let mut rib = bgp_rib.lock().await;
     match rr.subtype {
         message::REFRESH_REQUEST => {
-            // ORF entries a DEFER (or the limiter) held come into force
-            // first: entries are never delayed (RFC 5291 section 4).
-            rib.orf_plain_refresh(peer.remote_address, family);
             // One limiter per family (#629): a policy change asks for every
             // negotiated family at once, which one shared burst of 2 would cut off.
-            if counters.refresh_allow(family) {
+            let allowed = counters.refresh_allow(family);
+            // ORF entries a DEFER (or the limiter) held come into force, for
+            // the same token as the resend: a peer cannot make the RIB re-diff
+            // faster than the limiter lets a refresh through.
+            rib.orf_plain_refresh(peer.remote_address, family, allowed);
+            if allowed {
                 rib.resend_all(peer.remote_address, family, remote.enhanced_refresh);
                 info!(peer = %peer.remote_address, afi = rr.afi,
                     evt = "bgp-received-route-refresh-resending-loc-rib", "bgp: received route refresh, resending loc-rib"
@@ -1219,6 +1233,25 @@ fn negotiated_wire_families(remote: &RemoteInfo) -> Vec<(u16, u8)> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Sends our prefix ORF of one family (RFC 5291): `REMOVE-ALL`, then the
+/// entries in as many messages as the session's size limit needs, the last one
+/// IMMEDIATE. `false` (and a warning naming the peer) when one cannot be
+/// written: the peer then holds a half list, so nothing may claim it was sent.
+async fn send_orf(
+    (counters, writer): (&PeerCounters, &mut SessionWriter),
+    (peer, afi): (IpAddr, u16),
+    entries: &[crate::orf::PrefixOrf],
+    extended: bool,
+) -> bool {
+    for r in crate::orf::refreshes_for(afi, entries, crate::orf::max_message(extended)) {
+        if let Err(error) = send_counted(counters, writer, BgpMessage::OrfRefresh(r)).await {
+            warn!(peer = %peer, afi, %error, evt = "orf-send-failed", "bgp: prefix ORF not sent whole");
+            return false;
+        }
+    }
+    true
 }
 
 /// RFC 2918 outbound: request a refresh for every address family this
@@ -1715,11 +1748,16 @@ async fn handle_command(
                 let entries = cx.slot.orf_list();
                 for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
                     if remote.orf_send[i] {
-                        for r in crate::orf::refreshes_for(afi, &entries) {
-                            let msg = BgpMessage::OrfRefresh(r);
-                            let _ = send_counted(cx.slot.counters(), writer, msg).await;
+                        let sent = send_orf(
+                            (cx.slot.counters(), writer),
+                            (peer.remote_address, afi),
+                            &entries,
+                            remote.extended_message,
+                        )
+                        .await;
+                        if sent {
+                            info!(peer = %peer.remote_address, afi, entries = entries.len(), evt = "orf-resent", "bgp: prefix ORF changed, sent again in place");
                         }
-                        info!(peer = %peer.remote_address, afi, entries = entries.len(), evt = "orf-resent", "bgp: prefix ORF changed, sent again in place");
                     }
                 }
             }
@@ -2053,11 +2091,16 @@ async fn report_established(
     let orf_entries = slot.orf_list();
     for (i, afi) in [AFI_IPV4, AFI_IPV6].into_iter().enumerate() {
         if orf_send[i] {
-            for r in crate::orf::refreshes_for(afi, &orf_entries) {
-                let msg = BgpMessage::OrfRefresh(r);
-                let _ = send_counted(slot.counters(), writer, msg).await;
+            let sent = send_orf(
+                (slot.counters(), writer),
+                (peer.remote_address, afi),
+                &orf_entries,
+                *extended_message,
+            )
+            .await;
+            if sent {
+                info!(peer = %peer.remote_address, afi, entries = orf_entries.len(), evt = "orf-sent", "bgp: prefix ORF sent");
             }
-            info!(peer = %peer.remote_address, afi, entries = orf_entries.len(), evt = "orf-sent", "bgp: prefix ORF sent");
         }
     }
     let summary_orf: Vec<String> = [("ipv4", 0), ("ipv6", 1)]

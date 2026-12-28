@@ -158,22 +158,73 @@ fn defer_stores_and_a_plain_refresh_puts_it_in_force() {
         true,
     );
     assert_eq!(announced(&mut rx), Vec::<String>::new(), "still waiting");
-    rib.orf_plain_refresh(addr(PEER), V4);
+    rib.orf_plain_refresh(addr(PEER), V4, true);
     assert_eq!(announced(&mut rx), ["10.1.0.0/16"]);
 }
 
+/// The first commit ends the wait whatever the limiter says; a later one the
+/// limiter refuses stays pending and the tick puts it in force (it is never
+/// dropped).
 #[test]
-fn a_rate_limited_refresh_keeps_its_entries_for_the_next() {
+fn a_rate_limited_refresh_stays_pending_until_the_tick() {
     let (mut rib, mut rx) = setup();
     rib.orf_refresh(
         addr(PEER),
-        &refresh(IMMEDIATE, Some(vec![pfx(10, true, "10.2.0.0/16", 0, 0)])),
+        &refresh(IMMEDIATE, Some(vec![pfx(10, true, "10.1.0.0/16", 0, 0)])),
         false,
     );
-    assert_eq!(announced(&mut rx), Vec::<String>::new());
-    // The next (allowed) refresh brings the stored entries along.
-    rib.orf_refresh(addr(PEER), &refresh(IMMEDIATE, Some(vec![])), true);
+    assert_eq!(
+        announced(&mut rx),
+        ["10.1.0.0/16"],
+        "the first commit is free"
+    );
+    rib.orf_refresh(
+        addr(PEER),
+        &refresh(IMMEDIATE, Some(vec![pfx(20, true, "10.2.0.0/16", 0, 0)])),
+        false,
+    );
+    assert_eq!(
+        announced(&mut rx),
+        Vec::<String>::new(),
+        "no token: pending"
+    );
+    assert_eq!(rib.orf_entries(addr(PEER), V4), 1, "the old filter stays");
+    rib.gr_tick_at(Instant::now());
     assert_eq!(announced(&mut rx), ["10.2.0.0/16"]);
+    assert_eq!(rib.orf_entries(addr(PEER), V4), 2);
+    rib.gr_tick_at(Instant::now());
+    assert_eq!(
+        announced(&mut rx),
+        Vec::<String>::new(),
+        "nothing pending now"
+    );
+}
+
+/// A peer cannot make the RIB re-diff by alternating DEFER and plain refresh:
+/// the plain one needs a token like any refresh.
+#[test]
+fn defer_then_plain_refresh_costs_a_token() {
+    let (mut rib, mut rx) = setup();
+    let all = pfx(1000, true, "0.0.0.0/0", 0, 32);
+    rib.orf_refresh(addr(PEER), &refresh(IMMEDIATE, Some(vec![all])), true);
+    announced(&mut rx);
+    for n in 0..5u32 {
+        let e = pfx(n, false, "10.1.0.0/16", 0, 0);
+        rib.orf_refresh(addr(PEER), &refresh(DEFER, Some(vec![e])), false);
+        rib.orf_plain_refresh(addr(PEER), V4, false);
+    }
+    assert_eq!(
+        recv_all(&mut rx).len(),
+        0,
+        "no token, no re-diff under the RIB lock"
+    );
+    assert_eq!(rib.orf_entries(addr(PEER), V4), 1, "still the old filter");
+    rib.gr_tick_at(Instant::now());
+    assert_eq!(
+        withdrawn(&mut rx),
+        ["10.1.0.0/16"],
+        "one commit at the tick"
+    );
 }
 
 #[test]
@@ -306,4 +357,63 @@ fn add_path_picks_its_best_paths_after_the_filter() {
     let sent = announced(&mut rx);
     assert!(sent.iter().all(|p| p == "10.1.0.0/16"), "{sent:?}");
     assert_ne!(sent, Vec::<String>::new());
+}
+
+/// Cost of one ORF commit under the RIB lock (#2063 review): `NOS_ORF_BENCH_N`
+/// prefixes in the Loc-RIB, 10,000 entries none of which matches (the worst
+/// case of a first-match scan). Run in release:
+/// `cargo test --release -p nos-bgp --lib orf_commit_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn orf_commit_cost() {
+    for n in [100_000u32, 1_000_000] {
+        orf_commit_cost_of(n);
+    }
+}
+
+fn orf_commit_cost_of(n: u32) {
+    let mut rib = new_rib(65000);
+    rib.set_peer_asn(addr(PEER), 65001);
+    rib.set_peer_orf_recv(addr(PEER), [true, false]);
+    let routes = (0..n)
+        .map(|i| nos_proto::RedistributedRoute {
+            tag: None,
+            prefix: prefix(&format!(
+                "{}.{}.{}.0/24",
+                11 + (i >> 16),
+                (i >> 8) & 255,
+                i & 255
+            )),
+            gateway: addr("10.9.9.9"),
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    rib.apply_redistribute_update(RedistributeUpdate::Full(routes));
+    eprintln!("setup of {n} routes: {:?}", t.elapsed());
+    let mut rx = register_mp_peer(
+        &mut rib,
+        addr(PEER),
+        false,
+        addr("10.0.0.254"),
+        HashSet::from([V4]),
+    );
+    let entries: Vec<OrfEntry> = (0..10_000u32)
+        .map(|i| {
+            pfx(
+                i + 1,
+                true,
+                &format!("100.64.{}.{}/32", i >> 8, i & 255),
+                0,
+                0,
+            )
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    rib.orf_refresh(addr(PEER), &refresh(IMMEDIATE, Some(entries)), true);
+    eprintln!(
+        "ORF commit, {n} prefixes, 10000 entries, no match: {:?}",
+        t.elapsed()
+    );
+    // Keep the receiver alive until here.
+    let _ = recv_all(&mut rx);
 }

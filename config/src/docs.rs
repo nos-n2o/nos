@@ -3095,7 +3095,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             concat!(
                 "Names an existing prefix-list (`range` rules apply); each entry is sent as a \
              permit entry for IPv4 and IPv6 unicast, so a peer that honours ORF sends only \
-             those routes. It does not replace the import policy: a peer may ignore it. \
+             those routes; a family (IPv4 or IPv6) with no entry in the list gets a deny-all, so              the peer sends none of its routes. It does not replace the import policy: a peer may ignore it. \
              Changing the list re-sends it in place; setting or removing it restarts the \
              sessions. The prefix-list cannot be deleted while a peer-group uses it.",
                 " ",

@@ -2043,12 +2043,35 @@ async fn a_malformed_mp_attribute_disables_a_family_or_resets() {
     let peer = pctx(&rp);
     let rib = new_rib();
     let mut g = rib.lock().await;
+    let (tx, _rx) = crate::rib::outbox_channel(ip(PEER), 16);
+    g.peer_established(
+        ip(PEER),
+        false,
+        None,
+        HashSet::from([AddressFamily::Ipv4Unicast, AddressFamily::Ipv6Unicast]),
+        true,
+        None,
+        false,
+        false,
+        HashSet::new(),
+        rp.export_policy.clone(),
+        tx,
+    );
     let upd = |f| message::UpdateMessage {
         disabled: vec![f],
         ..Default::default()
     };
     let r = remote(false, true); // IPv4 and IPv6 unicast negotiated
     assert!(disable_malformed_families(&upd(mp_fault(2, 1)), &r, &peer, &mut g).is_none());
+    // The same fault again, now that IPv6 is off: neither a reset nor a new
+    // disable.
+    assert!(disable_malformed_families(&upd(mp_fault(2, 1)), &r, &peer, &mut g).is_none());
+    assert_eq!(g.disabled_wire(ip(PEER)), [(AFI_IPV6, 1)]);
+    // The last family still on cannot go: with IPv6 off, IPv4 resets.
+    assert!(matches!(
+        disable_malformed_families(&upd(mp_fault(1, 1)), &r, &peer, &mut g),
+        Some(WireError::MalformedMpAttribute)
+    ));
     // Not negotiated (EVPN): a reset, as before.
     assert!(matches!(
         disable_malformed_families(
