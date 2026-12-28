@@ -297,7 +297,7 @@ pub async fn isis_flex_algo_frr(w: &mut World) -> anyhow::Result<()> {
             w,
             "show isis database detail 0000.0000.0001.00-00",
             30,
-            |o| o.contains("Algorithm") && !o.contains("128"),
+            |o| o.contains("0: SPF") && !o.contains("128: Flex-Algo"),
         )
         .await?;
         anyhow::Ok(())
