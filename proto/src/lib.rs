@@ -119,9 +119,10 @@ pub use ipc::{
 };
 pub use ipnet::IpNet;
 pub use isis::{
-    IsisAdjSidSummary, IsisAdjState, IsisEvent, IsisInterfaceSummary, IsisLevel, IsisLspSummary,
-    IsisNeighborSummary, IsisPrefixSidSummary, IsisRequest, IsisRouteSummary, IsisSrSummary,
-    IsisSrgb, IsisStatus, IsisThreeWay,
+    IsisAdjSidSummary, IsisAdjState, IsisEvent, IsisFlexDefinition, IsisFlexSid,
+    IsisInterfaceSummary, IsisLevel, IsisLspSummary, IsisNeighborSummary, IsisPrefixSidSummary,
+    IsisRequest, IsisRouteSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb, IsisStatus,
+    IsisThreeWay,
 };
 pub use lacp::{
     LacpAgreement, LacpEvent, LacpFallback, LacpMuxState, LacpPortStatus, LacpReceiveState,

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use crate::schema::IsisAuthKey;
 use crate::schema::{
-    Config, IsisAuth, IsisGracefulRestart, IsisInstance, IsisSegmentRouting, IsisType,
+    Config, IsisAuth, IsisGracefulRestart, IsisInstance, IsisSegmentRouting, IsisType, TiLfaMode,
 };
 
 use super::OpError;
@@ -106,6 +106,13 @@ pub enum IsisInstanceOp {
         /// `true` computes remote backups.
         enabled: bool,
     },
+    /// Sets (`Some`) or clears (`None`) the TI-LFA mode (#2060).
+    SetTiLfa {
+        /// Name of the IS-IS instance this op targets.
+        name: String,
+        /// What the repair path protects.
+        mode: Option<TiLfaMode>,
+    },
 }
 
 fn find_mut<'a>(config: &'a mut Config, name: &str) -> Result<&'a mut IsisInstance, OpError> {
@@ -163,6 +170,7 @@ impl IsisInstanceOp {
             } => find_mut(config, name)?.segment_routing = segment_routing.clone(),
             Self::SetLfa { name, enabled } => find_mut(config, name)?.lfa = *enabled,
             Self::SetRemoteLfa { name, enabled } => find_mut(config, name)?.remote_lfa = *enabled,
+            Self::SetTiLfa { name, mode } => find_mut(config, name)?.ti_lfa = *mode,
         }
         Ok(())
     }
@@ -240,12 +248,17 @@ mod tests {
                 name: n(),
                 enabled: true,
             },
+            IsisInstanceOp::SetTiLfa {
+                name: n(),
+                mode: Some(TiLfaMode::Node),
+            },
         ] {
             op.apply(&mut c).unwrap();
         }
         let i = &c.isis_instances[0];
         assert_eq!(i.net, "49.0001.0000.0000.0001.00");
         assert_eq!(i.is_type, IsisType::Level2);
+        assert_eq!(i.ti_lfa, Some(TiLfaMode::Node));
         assert_eq!(i.hostname.as_deref(), Some("r1"));
         assert!(i.overload && i.leak_level_2_into_level_1);
         assert!(i.area_authentication.enabled() && i.domain_authentication.send_only);

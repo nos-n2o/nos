@@ -294,6 +294,17 @@ pub enum OspfProfileOp {
         /// Static link delay in microseconds.
         delay: Option<u32>,
     },
+    /// Replaces the shared risk link groups (#2060).
+    SetSrlg {
+        /// Name of the OSPF instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the OSPF profile this op targets.
+        name: String,
+        /// The group numbers.
+        srlg: Vec<u32>,
+    },
 }
 
 impl OspfProfileOp {
@@ -311,6 +322,7 @@ impl OspfProfileOp {
             | OspfProfileOp::SetPriority { .. }
             | OspfProfileOp::ClearPriority { .. }
             | OspfProfileOp::SetMtu { .. }
+            | OspfProfileOp::SetSrlg { .. }
             | OspfProfileOp::SetFlexLinkAttributes { .. } => self.apply_part1(config),
             OspfProfileOp::SetMtuIgnore { .. }
             | OspfProfileOp::SetLls { .. }
@@ -333,6 +345,17 @@ impl OspfProfileOp {
     /// new one still fails to compile until it is routed to a part.
     fn apply_part1(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            OspfProfileOp::SetSrlg {
+                instance,
+                area_id,
+                name,
+                srlg,
+            } => {
+                find_profile_mut(config, instance, *area_id, name)?
+                    .srlg
+                    .clone_from(srlg);
+                Ok(())
+            }
             OspfProfileOp::SetFlexLinkAttributes {
                 instance,
                 area_id,
@@ -373,6 +396,7 @@ impl OspfProfileOp {
                         admin_groups: Vec::new(),
                         te_metric: None,
                         delay: None,
+                        srlg: Vec::new(),
                     });
                 }
                 Ok(())
@@ -746,6 +770,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
         }
     }
 

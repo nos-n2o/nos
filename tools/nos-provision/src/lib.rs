@@ -2100,6 +2100,9 @@ pub struct Args {
     /// Static link delay in microseconds of the links of `--ospf-profile` (ASLA).
     #[arg(long)]
     pub ospf_delay: Option<u32>,
+    /// Shared risk link groups `N+N` of the links of `--ospf-profile` (TI-LFA, local).
+    #[arg(long)]
+    pub ospf_srlg: Option<String>,
     /// RFC 7490 `remote-lfa` for that instance (requires `--ospf-instance`):
     /// `true` turns it on, `false` off.
     #[arg(long)]
@@ -2330,6 +2333,9 @@ pub struct Args {
     /// of an `--ospfv3-prefix-sid` address; repeat for more.
     #[arg(long)]
     pub ospfv3_flex_sid: Vec<String>,
+    /// TI-LFA `link`, `node` or `off` for that instance (requires `--ospfv3-instance`).
+    #[arg(long)]
+    pub ospfv3_ti_lfa: Option<String>,
     /// Admin groups `G+G` (0 to 31) of the links of `--ospfv3-profile` (ASLA, RFC 8920).
     #[arg(long)]
     pub ospfv3_admin_groups: Option<String>,
@@ -2339,6 +2345,9 @@ pub struct Args {
     /// Static link delay in microseconds of the links of `--ospfv3-profile` (ASLA).
     #[arg(long)]
     pub ospfv3_delay: Option<u32>,
+    /// Shared risk link groups `N+N` of the links of `--ospfv3-profile` (TI-LFA, local).
+    #[arg(long)]
+    pub ospfv3_srlg: Option<String>,
 
     /// Same shape as `--ospf-area` (requires `--ospfv3-instance`).
     #[arg(long)]
@@ -3984,7 +3993,17 @@ fn admin_groups(s: &str) -> anyhow::Result<Vec<u32>> {
         .collect()
 }
 
-/// One `--ospf-flex-algorithm` value.
+/// A `--*-ti-lfa` value.
+fn ti_lfa_mode(s: &str) -> anyhow::Result<Option<nos_proto::TiLfaMode>> {
+    Ok(match s {
+        "link" => Some(nos_proto::TiLfaMode::Link),
+        "node" => Some(nos_proto::TiLfaMode::Node),
+        "off" => None,
+        other => bail!("--*-ti-lfa wants link, node or off, not '{other}'"),
+    })
+}
+
+/// One `--*-flex-algorithm` value.
 fn flex_algorithm(s: &str) -> anyhow::Result<nos_proto::FlexAlgorithm> {
     let mut parts = s.split(',');
     let mut f = nos_proto::FlexAlgorithm {
@@ -3998,13 +4017,13 @@ fn flex_algorithm(s: &str) -> anyhow::Result<nos_proto::FlexAlgorithm> {
                 "delay" => f.metric_type = nos_proto::FlexMetricType::Delay,
                 "te" => f.metric_type = nos_proto::FlexMetricType::Te,
                 "advertise" => f.advertise_definition = true,
-                other => anyhow::bail!("unknown --ospf-flex-algorithm word '{other}'"),
+                other => anyhow::bail!("unknown --*-flex-algorithm word '{other}'"),
             },
             Some(("priority", v)) => f.priority = Some(v.parse()?),
             Some(("exclude", v)) => f.exclude_admin_groups = admin_groups(v)?,
             Some(("include-any", v)) => f.include_any_admin_groups = admin_groups(v)?,
             Some(("include-all", v)) => f.include_all_admin_groups = admin_groups(v)?,
-            Some((k, _)) => anyhow::bail!("unknown --ospf-flex-algorithm key '{k}'"),
+            Some((k, _)) => anyhow::bail!("unknown --*-flex-algorithm key '{k}'"),
         }
     }
     Ok(f)
@@ -6176,12 +6195,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         if let Some(mode) = args.ospf_ti_lfa.as_deref() {
             ops.push(ConfigOp::OspfInstance(OspfInstanceOp::SetTiLfa {
                 name: name.clone(),
-                mode: match mode {
-                    "link" => Some(nos_proto::TiLfaMode::Link),
-                    "node" => Some(nos_proto::TiLfaMode::Node),
-                    "off" => None,
-                    other => bail!("--ospf-ti-lfa wants link, node or off, not '{other}'"),
-                },
+                mode: ti_lfa_mode(mode)?,
             }));
         }
         if let Some(enabled) = args.ospf_traffic_engineering {
@@ -6300,6 +6314,14 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     area_id,
                     name: name.clone(),
                     mtu,
+                }));
+            }
+            if let Some(s) = args.ospf_srlg.as_deref() {
+                ops.push(ConfigOp::OspfProfile(OspfProfileOp::SetSrlg {
+                    instance: instance.clone(),
+                    area_id,
+                    name: name.clone(),
+                    srlg: admin_groups(s)?,
                 }));
             }
             if args.ospf_admin_groups.is_some()
@@ -6462,8 +6484,9 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             if args.ospf_admin_groups.is_some()
                 || args.ospf_te_metric.is_some()
                 || args.ospf_delay.is_some()
+                || args.ospf_srlg.is_some()
             {
-                bail!("--ospf-admin-groups/--ospf-te-metric/--ospf-delay require --ospf-profile to also be set");
+                bail!("--ospf-admin-groups/--ospf-te-metric/--ospf-delay/--ospf-srlg require --ospf-profile to also be set");
             }
             if args.ospf_profile_network_type.is_some() {
                 bail!("--ospf-profile-network-type requires --ospf-profile to also be set");
@@ -6492,6 +6515,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         || args.ospf_admin_groups.is_some()
         || args.ospf_te_metric.is_some()
         || args.ospf_delay.is_some()
+        || args.ospf_srlg.is_some()
         || args.ospf_profile_network_type.is_some()
         || args.ospf_profile_hello_interval.is_some()
         || args.ospf_profile_dead_interval.is_some()
@@ -6627,6 +6651,12 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     )?,
                 },
             ));
+        }
+        if let Some(mode) = args.ospfv3_ti_lfa.as_deref() {
+            ops.push(ConfigOp::Ospfv3Instance(Ospfv3InstanceOp::SetTiLfa {
+                name: name.clone(),
+                mode: ti_lfa_mode(mode)?,
+            }));
         }
         if let Some(grace_period) = args.ospfv3_graceful_restart_grace_period {
             ops.push(ConfigOp::Ospfv3Instance(
@@ -6765,6 +6795,14 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                     enabled,
                 }));
             }
+            if let Some(s) = args.ospfv3_srlg.as_deref() {
+                ops.push(ConfigOp::Ospfv3Profile(Ospfv3ProfileOp::SetSrlg {
+                    instance: instance.clone(),
+                    area_id,
+                    name: name.clone(),
+                    srlg: admin_groups(s)?,
+                }));
+            }
             if args.ospfv3_admin_groups.is_some()
                 || args.ospfv3_te_metric.is_some()
                 || args.ospfv3_delay.is_some()
@@ -6844,6 +6882,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             || args.ospfv3_admin_groups.is_some()
             || args.ospfv3_te_metric.is_some()
             || args.ospfv3_delay.is_some()
+            || args.ospfv3_srlg.is_some()
             || args.ospfv3_crypto_key.is_some()
             || args.ospfv3_instance_id.is_some()
             || args.ospfv3_profile_network_type.is_some()
@@ -10333,11 +10372,19 @@ mod tests {
                 "9",
                 "--ospfv3-delay",
                 "100",
+                "--ospfv3-srlg",
+                "7+8",
+                "--ospfv3-ti-lfa",
+                "link",
             ],
         ]
         .concat())
         .unwrap();
         let d = format!("{o:?}");
+        assert!(
+            d.contains("srlg: [7, 8]") && d.contains("mode: Some(Link)"),
+            "{d}"
+        );
         assert!(d.contains("SetFlexLinkAttributes"), "{d}");
         assert!(d.contains("admin_groups: [1, 2]") && d.contains("te_metric: Some(9)"));
     }
@@ -10412,6 +10459,8 @@ mod tests {
                 "9",
                 "--ospf-delay",
                 "100",
+                "--ospf-srlg",
+                "7",
                 "--ospf-profile-cost",
                 "10",
             ],
@@ -10419,6 +10468,7 @@ mod tests {
         .concat())
         .unwrap();
         let d = format!("{o:?}");
+        assert!(d.contains("srlg: [7]"), "{d}");
         assert!(d.contains("SetCost"), "{d}");
         assert!(err(&[
             &inst[..],

@@ -863,7 +863,9 @@ mod tests {
                 index: 5,
                 no_php: true,
                 explicit_null: false,
+                flex_sids: vec![],
             }],
+            flex_algorithms: vec![],
         });
         i.leaked[1] = vec![Leaked {
             prefix: "198.51.100.1/32".parse().unwrap(),

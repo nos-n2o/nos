@@ -1369,6 +1369,8 @@ InterfaceL3Urpf,
     OismPeg,
     /// `RoutingTable.gnmi_api` (#1776). Appended.
     RoutingTableGnmiApi,
+    /// `srlg` of `OspfProfile`, `Ospfv3Profile` and `IsisProfile` (#2060). Appended.
+    IgpProfileSrlg,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

@@ -127,6 +127,14 @@ pub struct Ospfv3Profile {
     #[garde(custom(|d: &Option<u32>, _ctx: &Config| super::ospf_profile::valid_delay(*d)))]
     #[cli(topic = OspfProfileDelay)]
     pub delay: Option<u32>,
+
+    /// Shared risk link groups of the links of this profile: a TI-LFA repair
+    /// avoids every local link that shares a group with the protected one.
+    /// Local to this router, never advertised.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IgpProfileSrlg)]
+    pub srlg: Vec<u32>,
 }
 
 fn valid_instance_id(id: Option<u8>) -> garde::Result {
@@ -210,6 +218,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
         }
     }
 
@@ -290,6 +299,7 @@ mod tests {
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
             segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
+            ti_lfa: None,
         }
     }
 
@@ -322,6 +332,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
             ..profile("p")
         };
         assert!(check(passive()));
@@ -454,6 +465,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
         }
     }
 

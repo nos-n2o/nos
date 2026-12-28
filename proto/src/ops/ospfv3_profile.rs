@@ -243,6 +243,17 @@ pub enum Ospfv3ProfileOp {
         /// Static link delay in microseconds.
         delay: Option<u32>,
     },
+    /// Replaces the shared risk link groups (#2060).
+    SetSrlg {
+        /// Name of the `OSPFv3` instance owning the target.
+        instance: String,
+        /// Area ID in dotted-quad form (`0.0.0.0` is the backbone).
+        area_id: Ipv4Addr,
+        /// Name of the `OSPFv3` profile this op targets.
+        name: String,
+        /// The group numbers.
+        srlg: Vec<u32>,
+    },
 }
 
 impl Ospfv3ProfileOp {
@@ -270,6 +281,7 @@ impl Ospfv3ProfileOp {
             | Ospfv3ProfileOp::SetCryptoCurrentKey { .. }
             | Ospfv3ProfileOp::ClearAuth { .. }
             | Ospfv3ProfileOp::SetInstanceId { .. }
+            | Ospfv3ProfileOp::SetSrlg { .. }
             | Ospfv3ProfileOp::SetFlexLinkAttributes { .. } => self.apply_part2(config),
         }
     }
@@ -301,6 +313,7 @@ impl Ospfv3ProfileOp {
                         admin_groups: Vec::new(),
                         te_metric: None,
                         delay: None,
+                        srlg: Vec::new(),
                     });
                 }
                 Ok(())
@@ -416,6 +429,17 @@ impl Ospfv3ProfileOp {
                 enabled,
             } => {
                 find_profile_mut(config, instance, *area_id, name)?.passive = *enabled;
+                Ok(())
+            }
+            Ospfv3ProfileOp::SetSrlg {
+                instance,
+                area_id,
+                name,
+                srlg,
+            } => {
+                find_profile_mut(config, instance, *area_id, name)?
+                    .srlg
+                    .clone_from(srlg);
                 Ok(())
             }
             Ospfv3ProfileOp::SetFlexLinkAttributes {
@@ -583,6 +607,7 @@ mod tests {
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
             segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
+            ti_lfa: None,
         }
     }
 
@@ -617,6 +642,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            srlg: Vec::new(),
         }
     }
 
@@ -820,7 +846,16 @@ mod tests {
         }
         .apply(&mut cfg)
         .unwrap();
+        Ospfv3ProfileOp::SetSrlg {
+            instance: "o1".to_string(),
+            area_id: area_id("0.0.0.0"),
+            name: "p1".to_string(),
+            srlg: vec![7],
+        }
+        .apply(&mut cfg)
+        .unwrap();
         let p = &cfg.ospfv3_instances[0].areas[0].profiles[0];
+        assert_eq!(p.srlg, [7]);
         assert_eq!(
             (p.admin_groups.clone(), p.te_metric, p.delay),
             (vec![1, 2], Some(9), Some(100))

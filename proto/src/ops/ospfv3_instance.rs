@@ -106,6 +106,13 @@ pub enum Ospfv3InstanceOp {
         /// The new section (SRGB, Prefix-SIDs, flexible algorithms).
         segment_routing: crate::schema::Ospfv3SegmentRouting,
     },
+    /// Sets (`Some`) or clears (`None`) the TI-LFA mode (#2060).
+    SetTiLfa {
+        /// Name of the instance this op targets.
+        name: String,
+        /// What the repair path protects.
+        mode: Option<crate::schema::TiLfaMode>,
+    },
 }
 
 impl Ospfv3InstanceOp {
@@ -131,6 +138,7 @@ impl Ospfv3InstanceOp {
                         reference_bandwidth: None,
                         address_family: crate::schema::Ospfv3AddressFamily::default(),
                         segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
+                        ti_lfa: None,
                     });
                 }
                 Ok(())
@@ -159,6 +167,10 @@ impl Ospfv3InstanceOp {
                 segment_routing,
             } => {
                 find_instance_mut(config, name)?.segment_routing = segment_routing.clone();
+                Ok(())
+            }
+            Ospfv3InstanceOp::SetTiLfa { name, mode } => {
+                find_instance_mut(config, name)?.ti_lfa = *mode;
                 Ok(())
             }
             Ospfv3InstanceOp::SetReferenceBandwidth { name, mbps } => {
@@ -235,6 +247,7 @@ mod tests {
             reference_bandwidth: None,
             address_family: crate::schema::Ospfv3AddressFamily::default(),
             segment_routing: crate::schema::Ospfv3SegmentRouting::default(),
+            ti_lfa: None,
         }
     }
 

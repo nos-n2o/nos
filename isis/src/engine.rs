@@ -1880,6 +1880,7 @@ mod tests {
             index: 1,
             no_php: false,
             explicit_null: false,
+            flex_sids: vec![],
         };
         i.sr = Some(nos_proto::schema::IsisSegmentRouting {
             enabled: true,

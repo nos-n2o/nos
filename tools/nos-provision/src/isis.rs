@@ -9,7 +9,7 @@ use nos_proto::schema::{
 };
 use nos_proto::{ConfigOp, IsisInstanceOp, IsisProfileOp, RoutingTableOp, SubinterfaceOp};
 
-use crate::Args;
+use crate::{admin_groups, flex_algorithm, ti_lfa_mode, Args};
 
 /// The IS-IS flags, flattened into [`Args`].
 #[derive(clap::Args, Default)]
@@ -92,6 +92,28 @@ pub struct IsisArgs {
     /// Computes remote LFAs (RFC 7490).
     #[arg(long = "isis-remote-lfa", requires = "isis_instance")]
     pub isis_remote_lfa: bool,
+    /// TI-LFA `link`, `node` or `off`; needs segment routing (`--isis-srgb`).
+    #[arg(long = "isis-ti-lfa", requires = "isis_instance")]
+    pub isis_ti_lfa: Option<String>,
+    /// RFC 9350 flexible algorithm, the `--ospf-flex-algorithm` syntax; repeatable.
+    #[arg(long = "isis-flex-algorithm", requires = "isis_srgb")]
+    pub isis_flex_algorithm: Vec<String>,
+    /// A flexible-algorithm Prefix-SID, `<prefix>=<algorithm>:<index>`, of an
+    /// `--isis-prefix-sid` prefix; repeatable.
+    #[arg(long = "isis-flex-sid", requires = "isis_prefix_sid")]
+    pub isis_flex_sid: Vec<String>,
+    /// Admin groups `G+G` (0 to 31) of the profile (ASLA, RFC 8919).
+    #[arg(long = "isis-admin-groups", requires = "isis_profile")]
+    pub isis_admin_groups: Option<String>,
+    /// Static TE metric of the profile (ASLA).
+    #[arg(long = "isis-te-metric", requires = "isis_profile")]
+    pub isis_te_metric: Option<u32>,
+    /// Static link delay in microseconds of the profile (ASLA).
+    #[arg(long = "isis-delay", requires = "isis_profile")]
+    pub isis_delay: Option<u32>,
+    /// Shared risk link groups `N+N` of the profile (TI-LFA, local).
+    #[arg(long = "isis-srlg", requires = "isis_profile")]
+    pub isis_srlg: Option<String>,
     /// Hello authentication of the profile: `<algorithm>:<admin-key-label>`, key id 1.
     #[arg(long = "isis-hello-key", requires = "isis_profile")]
     pub isis_hello_key: Option<String>,
@@ -134,12 +156,17 @@ fn restart_mode(s: &str) -> anyhow::Result<IsisRestartMode> {
     }
 }
 
-fn segment_routing(srgb: &str, sids: &[String]) -> anyhow::Result<IsisSegmentRouting> {
+fn segment_routing(
+    srgb: &str,
+    sids: &[String],
+    flex: &[String],
+    flex_sids: &[String],
+) -> anyhow::Result<IsisSegmentRouting> {
     let (start, range) = srgb
         .split_once(':')
         .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
         .ok_or_else(|| anyhow!("bad srgb '{srgb}', want <start>:<range>"))?;
-    let prefix_sids = sids
+    let mut prefix_sids: Vec<IsisPrefixSid> = sids
         .iter()
         .map(|s| {
             s.split_once('=')
@@ -149,16 +176,38 @@ fn segment_routing(srgb: &str, sids: &[String]) -> anyhow::Result<IsisSegmentRou
                         index: i.parse().ok()?,
                         no_php: false,
                         explicit_null: false,
+                        flex_sids: Vec::new(),
                     })
                 })
                 .ok_or_else(|| anyhow!("bad prefix-sid '{s}', want <prefix>=<index>"))
         })
         .collect::<anyhow::Result<_>>()?;
+    for s in flex_sids {
+        let (prefix, algorithm, index) = s
+            .split_once('=')
+            .and_then(|(p, r)| Some((p, r.split_once(':')?)))
+            .and_then(|(p, (a, i))| Some((p.parse().ok()?, a.parse().ok()?, i.parse().ok()?)))
+            .ok_or_else(|| anyhow!("bad flex-sid '{s}', want <prefix>=<algorithm>:<index>"))?;
+        prefix_sids
+            .iter_mut()
+            .find(|p| p.prefix == prefix)
+            .ok_or_else(|| anyhow!("--isis-flex-sid {prefix} has no --isis-prefix-sid"))?
+            .flex_sids
+            .push(nos_proto::OspfFlexSid {
+                algorithm,
+                index,
+                ..Default::default()
+            });
+    }
     Ok(IsisSegmentRouting {
         enabled: true,
         srgb_start: Some(start),
         srgb_range: Some(range),
         prefix_sids,
+        flex_algorithms: flex
+            .iter()
+            .map(|f| flex_algorithm(f))
+            .collect::<anyhow::Result<_>>()?,
     })
 }
 
@@ -195,7 +244,12 @@ fn ext_instance_ops(a: &IsisArgs, name: &str) -> anyhow::Result<Vec<IsisInstance
     if let Some(s) = &a.isis_srgb {
         v.push(IsisInstanceOp::SetSegmentRouting {
             name: name.clone(),
-            segment_routing: segment_routing(s, &a.isis_prefix_sid)?,
+            segment_routing: segment_routing(
+                s,
+                &a.isis_prefix_sid,
+                &a.isis_flex_algorithm,
+                &a.isis_flex_sid,
+            )?,
         });
     }
     if a.isis_lfa {
@@ -206,8 +260,14 @@ fn ext_instance_ops(a: &IsisArgs, name: &str) -> anyhow::Result<Vec<IsisInstance
     }
     if a.isis_remote_lfa {
         v.push(IsisInstanceOp::SetRemoteLfa {
-            name,
+            name: name.clone(),
             enabled: true,
+        });
+    }
+    if let Some(m) = &a.isis_ti_lfa {
+        v.push(IsisInstanceOp::SetTiLfa {
+            name,
+            mode: ti_lfa_mode(m)?,
         });
     }
     Ok(v)
@@ -345,6 +405,20 @@ pub fn ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             v.push(p(IsisProfileOp::SetBfd {
                 name: name.clone(),
                 bfd: Some(b.clone()),
+            }));
+        }
+        if a.isis_admin_groups.is_some() || a.isis_te_metric.is_some() || a.isis_delay.is_some() {
+            v.push(p(IsisProfileOp::SetFlexLinkAttributes {
+                name: name.clone(),
+                admin_groups: admin_groups(a.isis_admin_groups.as_deref().unwrap_or_default())?,
+                te_metric: a.isis_te_metric,
+                delay: a.isis_delay,
+            }));
+        }
+        if let Some(s) = &a.isis_srlg {
+            v.push(p(IsisProfileOp::SetSrlg {
+                name: name.clone(),
+                srlg: admin_groups(s)?,
             }));
         }
         v.push(ConfigOp::Subinterface(SubinterfaceOp::SetIsisProfile {
@@ -519,8 +593,22 @@ mod tests {
             "10.0.0.1/32=1",
             "--isis-lfa",
             "--isis-remote-lfa",
+            "--isis-ti-lfa",
+            "node",
+            "--isis-flex-algorithm",
+            "128,advertise,exclude=1",
+            "--isis-flex-sid",
+            "10.0.0.1/32=128:101",
             "--isis-profile",
             "p",
+            "--isis-admin-groups",
+            "1+2",
+            "--isis-te-metric",
+            "9",
+            "--isis-delay",
+            "100",
+            "--isis-srlg",
+            "7",
             "--isis-hello-key",
             "hmac-md5:k",
             "--isis-bfd-profile",
@@ -540,7 +628,14 @@ mod tests {
         assert_eq!(i.graceful_restart.mode, IsisRestartMode::Restarter);
         assert!(i.multi_topology_ipv6 && i.lfa && i.remote_lfa);
         assert_eq!(i.segment_routing.prefix_sids[0].index, 1);
+        assert_eq!(i.ti_lfa, Some(nos_proto::TiLfaMode::Node));
+        let f = &i.segment_routing.flex_algorithms[0];
+        assert!(f.id == 128 && f.advertise_definition && f.exclude_admin_groups == [1]);
+        let s = &i.segment_routing.prefix_sids[0].flex_sids[0];
+        assert_eq!((s.algorithm, s.index), (128, 101));
         let p = &cfg.isis_profiles[0];
+        assert_eq!((p.te_metric, p.delay), (Some(9), Some(100)));
+        assert!(p.admin_groups == [1, 2] && p.srlg == [7]);
         assert_eq!(p.bfd.as_deref(), Some("b"));
         assert_eq!(
             p.hello_authentication.keys[0].algorithm,
@@ -558,7 +653,13 @@ mod tests {
         assert_eq!(restart_mode("helper").unwrap(), IsisRestartMode::Helper);
         assert_eq!(restart_mode("off").unwrap(), IsisRestartMode::Off);
         assert!(restart_mode("x").is_err());
-        assert!(segment_routing("16000", &[]).is_err());
-        assert!(segment_routing("16000:10", &["10.0.0.1/32".into()]).is_err());
+        let sr = |srgb: &str, sids: &[&str], flex: &[&str]| {
+            let own = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+            segment_routing(srgb, &own(sids), &[], &own(flex))
+        };
+        assert!(sr("16000", &[], &[]).is_err());
+        assert!(sr("16000:10", &["10.0.0.1/32"], &[]).is_err());
+        assert!(sr("16000:10", &["10.0.0.1/32=1"], &["10.0.0.1/32"]).is_err());
+        assert!(sr("16000:10", &["10.0.0.1/32=1"], &["10.0.0.2/32=128:2"]).is_err());
     }
 }

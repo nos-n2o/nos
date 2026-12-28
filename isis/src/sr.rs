@@ -679,6 +679,7 @@ mod tests {
             index: 4,
             no_php: true,
             explicit_null: true,
+            flex_sids: vec![],
         };
         let own = own_prefix_sid(&c);
         assert_eq!(own.flags, sr::PREFIX_N | sr::PREFIX_P | sr::PREFIX_E);
@@ -736,6 +737,7 @@ mod tests {
             index: 1,
             no_php: false,
             explicit_null: false,
+            flex_sids: vec![],
         }];
         let routes = [
             // ECMP swap.
