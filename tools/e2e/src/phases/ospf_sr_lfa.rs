@@ -1,4 +1,4 @@
-//! OSPF TI-LFA (#1811, group `ospf-resilience`) and flexible algorithm (#1823,
+//! OSPF TI-LFA (#1811, #2060, group `ospf-resilience`) and flexible algorithm (#1823,
 //! group `ospf-area`) on veth topologies of real routers. State is read from
 //! router-a's REST views first (`GET /v1/routes/rt1`, `GET /v1/ospf/segment-routing`),
 //! then the kernel's ILM and MPLS counters, then `tcpdump`.
@@ -6,6 +6,7 @@
 use anyhow::Context;
 use serde_json::Value;
 
+use super::bgp::frozen;
 use super::isis_lfa::{forwarding, ping_across_cut};
 use super::ospf::{mpls_packets, ring_link, ring_loopback, RING};
 use crate::consts::*;
@@ -66,7 +67,7 @@ fn flags(
 }
 
 /// A veth pair `from_if` in `from` to `to_if` in `to`, made by the privileged helper.
-async fn pair_link(
+pub(super) async fn pair_link(
     w: &World,
     (from, from_if): (&str, &str),
     (to, to_if): (&str, &str),
@@ -91,7 +92,7 @@ async fn pair_link(
 }
 
 /// Polls router-a's `GET /v1/routes/rt1` until the first candidate of `prefix` satisfies `ok`.
-async fn wait_candidate(
+pub(super) async fn wait_candidate(
     a: &Router,
     prefix: &str,
     secs: u64,
@@ -112,7 +113,7 @@ async fn wait_candidate(
     .await
 }
 
-fn labels_of(c: &Value) -> Vec<u64> {
+pub(super) fn labels_of(c: &Value) -> Vec<u64> {
     c["backup_labels"]
         .as_array()
         .into_iter()
@@ -122,7 +123,7 @@ fn labels_of(c: &Value) -> Vec<u64> {
 }
 
 /// The `result` of the first instance of `GET /v1/ospf/segment-routing`.
-fn sr_of(v: &Value) -> &Value {
+pub(super) fn sr_of(v: &Value) -> &Value {
     &v[0]["result"]
 }
 
@@ -147,7 +148,7 @@ async fn ilm(w: &World, router: &str) -> anyhow::Result<String> {
 }
 
 /// Polls `router`'s ILM until `ok` holds.
-async fn ilm_until(
+pub(super) async fn ilm_until(
     w: &World,
     router: &str,
     secs: u64,
@@ -161,7 +162,7 @@ async fn ilm_until(
 }
 
 /// The ILM line of incoming `label`, if any.
-fn ilm_line(out: &str, label: u32) -> Option<&str> {
+pub(super) fn ilm_line(out: &str, label: u32) -> Option<&str> {
     out.lines()
         .find(|l| l.split_whitespace().next() == Some(&label.to_string()))
 }
@@ -300,6 +301,157 @@ pub async fn ospf_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+// --- ospfv3-ti-lfa ---
+
+/// Router `n`'s flags for `iface` on the ring of [`ring_provision_flags`]
+/// over `OSPFv3`: link-local next hops, a /64 per link, the loopback
+/// `lo6(n)` with Prefix-SID index `n`.
+fn v3_ring_flags(id: Id, n: usize, iface: &str, mode: &str) -> Vec<String> {
+    let prev = if n == 1 { RING.len() } else { n - 1 };
+    let (link, end) = if iface == "eth1" { (n, 1) } else { (prev, 2) };
+    let (profile, cost) = if link == 3 {
+        ("heavy", "10")
+    } else {
+        ("p", "1")
+    };
+    strings(&[
+        "--interface",
+        iface,
+        "--address",
+        &format!("{RLFA_RING_PREFIX}.{link}.{end}/24"),
+        "--address6",
+        &format!("2001:db8:61:{link}::{end}/64"),
+        "--asn",
+        &id.asn.to_string(),
+        "--router-id",
+        id.rid,
+        "--remote-as",
+        &id.remote_as.to_string(),
+        "--peer",
+        id.peer_ip.s(),
+        "--ospfv3-instance",
+        OSPFV3_INSTANCE,
+        "--ospfv3-router-id",
+        &rid(n),
+        "--ospfv3-area",
+        "0.0.0.0",
+        "--ospfv3-profile",
+        profile,
+        "--ospfv3-interface-profile",
+        profile,
+        "--ospfv3-profile-cost",
+        cost,
+        "--ospfv3-extended-lsa",
+        "--ospfv3-segment-routing",
+        "on",
+        "--ospfv3-prefix-sid",
+        &format!("{}={n}", lo6(n)),
+        "--ospfv3-ti-lfa",
+        mode,
+        "--ospfv3-loopback-address",
+        &format!("{}/128", lo6(n)),
+        "--ospfv3-loopback-profile",
+        profile,
+    ])
+}
+
+/// TI-LFA over `OSPFv3` (#2060, self-contained): the ring of `ospf-ti-lfa`,
+/// IPv6. router-a's backup for router-b's loopback is router-e's link-local
+/// address with the stack [Node-SID of router-d, router-d's Adj-SID toward
+/// router-c]. With router-a's `nos-ospfv3d` frozen (no SPF can run), its link
+/// to router-b is cut: the IPv6 ping crosses router-e labelled, then router-d.
+/// Thawed, SPF moves the primary; the link back restores both; `ti-lfa off`
+/// removes the backup.
+pub async fn ospfv3_ti_lfa(w: &mut World) -> anyhow::Result<()> {
+    w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for n in 1..=RING.len() {
+        ring_link(w, n).await?;
+    }
+    let c_ring = w.a()?.events.cursor();
+    for (i, id) in RING.into_iter().enumerate() {
+        for iface in ["eth1", "eth2"] {
+            w.get(id)?
+                .provision_flags(&v3_ring_flags(id, i + 1, iface, "link"))
+                .await?;
+        }
+    }
+    let a = w.a()?;
+    for (link, neighbor) in [("eth1.0", 2), ("eth2.0", 5)] {
+        a.wait_pat(
+            c_ring,
+            pat(
+                "ospfv3-neighbor-reached-full",
+                &[kv("link", link), kv("neighbor", &rid(neighbor))],
+            ),
+            90,
+        )
+        .await?;
+    }
+    // MPLS input and IPv6 forwarding.
+    super::bgp::mpls_ready(w, &RING.map(|id| id.name)).await?;
+
+    let (b_lo, b_prefix) = (lo6(2), format!("{}/128", lo6(2)));
+    let sr = a
+        .wait_state("/v1/ospfv3/segment-routing", 90, |v| {
+            adj_label(v, &rid(4), &rid(3)).is_some()
+        })
+        .await?;
+    let node_d = u64::from(SRGB) + 4;
+    let want = vec![node_d, adj_label(&sr, &rid(4), &rid(3)).context("adj-sid")?];
+    let link_local = |x: &Value| x.as_str().is_some_and(|b| b.starts_with("fe80:"));
+    let protected = |c: &Value| {
+        link_local(&c["backup"]) && c["backup"] != c["gateways"][0] && labels_of(c) == want
+    };
+    log(format!(
+        "router-a's expected repair: labels {want:?} toward router-e"
+    ));
+    let c = wait_candidate(a, &b_prefix, 90, protected).await?;
+    log(format!("router-a: {c}"));
+    let direct = c["gateways"][0].clone();
+    let by_e = c["backup"].clone();
+    // The far routers forward the repaired packets by their own ILM.
+    ilm_until(w, "router-e", 60, |o| ilm_line(o, SRGB + 4).is_some()).await?;
+
+    log("router-a's nos-ospfv3d frozen, its link to router-b cut: the IPv6 ping crosses router-e");
+    let d_rx0 = mpls_packets(w, "router-d").await?.0;
+    Box::pin(frozen(w, "router-a", "nos-ospfv3d", async {
+        ping_across_cut(w, "router-e", "eth1", &format!("mpls {node_d}"), &b_lo).await
+    }))
+    .await?;
+    let d_rx1 = mpls_packets(w, "router-d").await?.0;
+    anyhow::ensure!(
+        d_rx1 > d_rx0,
+        "router-d received no MPLS packet: rx {d_rx0} -> {d_rx1}"
+    );
+
+    log("thawed: SPF moves the primary to router-e, no backup is left");
+    wait_candidate(a, &b_prefix, 60, |c| {
+        c["gateways"][0] == by_e && c["backup"].is_null()
+    })
+    .await?;
+    log("ring link 1 back: the direct primary and the repair return");
+    ring_link(w, 1).await?;
+    wait_candidate(a, &b_prefix, 90, |c| {
+        c["gateways"][0] != by_e && protected(c)
+    })
+    .await?;
+    log(format!("the primary was {direct} before the cut"));
+
+    log("ti-lfa off on router-a: no backup is left");
+    for iface in ["eth1", "eth2"] {
+        a.provision_flags(&v3_ring_flags(A, 1, iface, "off"))
+            .await?;
+    }
+    wait_candidate(a, &b_prefix, 60, |c| !c.is_null() && c["backup"].is_null()).await?;
+    for id in [E, D, C, B] {
+        w.remove(id).await;
+    }
+    Ok(())
+}
+
 // --- ospf-flex-algo ---
 
 /// The diamond a-b-d / a-c-d: link 1 a.eth1-b.eth1, 2 a.eth2-c.eth1, 3
@@ -335,7 +487,7 @@ fn diamond_flags(id: Id, n: usize, iface: &str, fad: Option<&str>) -> Vec<String
 
 /// The kernel pushes `label` toward `via` for packets to `dst`, outside table
 /// 100 (nos-ribd owns it, #1512): table 200 and a rule at pref 900.
-async fn explicit_path(
+pub(super) async fn explicit_path(
     w: &World,
     label: u32,
     (via, dev): (&str, &str),

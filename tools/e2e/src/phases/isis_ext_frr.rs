@@ -560,7 +560,7 @@ const SR_INDEX_F: u32 = 21;
 const SR_INDEX_CONFLICT: u32 = 22;
 
 /// The `GET /v1/isis/segment-routing` result of the first instance.
-fn sr_of(v: &Value) -> &Value {
+pub(super) fn sr_of(v: &Value) -> &Value {
     &v[0]["result"]
 }
 

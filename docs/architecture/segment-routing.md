@@ -84,13 +84,22 @@ An `IlmRoute { label, hops: Vec<NextHop> }` says what a packet arriving with `la
 - `GET /v1/isis/segment-routing` (`IsisRequest::GetSegmentRouting`): SRGBs, Prefix-SIDs (flags, index, label), Adj-SIDs. Operator view: [IS-IS](../protocols/isis.md#segment-routing).
 - e2e: `isis-sr-frr` (against FRR) and `isis-remote-lfa-sr` (five NOS routers).
 - OSPF TI-LFA (#1811) reuses this labelled-backup path: `OspfRoute.backup_next_hop_labels` is the whole repair stack (Node-SID, Adj-SID, ...), `ospf_entry` sets `RibEntry.backup_labels` when there is a next-hop backup. Flexible-algorithm labels (#1823) are ILM entries only, from `ilm_routes`; no IP route carries them. e2e: `ospf-ti-lfa`, `ospf-flex-algo`.
+- IS-IS TI-LFA and flexible algorithms (#2060) use the same two paths: `IsisRoute.backup_next_hop_labels` with a stack of up to 6, for IPv4 and IPv6, and ILM entries from `sr::ilm`. e2e: `isis-ti-lfa`, `isis-flex-algo-frr`.
 
 ## OSPFv3 (#1815)
 
 - `nos-ospfv3d` (RFC 8666) is the fourth ILM owner (`Role::Ospfv3d`, owner family `Ospfv3`) and follows the OSPFv2 rules: labels per next hop on `PushOspfRoutes` (`OspfRoute.next_hop_labels`), the whole ILM on `PushMplsRoutes` before the route `Full` and on every change, empty to withdraw. Its next hops are link-local, so each label hop and ILM hop carries the ifindex; the explicit null is label 2. Unlike OSPFv2, inter-area routes (the ABR's copied SID, NP set, E clear) and external routes (the ASBR's SID) are labelled too.
-- The SR codec, the stack rule and the flexible-algorithm rules live in `nos-ospf-common::sr`, used by both OSPF daemons (`OSPFv2` and `OSPFv3` differ in sub-TLV types and fixed-octet order only). Flexible algorithms (RFC 9350) on v3 are ILM entries only, from `LinkManager::ilm_routes`.
+- The SR codec and the stack rule live in `nos-ospf-common::sr` (the flexible-algorithm rules in `nos-spf`), used by both OSPF daemons (`OSPFv2` and `OSPFv3` differ in sub-TLV types and fixed-octet order only). Flexible algorithms (RFC 9350) on v3 are ILM entries only, from `LinkManager::ilm_routes`.
 - `GET /v1/ospfv3/segment-routing` (`Ospfv3Request::GetSegmentRouting`, `Ospfv3SrSummary` with IPv6 prefixes). Operator view: [OSPFv3](../protocols/ospfv3.md#run-segment-routing-rfc-8666). e2e: `ospfv3-sr`.
+
+## TI-LFA and flexible algorithms (#2060)
+
+The rules are in `nos-spf`, once for the three IGPs; a daemon supplies a graph and label closures.
+
+- `spf/src/flex.rs`: FAD election (`select_fad`: any originator reachable in algorithm 0, whatever it takes part in), what is supported, and `link_metric`, the one place that prunes a link, called for the path direction only. A router announces an algorithm only while `select_fad` returns a definition.
+- `spf/src/ti_lfa.rs`: `Planner` gives the repair of a destination: node, then link and local SRLG, then link; for a LAN the whole LAN, then our interface. `Labels.node` and `Labels.adj` turn segments into labels. One reverse Dijkstra per target and destination vertex, cached; a work budget bounds the search on a large LSDB (`Planner::exhausted`, logged).
+- Each daemon builds the graph of both features in one place: `spf::Topology` in `nos-ospfd` and `nos-ospfv3d`, `spf::build` in `nos-isisd`. LAN neighbours are direct root edges.
 
 ## Not here
 
-SR-MS (mapping server). OSPF TI-LFA (ingress, algorithm 0) and OSPF flexible algorithms (RFC 9350, ILM only) are built; IS-IS has neither TI-LFA nor flex-algo. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.
+SR-MS (mapping server), transit (ILM) protection, TI-LFA for a flexible algorithm, SRLG exclusion in a flexible algorithm. TI-LFA (ingress, algorithm 0) and flexible algorithms (RFC 9350, ILM only) are built for OSPFv2, OSPFv3 and IS-IS. SRGB/Prefix-SID/Adj-SID configuration, the SPF-to-label mapping and `show ospf segment-routing` are built (above); the kernel ILM has no `show` of its own, its log lines and `ip -f mpls route` are what you read.

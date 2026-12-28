@@ -48,7 +48,7 @@ The project's Claude tooling is tracked in `.claude/`, so every worktree (incl. 
 | `ospf-common/` | `nos-ospf-common` | AF-agnostic logic for `nos-ospf`/`nos-ospfv3` — DR/BDR election, neighbor FSM, the generic LSA store, DBD exchange; no NOS deps — `ospf-common/CLAUDE.md` |
 | `ospfv3/` | `nos-ospfv3` | OSPFv3 (RFC 5340, IPv6 OSPF) daemon — one process per `Ospfv3Instance`, mirroring `nos-ospfd` over IPv6 raw protocol-89 sockets (RFC 7166 auth, ABR, ASBR) — see `ospfv3/CLAUDE.md` |
 | `isis/` | `nos-isis` | IS-IS daemon (`nos-isisd`) — one process per `IsisInstance`; ISO 10589 hellos and adjacencies (LAN with DIS, point-to-point three-way, levels 1 and 2) over raw `AF_PACKET`; LSDB, SPF, routes follow (#1966) — `isis/CLAUDE.md` |
-| `spf/` | `nos-spf` | Generic Dijkstra with ECMP first hops and reverse distances (transit and usable flags); no NOS deps, used by `nos-isis` from #1966 |
+| `spf/` | `nos-spf` | SPF, LFA, TI-LFA planner and flexible algorithm rules, shared by the IGP daemons; no NOS deps |
 | `lacp/` | `nos-lacp` | LACP daemon (`nos-lacpd`) — one fixed process: IEEE 802.1AX LACPDUs over raw `AF_PACKET` for every `Lacp`-mode `PortAggregate` member, pushing the active set to `nos-interfaced` (owns the bond) — see `lacp/CLAUDE.md` |
 | `stp/` | `nos-stp` | Spanning tree: pure RSTP/MSTP/Rapid-PVST+ core plus `nos-stpd`, one fixed process with a raw `AF_PACKET` BPDU socket per port, pushing states to `nos-interfaced` — see `stp/CLAUDE.md` |
 | `lldp/` | `nos-lldp` | LLDP daemon (`nos-lldpd`), one fixed process: IEEE 802.1AB over raw `AF_PACKET` per `Interface` with `lldp transmit`/`receive`; no rtnetlink — see `lldp/CLAUDE.md` |

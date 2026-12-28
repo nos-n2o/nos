@@ -21,6 +21,7 @@ mod evpn_srl;
 mod frr;
 mod gnmi;
 mod isis_ext_frr;
+mod isis_flex_frr;
 mod isis_frr;
 mod isis_lfa;
 mod l2_interop;
@@ -261,6 +262,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "isis-lfa" => isis_lfa::isis_lfa(w).await,
         "isis-remote-lfa" => isis_lfa::isis_remote_lfa(w).await,
         "isis-remote-lfa-sr" => isis_lfa::isis_remote_lfa_sr(w).await,
+        "isis-ti-lfa" => isis_lfa::isis_ti_lfa(w).await,
+        "isis-flex-algo-frr" => isis_flex_frr::isis_flex_algo_frr(w).await,
         "mroute" => multicast::mroute(w).await,
         "pim-ssm" => multicast_pim::pim_ssm(w).await,
         "pim-sm" => multicast_pim::pim_sm(w).await,
@@ -315,6 +318,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospfv3-cost" => ospf::ospfv3_cost(w).await,
         "ospf-remote-lfa" => ospf::ospf_remote_lfa(w).await,
         "ospf-ti-lfa" => ospf_sr_lfa::ospf_ti_lfa(w).await,
+        "ospfv3-ti-lfa" => ospf_sr_lfa::ospfv3_ti_lfa(w).await,
         "ospf-flex-algo" => ospf_sr_lfa::ospf_flex_algo(w).await,
         "ospfv3-sr" => ospf_sr_lfa::ospfv3_sr(w).await,
         "pam" => pam::pam(w).await,
@@ -569,6 +573,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-cost",
             "ospf-remote-lfa",
             "ospf-ti-lfa",
+            "ospfv3-ti-lfa",
         ],
         "ospf-area" => &[
             "up",
@@ -738,6 +743,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-frr-holdtimer",
             "isis-frr-routes",
             "isis-frr-lsp",
+            "isis-flex-algo-frr",
         ],
         // IS-IS extensions against FRR and the LFA ring (#1967, #1968).
         "vrrp" => &["up", "established", "vrrp"],
@@ -752,6 +758,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-lfa",
             "isis-remote-lfa",
             "isis-remote-lfa-sr",
+            "isis-ti-lfa",
         ],
         // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR.
         "multicast" => &[
@@ -993,6 +1000,7 @@ pub const ALL: &[&str] = &[
     "ospfv3-cost",
     "ospf-remote-lfa",
     "ospf-ti-lfa",
+    "ospfv3-ti-lfa",
     "ospf-flex-algo",
     "ospfv3-sr",
     "pki",
@@ -1023,6 +1031,7 @@ pub const ALL: &[&str] = &[
     "isis-frr-holdtimer",
     "isis-frr-routes",
     "isis-frr-lsp",
+    "isis-flex-algo-frr",
     "isis-auth-frr",
     "isis-bfd-frr",
     "isis-gr-frr",
@@ -1031,6 +1040,7 @@ pub const ALL: &[&str] = &[
     "isis-lfa",
     "isis-remote-lfa",
     "isis-remote-lfa-sr",
+    "isis-ti-lfa",
     "vrrp",
     "mroute",
     "pim-ssm",

@@ -29,6 +29,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **IPv6 labeled unicast over an IPv4 session** (6PE, RFC 4798, #2063): the route is installed as `encap mpls` over the IPv4-mapped gateway and re-advertised with our IPv4 address.
 - **BMP Loc-RIB** (RFC 9069, #2063): `monitor-loc-rib` on a `bmp-station` sends what the instance selected as an emulated peer of type 3 named after the routing table, with Statistics 8 and 10. `show bgp bmp` counts the frames (`route_monitoring_loc_rib`).
 - **BGP AFI/SAFI disable** (RFC 7606 section 7.11, #2063): a malformed `MP_REACH_NLRI`/`MP_UNREACH_NLRI` of a negotiated family switches that family off for the session instead of resetting it; `show bgp summary` lists `disabled_families`.
+- **TI-LFA for IS-IS and OSPFv3** (RFC 9855, #2060): `ti-lfa link|node` on an `isis instance` or `ospfv3 instance` with segment routing gives each protected route a backup with a label stack along the post-convergence path; IS-IS protects IPv4 and IPv6 routes, multi-topology included. TI-LFA now also protects broadcast links, OSPFv2 included, and avoids the local links that share an `srlg` of the profile. See [IS-IS](docs/protocols/isis.md#ti-lfa), [OSPFv3](docs/protocols/ospfv3.md#protect-any-link-with-ti-lfa).
+- **IS-IS flexible algorithms** (RFC 9350, RFC 8919, #2060): `segment-routing flex-algorithm`, `prefix-sid ... flex-sid`, and `admin-groups`, `te-metric` and `delay` on the profile, interoperable with FRR. `show isis segment-routing` lists the SRGBs, SIDs, algorithms and definitions. See [IS-IS](docs/protocols/isis.md#flexible-algorithms).
 
 ### Fixed
 
@@ -42,6 +44,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 
 - **BGP RT-Constraint**: the membership a router originates follows a live change of its AS number or confederation identifier (the old `{AS, RT}` keys are withdrawn); before, two routers that took new AS numbers kept originating the same stale key and the spine could not tell them apart.
 - **EVPN Type 7 and 8 without their EVI-RT** are now held, shown and reflected, and withheld from `nos-fdbd` only (RFC 9251 section 9.5 binds an importing PE); before they were dropped on receipt. The log line is `evpn route kept but not imported`. A received iBGP `LOCAL_PREF` now ranks EVPN Type 5 copies (it was read as 100).
+- **OSPF and OSPFv3 flexible algorithms** follow RFC 9350 where they computed another topology than other vendors (#2060). **Behaviour change**: a router with no valid definition of an algorithm no longer advertises that algorithm. The definition of a router that does not take part counts, if the router is reachable; an unknown sub-TLV or flag in the winning definition stops the algorithm; only the sending end of a link decides whether the link is used, so set `admin-groups`, `te-metric` and `delay` on both ends; broadcast links are part of the topology; a delay with the anomalous bit set is used.
 
 ### Upgrade notes
 

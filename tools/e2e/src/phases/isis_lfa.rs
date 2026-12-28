@@ -1,7 +1,8 @@
 //! IS-IS loop-free alternates on veth rings, group `isis-ext` (#1968): RFC 5286
 //! LFA on a three-member ring with FRR `isisd` as a member (`isis-lfa`), RFC
 //! 7490 remote LFA on the five-router ring of `ospf-remote-lfa`, repaired by
-//! IP-in-IP (`isis-remote-lfa`) or an SR tunnel (`isis-remote-lfa-sr`). State
+//! IP-in-IP (`isis-remote-lfa`) or an SR tunnel (`isis-remote-lfa-sr`), and
+//! TI-LFA (`isis-ti-lfa`, #2060) on that ring with a costly link. State
 //! is read from router-a's REST views first; the data plane from `tcpdump`.
 
 use serde_json::Value;
@@ -9,7 +10,8 @@ use serde_json::Value;
 use super::bgp::{frozen, mpls_ready};
 use super::frr::{frr_dump_on_err, frr_start};
 use super::isis_frr::{route_row, rows, FRR_LO4, FRR_NET, SHOW_NEIGHBORS, SHOW_ROUTES};
-use super::ospf::{ring_link, ring_loopback, RING};
+use super::ospf::{mpls_packets, ring_link, ring_loopback, RING};
+use super::ospf_sr_lfa::{ilm_line, ilm_until, labels_of, wait_candidate};
 use crate::consts::*;
 use crate::events::RoutePat;
 use crate::events::{kv1 as kv, pat};
@@ -26,7 +28,7 @@ fn net(n: usize) -> String {
 
 /// `iface` at `address` in IS-IS level 2, point-to-point, hello 1 s x 3,
 /// profile `profile` at `metric`, LFA on; `extra` appended.
-fn isis_flags(
+pub(super) fn isis_flags(
     id: Id,
     n: usize,
     (iface, address): (&str, &str),
@@ -71,7 +73,7 @@ fn isis_flags(
 }
 
 /// How many adjacencies of `v` (`show isis neighbors`) are `Up`.
-fn up_count(v: &Value) -> usize {
+pub(super) fn up_count(v: &Value) -> usize {
     rows(v)
         .iter()
         .filter(|r| r["state"] == "Up")
@@ -611,6 +613,253 @@ pub async fn isis_remote_lfa_sr(w: &mut World) -> anyhow::Result<()> {
     Ok(())
 }
 
+// --- isis-ti-lfa ---
+
+/// IPv6 loopback of ring router `n`, Prefix-SID index `50 + n`.
+fn loopback6(n: usize) -> String {
+    format!("2001:db8:ff62::{n}")
+}
+
+/// Ring router `n`'s flags for `iface`, `ti-lfa link` without `lfa`: level 2,
+/// MT 2 for IPv6, segment routing for both families. Link 3 (router-c to
+/// router-d) costs 100, the others 10; link 1 (router-a to router-b) is a
+/// broadcast circuit. The hold time is 100 s, so that a frozen `nos-isisd`
+/// keeps its adjacencies on the other routers.
+fn ti_ring_flags(id: Id, n: usize, iface: &str) -> Vec<String> {
+    let prev = if n == 1 { RING.len() } else { n - 1 };
+    let (link, end) = if iface == "eth1" { (n, 1) } else { (prev, 2) };
+    let profile = match link {
+        1 => ("ab", 10),
+        3 => ("heavy", 100),
+        _ => ("ring", 10),
+    };
+    let lo = format!("{}/32", ring_loopback(n));
+    let lo6 = format!("{}/128", loopback6(n));
+    let mut extra = strings(&[
+        "--address6",
+        &format!("2001:db8:61:{link}::{end}/64"),
+        "--isis-multi-topology",
+        "--loopback-address",
+        if iface == "eth1" { &lo } else { &lo6 },
+        "--isis-srgb",
+        &format!("{SRGB_BASE}:8000"),
+        "--isis-prefix-sid",
+        &format!("{lo}={n}"),
+        "--isis-prefix-sid",
+        &format!("{lo6}={}", 50 + n),
+        "--isis-ti-lfa",
+        "link",
+    ]);
+    if profile.0 == "ring" {
+        extra.push("--isis-loopback".into());
+    }
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let address = format!("{RLFA_RING_PREFIX}.{link}.{end}/24");
+    let mut f = isis_flags(id, n, (iface, &address), profile, &extra);
+    f.retain(|x| x != "--isis-lfa");
+    for i in 1..f.len() {
+        if f[i - 1] == "--isis-hello-multiplier" {
+            f[i] = "100".into();
+        }
+        if link == 1 && f[i - 1] == "--isis-network-type" {
+            f[i] = "broadcast".into();
+        }
+    }
+    f
+}
+
+/// The label of the Adj-SID router-d advertises toward router-c, of the
+/// family `v6`, in a `GET /v1/isis/segment-routing` reply.
+fn adj_d_to_c(v: &Value, v6: bool) -> Option<u64> {
+    v[0]["result"]["adj_sids"].as_array()?.iter().find_map(|s| {
+        let of = |key: &str, sid: &str| s[key].as_str().is_some_and(|x| x.starts_with(sid));
+        (of("system_id", "0000.0000.0004")
+            && of("neighbor", "0000.0000.0003")
+            && s["flags"].as_str().is_some_and(|f| f.contains('F')) == v6)
+            .then(|| s["label"].as_u64())?
+    })
+}
+
+/// Edits router `r`'s IS-IS instance.
+async fn set_ti_lfa(r: &Router, mode: Option<nos_proto::TiLfaMode>) -> anyhow::Result<()> {
+    r.edit(|c| {
+        for i in &mut c.isis_instances {
+            i.ti_lfa = mode;
+        }
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
+/// `isis-ti-lfa` (self-contained, #2060, RFC 9855): the ring of
+/// `isis-remote-lfa-sr` with the c-d link at 100, IPv6 in MT 2 and a-b as a
+/// broadcast circuit; `ti-lfa link` on all five, no `lfa`. For router-a,
+/// router-b's loopbacks have no LFA and no PQ node: the backup goes to
+/// router-e with [Node-SID of router-d, router-d's Adj-SID toward router-c],
+/// from the IPv4 SIDs for IPv4 and the MT 2 ones for IPv6. With router-a's
+/// `nos-isisd` frozen (no SPF can run) the a-b link is cut: an IPv4 and an
+/// IPv6 ping cross router-e labelled. Thawed, SPF moves the primary; the link
+/// back restores both backups; `ti-lfa` off removes them; a-b as a
+/// point-to-point circuit gives the same stacks.
+#[allow(clippy::too_many_lines)]
+pub async fn isis_ti_lfa(w: &mut World) -> anyhow::Result<()> {
+    w.start_many(RING.map(|id| (id, None, &[][..])).to_vec())
+        .await?;
+    w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
+    w.dock.ensure_helper_image(HOST_IMAGE).await?;
+    for n in 1..=RING.len() {
+        ring_link(w, n).await?;
+    }
+    for (i, id) in RING.into_iter().enumerate() {
+        for iface in ["eth1", "eth2"] {
+            w.get(id)?
+                .provision_flags(&ti_ring_flags(id, i + 1, iface))
+                .await?;
+        }
+    }
+    for id in RING {
+        w.get(id)?
+            .wait_state(SHOW_NEIGHBORS, 90, |v| up_count(v) == 2)
+            .await?;
+    }
+    mpls_ready(w, &RING.map(|id| id.name)).await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let network = |v: &Value, t: &str| {
+        rows(v)
+            .iter()
+            .any(|r| r["interface"] == "eth1" && r["network_type"] == t)
+    };
+    a.wait_state(super::isis_frr::SHOW_INTERFACES, 30, |v| {
+        network(v, "broadcast")
+    })
+    .await?;
+
+    let (b4, b6) = (ring_loopback(2), loopback6(2));
+    let (p4, p6) = (format!("{b4}/32"), format!("{b6}/128"));
+    let sr = a
+        .wait_state("/v1/isis/segment-routing", 90, |v| {
+            adj_d_to_c(v, false).is_some() && adj_d_to_c(v, true).is_some()
+        })
+        .await?;
+    let (node4, node6) = (SRGB_BASE + 4, SRGB_BASE + 54);
+    let want4 = vec![u64::from(node4), adj_d_to_c(&sr, false).expect("waited")];
+    let want6 = vec![u64::from(node6), adj_d_to_c(&sr, true).expect("waited")];
+    log(format!(
+        "router-a's expected repairs toward router-e: {want4:?} and {want6:?}"
+    ));
+    // `<address> dev eth2 labels <node>/<adj>` in `show isis route`.
+    let shown = |v: &Value, prefix: &str, via: &str, want: &[u64]| {
+        field(v, prefix, "backup").is_some_and(|b| {
+            b.starts_with(via)
+                && b.contains(" dev eth2")
+                && b.ends_with(&format!(" labels {}/{}", want[0], want[1]))
+        })
+    };
+    let e_addr = format!("{RLFA_RING_PREFIX}.5.1");
+    let both = |v: &Value| shown(v, &p4, &e_addr, &want4) && shown(v, &p6, "fe80:", &want6);
+    let none = |v: &Value| {
+        [&p4, &p6]
+            .iter()
+            .all(|p| first_hop(v, p).is_some() && field(v, p, "backup").is_none())
+    };
+    let v = a.wait_state(SHOW_ROUTES, 90, both).await?;
+    for p in [&p4, &p6] {
+        log(format!("router-a: {}", route_row(&v, p).expect("row")));
+    }
+    // The RIB holds the same stacks: they are in the kernel.
+    for (p, want) in [(&p4, &want4), (&p6, &want6)] {
+        wait_candidate(a, p, 60, |c| {
+            labels_of(c) == *want && c["backup_tunnel"] != true
+        })
+        .await?;
+    }
+    for label in [node4, node6] {
+        ilm_until(w, "router-e", 60, |o| ilm_line(o, label).is_some()).await?;
+    }
+
+    log("router-a's nos-isisd frozen, a-b cut: both pings cross router-e labelled");
+    let d_rx0 = mpls_packets(w, "router-d").await?.0;
+    Box::pin(frozen(w, "router-a", "nos-isisd", async {
+        ping_across_cut(w, "router-e", "eth1", &format!("mpls {node4}"), &b4).await?;
+        let filter = format!("mpls {node6}");
+        let dump = [
+            "timeout", "30", "tcpdump", "-c", "1", "-ni", "eth1", &filter,
+        ];
+        let ping = [
+            "ping", "-I", RLFA_VRF, "-c", "50", "-i", "0.2", "-W", "1", &b6,
+        ];
+        let (captured, pinged) = tokio::join!(
+            w.dock.in_netns(HOST_IMAGE, "router-e", &dump),
+            w.dock.in_netns(HOST_IMAGE, "router-a", &ping),
+        );
+        let pinged = pinged?;
+        log(format!("router-a's ping to {b6}: {}", pinged.trim()));
+        anyhow::ensure!(
+            !pinged.contains(" 100% packet loss"),
+            "router-a's ping to {b6} never got through: {pinged}"
+        );
+        log(format!("router-e: {}", captured?.trim()));
+        anyhow::Ok(())
+    }))
+    .await?;
+    let d_rx1 = mpls_packets(w, "router-d").await?.0;
+    anyhow::ensure!(
+        d_rx1 > d_rx0,
+        "router-d received no MPLS packet (the Adj-SIDs): rx {d_rx0} -> {d_rx1}"
+    );
+    reconverge(w, &p4, |b| b.is_some_and(|b| b.starts_with(&e_addr))).await?;
+    a.wait_state(SHOW_ROUTES, 60, both).await?;
+
+    log("ti-lfa off on router-a: no backup is left (no LFA, no remote LFA)");
+    set_ti_lfa(a, None).await?;
+    a.wait_state(SHOW_ROUTES, 60, none).await?;
+    for p in [&p4, &p6] {
+        wait_candidate(a, p, 60, |c| c["backup"].is_null()).await?;
+    }
+    set_ti_lfa(a, Some(nos_proto::TiLfaMode::Link)).await?;
+    a.wait_state(SHOW_ROUTES, 60, both).await?;
+
+    log("a-b as a point-to-point circuit: the same stacks");
+    let c_p2p = a.events.cursor();
+    for r in [a, b] {
+        r.edit(|c| {
+            for p in c.isis_profiles.iter_mut().filter(|p| p.name == "ab") {
+                p.network_type = nos_proto::schema::IsisNetworkType::PointToPoint;
+            }
+            Ok(())
+        })
+        .await?;
+    }
+    a.wait_state(super::isis_frr::SHOW_INTERFACES, 30, |v| {
+        network(v, "point-to-point")
+    })
+    .await?;
+    a.wait_state(SHOW_NEIGHBORS, 90, |v| up_count(v) == 2)
+        .await?;
+    // The restart of the circuit took the direct route away: this one is new.
+    a.wait_pat(
+        c_p2p,
+        pat(
+            "installed-labelled-route",
+            &[
+                kv("prefix", &p4),
+                kv("gateway", &format!("{RLFA_RING_PREFIX}.1.2")),
+                kv("backup", "true"),
+            ],
+        ),
+        60,
+    )
+    .await?;
+    a.wait_state(SHOW_ROUTES, 60, both).await?;
+    for (p, want) in [(&p4, &want4), (&p6, &want6)] {
+        wait_candidate(a, p, 60, |c| labels_of(c) == *want).await?;
+    }
+    w.remove(D).await;
+    w.remove(E).await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -631,6 +880,30 @@ mod tests {
         assert_eq!(first_hop(&v, "192.0.2.1/32"), None);
         let n = json!([{"result": [{"state": "Up"}, {"state": "Initializing"}, {"state": "Up"}]}]);
         assert_eq!(up_count(&n), 2);
+    }
+
+    #[test]
+    fn ti_ring_flags_and_adj_sids() {
+        let after = |f: &[String], k: &str| {
+            f.windows(2)
+                .find(|w| w[0] == k)
+                .map(|w| w[1].clone())
+                .unwrap()
+        };
+        let f = ti_ring_flags(crate::router::B, 2, "eth2");
+        assert_eq!(after(&f, "--isis-network-type"), "broadcast");
+        assert_eq!(after(&f, "--address"), "10.61.1.2/24");
+        assert_eq!(after(&f, "--isis-hello-multiplier"), "100");
+        assert!(!f.iter().any(|x| x == "--isis-lfa"));
+        let f = ti_ring_flags(D, 4, "eth2");
+        assert_eq!(after(&f, "--isis-metric"), "100");
+        let adj = |flags: &str, label: u32| {
+            json!({"system_id": "0000.0000.0004", "neighbor": "0000.0000.0003.00",
+                   "flags": flags, "label": label})
+        };
+        let v = json!([{"result": {"adj_sids": [adj("VL", 24000), adj("FVL", 24001)]}}]);
+        assert_eq!(adj_d_to_c(&v, false), Some(24000));
+        assert_eq!(adj_d_to_c(&v, true), Some(24001));
     }
 
     #[test]

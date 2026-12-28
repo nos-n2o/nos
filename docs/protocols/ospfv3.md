@@ -14,6 +14,7 @@ OSPFv3 (RFC 5340) is OSPF for IPv6. It works like [OSPFv2](ospf.md) and is confi
   - [Use extended LSAs (RFC 8362)](#use-extended-lsas-rfc-8362)
   - [Use sparse mode (RFC 8362 §3)](#use-sparse-mode-rfc-8362-3)
   - [Run segment routing (RFC 8666)](#run-segment-routing-rfc-8666)
+  - [Protect any link with TI-LFA](#protect-any-link-with-ti-lfa)
   - [Run a flexible algorithm (RFC 9350)](#run-a-flexible-algorithm-rfc-9350)
   - [Restart without dropping routes (RFC 5187)](#restart-without-dropping-routes-rfc-5187)
   - [Redistribute static routes (ASBR)](#redistribute-static-routes-asbr)
@@ -293,7 +294,24 @@ ospfv3 instance o1:
 - One `srgb` line per router that advertises one, one `prefix-sid` line per SPF-algorithm Prefix-SID (the label is that router's SRGB base plus the index), one `adj-sid` line per Adj-SID. Our own entries are included. Without any SR state the command prints `no segment routing state`.
 - The router logs `ospfv3 sr capabilities received router=… algorithms=… srgb=…` once per change of a peer, and `installed mpls ilm route` for each ILM entry. The mechanism is in [segment routing](../architecture/segment-routing.md).
 
-Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6 prefix SIDs ([SRv6 locators](#advertise-an-srv6-locator-rfc-9513) are built); an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only; no TI-LFA; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
+Limits: no binding SIDs, no mapping server (the Extended Prefix Range TLV) and no SRv6 prefix SIDs ([SRv6 locators](#advertise-an-srv6-locator-rfc-9513) are built); an IPv4-unicast instance cannot run it; loop-free alternate and remote LFA backups stay IP-only, only [TI-LFA](#protect-any-link-with-ti-lfa) pushes labels; no interoperability partner is known (FRR's `ospf6d` has no SR), so only NOS routers peer over it.
+
+### Protect any link with TI-LFA
+
+TI-LFA ([RFC 9855](https://www.rfc-editor.org/rfc/rfc9855)) gives a route a backup along the path the network takes after a failure, as a stack of up to 6 labels. It needs [segment routing](#run-segment-routing-rfc-8666) on every router.
+
+```
+configure tilfa
+set ospfv3 instance o1 ti-lfa link
+commit
+```
+
+- `link`, `node`, the precedence over the loop-free alternate and remote LFA, broadcast links and the `srlg` list of a profile work as on [OSPF](ospf.md#protect-any-link-with-ti-lfa).
+- Protected routes: intra-area, one next hop, with a Prefix-SID. The backup is a link-local address and an interface.
+- `show route <table>` prints `backup <address> labels [<stack>]`; `GET /v1/routes/<table>` has `backup_labels`.
+- `nos-provision --ospfv3-ti-lfa link|node|off`, and on the profile `--ospfv3-srlg N+N`.
+
+Not supported: the same as on OSPF. Verified by the `ospfv3-ti-lfa` e2e phase (link protection on a ring).
 
 ### Run a flexible algorithm (RFC 9350)
 
@@ -308,12 +326,12 @@ set ospfv3 instance o1 area 0.0.0.0 profile p1 admin-groups 1
 commit
 ```
 
-- `flex-algorithm <128..255>` makes this router take part; with `advertise-definition` it also originates the definition: `metric-type igp|delay|te`, `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31). The winning definition is the highest priority, then the highest router id; a router with no valid definition leaves the algorithm (`ospfv3 flex-algo stopped algorithm=128 reason="no-fad"`).
-- On the profile, `admin-groups`, `te-metric` and `delay` (microseconds) are advertised for the flexible-algorithm application only. A link is pruned when either end fails the definition, lacks the metric it needs, or is at maximum metric. Point-to-point links only.
+- `flex-algorithm <128..255>` makes this router take part; with `advertise-definition` it also originates the definition: `metric-type igp|delay|te`, `priority` (default 128), `exclude-admin-groups`, `include-any-admin-groups`, `include-all-admin-groups` (bits 0 to 31). The winning definition is the highest priority, then the highest router id, among the routers reachable in algorithm 0; a router with no valid definition leaves the algorithm and does not advertise it (`ospfv3 flex-algo stopped algorithm=128 reason="no-fad"`).
+- On the profile, `admin-groups`, `te-metric` and `delay` (microseconds) are advertised for the flexible-algorithm application only. A direction of a link is pruned when the end that sends into it fails the definition, lacks the metric it needs, or is at maximum metric. Point-to-point and broadcast links.
 - A flexible route is an MPLS ILM entry only; no IP route is created. `show ospfv3 segment-routing` lists `algorithms`, `flex-algo` and `flex-sid` lines; the log has `ospfv3 flex-algo participating algorithm=128 fad_router=<id>`.
 - `nos-provision --ospfv3-flex-algorithm 128,te,advertise,exclude=1`, `--ospfv3-flex-sid <address>=128:<index>`, and on the profile `--ospfv3-admin-groups`, `--ospfv3-te-metric`, `--ospfv3-delay`.
 
-Not supported: prefix metrics per algorithm (FAPM/FAAM), SRLG, any LFA for an algorithm, broadcast links, ingress steering.
+Not supported: prefix metrics per algorithm (FAPM/FAAM), SRLG exclusion, any LFA for an algorithm, ingress steering.
 
 Verified by the `ospfv3-sr` e2e phase (which also covers [segment routing](#run-segment-routing-rfc-8666)).
 
@@ -558,8 +576,10 @@ Fields, types, defaults and validation are those of [OSPF](ospf.md#configuration
 | crypto key | `set ospfv3 instance <name> area <area-id> profile <p> crypto-key <id> <algorithm> <label>`; relative `set crypto-key …` / `delete crypto-key <id>` *(relative only)* | `…/profile/<p>/auth`, `[{"key_id":300,"algorithm":"HmacSha256","key":"<label>","is_current":true}]` | ID 0 to 65535; `hmac-sha1`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512`; label of an admin key whose secret is 1 to 80 bytes; unset by default | labels must exist, at least one key, IDs unique, exactly one current, no `md5` | RFC 7166 authentication trailer | `show this` in the profile |
 | current key | `set … profile <p> crypto-key <id> current`; relative `set crypto-key <id> current` | `is_current` of each key | | the key must exist | signs sent packets; all keys verify | `show this` in the profile |
 | segment routing | `set ospfv3 instance <name> segment-routing enabled`; `… segment-routing srgb start <n>`; `… srgb range <n>`; `… segment-routing prefix-sid <address>/128 index <n> [no-php] [explicit-null]` | `ospfv3-instance/<name>/segment-routing` | SRGB default 16000, 8000 labels; no SIDs by default | `enabled` needs `extended-lsa` and the `ipv6-unicast` address family; SRGB inside 16 to 1048574 and clear of every `vpn label`; SID prefix a /128, index inside the SRGB, no repeated prefix or index, `explicit-null` needs `no-php` | RFC 8666 SR-Algorithm and SRGB in a Router Information LSA, a Prefix-SID per entry, an Adj-SID per `Full` adjacency; labels drive SPF and the ILM | `show ospfv3 segment-routing`; the log line `ospfv3 sr capabilities received` on the peer |
+| TI-LFA | `set ospfv3 instance <name> ti-lfa link\|node`; `delete ospfv3 instance <name> ti-lfa` | `ospfv3-instance/<name>/ti-lfa` | `link` or `node`; off by default | needs `segment-routing enabled` | label-stack backups along the post-convergence path | `show route <table>`: `backup <address> labels [<stack>]` |
 | flex algorithm | `set ospfv3 instance <name> segment-routing flex-algorithm <128-255> [metric-type igp\|delay\|te] [priority <n>] [advertise-definition] [exclude-admin-groups <g>] [include-any-admin-groups <g>] [include-all-admin-groups <g>]` | `ospfv3-instance/<name>/segment-routing/flex-algorithms` | none by default; priority 128, metric `igp` | number 128 to 255, unique; admin groups 0 to 31 | RFC 9350: participation, definition and ILM entries of the algorithm's Prefix-SIDs | `show ospfv3 segment-routing`: `flex-algo` lines |
 | flex SID | `set ospfv3 instance <name> segment-routing prefix-sid <address>/128 flex-sid <algorithm> index <n> [no-php] [explicit-null]` | `ospfv3-instance/<name>/segment-routing/prefix-sids/<address>/128/flex-sids` | none by default | algorithm configured, index inside the SRGB and unique across all SIDs | the Prefix-SID of that algorithm | `show ospfv3 segment-routing`: `flex-sid` lines |
+| shared risk link groups | `set ospfv3 instance <name> area <area-id> profile <p> srlg <number>` (a list) | `…/profile/<p>/srlg` | none by default | | TI-LFA avoids the other local links of the same group; not advertised | `GET …/profile/<p>/srlg` |
 | admin groups, TE metric, delay | `set ospfv3 instance <name> area <area-id> profile <p> admin-groups <0-31>`; `… te-metric <n>`; `… delay <microseconds>` | `…/profile/<p>/admin-groups`, `te-metric`, `delay` | none by default; delay 1 to 16777215 | | the link attributes of the flexible-algorithm ASLA (RFC 8920), advertised in the E-Router-LSA | `GET …/profile/<p>/admin-groups` |
 | address family | `set ospfv3 instance <name> address-family <ipv6-unicast\|ipv4-unicast>`; `delete … address-family` | `ospfv3-instance/<name>/address-family` | `Ipv6Unicast` (default), `Ipv4Unicast` | every profile's instance ID within the family's range | `ipv4-unicast` sets the AF-bit and requires it from neighbours | `show this` in the instance |
 | instance ID | `set ospfv3 instance <name> area <area-id> profile <p> instance-id <n>`; relative `set instance-id <n>` / `delete instance-id` | `…/profile/<p>/instance-id` | 0 to 31 or 64 to 95; unset means 0 | in the instance's address family range | sent in every packet; packets with another instance ID are dropped | `show this` in the profile |
