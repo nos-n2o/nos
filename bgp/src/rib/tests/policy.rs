@@ -773,6 +773,34 @@ fn only_a_trusted_or_policy_colour_steers() {
     assert_eq!(run(false, false, vec![RED], &set), steered);
 }
 
+/// #2059: a colour that does not steer here is still sent to iBGP peers, where
+/// it does; an import policy on this router removes it.
+#[test]
+fn an_ignored_colour_is_sent_on_unless_policy_removes_it() {
+    const RED: u64 = 0x030b_0000_0000_0064; // color:100
+    let (src, ibgp) = (addr("10.0.0.1"), addr("10.0.0.2"));
+    for (policy, sent) in [
+        ("accept\n", vec![RT, RED]),
+        (
+            "this.bgp.extended_communities.remove(color(100))\naccept\n",
+            vec![RT],
+        ),
+    ] {
+        let mut rib = new_rib(65000);
+        let _s = register_peer(&mut rib, src, false, addr("10.0.0.254"));
+        let mut rx = register_peer(&mut rib, ibgp, true, addr("10.0.0.254"));
+        let mut u = ebgp_update(vec!["1.2.3.0/24"], vec![65001], "10.0.0.1");
+        u.attributes.as_mut().unwrap().extended_communities = vec![RT, RED];
+        let import = nos_rpl::compile(policy, &nos_rpl::Symbols::EMPTY).unwrap();
+        rib.handle_update(src, false, v4("192.0.2.1"), &u, &import);
+        let got = recv_all(&mut rx).into_iter().find_map(|u| match u {
+            OutboundUpdate::Announce(a) => Some(a.extended_communities),
+            _ => None,
+        });
+        assert_eq!(got, Some(sent), "{policy}");
+    }
+}
+
 /// #162 send side: exactly one RFC 8097 community, regenerated from our
 /// own state, toward an opted-in iBGP peer only; non-transitive extended
 /// communities never reach eBGP.

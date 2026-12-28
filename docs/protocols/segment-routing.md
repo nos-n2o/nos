@@ -47,6 +47,7 @@ accept
 - A route with several colours uses the highest colour that has a policy.
 - A configured policy comes before `on-demand` for the same colour.
 - iBGP and confederation peers can steer. For an eBGP peer, set `color-steering` on its peer-group; without it, the colours that the peer sends are kept but do not steer.
+- Those colours are also sent on to your other BGP peers. Another router of your AS learns the route by iBGP, so it steers on them when it has a policy for that colour. To prevent this, remove them with the import policy of the eBGP peer on the border router: `this.bgp.extended_communities.remove(color(100))` for one colour.
 - A colour that your own import policy adds always steers.
 - IPv4 and IPv6 unicast, labeled unicast, VPNv4 and VPNv6 routes are steered. EVPN routes are not: the kernel routes the outer VXLAN packet.
 
