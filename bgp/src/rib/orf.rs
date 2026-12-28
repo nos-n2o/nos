@@ -10,7 +10,7 @@ use ipnet::IpNet;
 use nos_proto::AddressFamily;
 
 use super::{info, warn, BgpRib, OutboundUpdate};
-use crate::orf::{OrfList, OrfRefresh, FIRST_WAIT, IMMEDIATE, TYPE_PREFIX};
+use crate::orf::{OrfFilter, OrfList, OrfRefresh, FIRST_WAIT, IMMEDIATE, TYPE_PREFIX};
 
 /// The slot of a family in the `[ipv4, ipv6]` arrays; `None` for any other.
 pub(crate) fn slot(family: AddressFamily) -> Option<usize> {
@@ -28,12 +28,13 @@ const FAMILIES: [AddressFamily; 2] = [AddressFamily::Ipv4Unicast, AddressFamily:
 #[derive(Debug, Default)]
 pub(super) struct PeerOrf {
     /// Filter in force, per `[ipv4, ipv6]`.
-    active: [OrfList; 2],
+    active: [OrfFilter; 2],
     /// Entries received and not yet in force (a DEFER, or a refresh the rate
     /// limiter held back).
     staged: [Option<OrfList>; 2],
     /// An IMMEDIATE refresh (or a plain one after a DEFER) found no
-    /// refresh-limiter token: the staged list goes in force at the next tick.
+    /// refresh-limiter token: the staged list goes in force at the next tick,
+    /// unless a DEFER arrives first (a new list is being built).
     pending: [bool; 2],
     /// The first dump of the family still waits for the peer's first refresh.
     waiting: [bool; 2],
@@ -67,7 +68,7 @@ impl PeerOrf {
 
     /// Entries held for `family`, for `show` and tests.
     pub(super) fn len(&self, family: AddressFamily) -> usize {
-        slot(family).map_or(0, |i| self.active[i].len())
+        slot(family).map_or(0, |i| self.active[i].list().len())
     }
 }
 
@@ -91,8 +92,9 @@ impl BgpRib {
 
     /// An ORF refresh from `peer`. `allow` is the refresh limiter's verdict
     /// for the family: the entries are always stored; a refused one stays
-    /// pending and the next tick puts it in force (never dropped, never more
-    /// than one commit per tick). A malformed block removes the list of its
+    /// pending and the next tick puts it in force (at most one commit per
+    /// tick) unless the peer sends a DEFER meanwhile: it then waits for the
+    /// peer's own IMMEDIATE or plain refresh. A malformed block removes the list of its
     /// type (RFC 5291 section 6), an unknown type is ignored.
     pub fn orf_refresh(&mut self, peer: IpAddr, r: &OrfRefresh, allow: bool) {
         let family = match (r.afi, r.safi) {
@@ -108,7 +110,7 @@ impl BgpRib {
             return;
         }
         for b in r.blocks.iter().filter(|b| b.orf_type == TYPE_PREFIX) {
-            let staged = o.orf.staged[i].get_or_insert_with(|| o.orf.active[i].clone());
+            let staged = o.orf.staged[i].get_or_insert_with(|| o.orf.active[i].list().clone());
             if staged.apply(b.entries.as_deref()) {
                 warn!(peer = %peer, family = %family, limit = crate::orf::MAX_ENTRIES, evt = "orf-list-over-the-limit", "bgp: ORF list over the limit, dropped");
             }
@@ -118,6 +120,12 @@ impl BgpRib {
         }
         if r.when == IMMEDIATE {
             self.orf_commit_or_hold(peer, i, allow);
+        } else if let Some(o) = self.peer_outboxes.get_mut(&peer) {
+            // A DEFER starts or extends a list that is not whole yet (our own
+            // order is REMOVE-ALL, then the entries): an earlier refused
+            // IMMEDIATE must not bring it into force at the tick. The peer's
+            // own IMMEDIATE or plain refresh does (RFC 5291 section 4).
+            o.orf.pending[i] = false;
         }
     }
 
@@ -158,7 +166,7 @@ impl BgpRib {
         let mut was_waiting = false;
         self.reexport_unicast(peer, |o| {
             if let Some(list) = o.orf.staged[i].take() {
-                o.orf.active[i] = list;
+                o.orf.active[i] = OrfFilter::new(list);
             }
             was_waiting = std::mem::replace(&mut o.orf.waiting[i], false);
             o.orf.pending[i] = false;
@@ -166,7 +174,7 @@ impl BgpRib {
         let Some(o) = self.peer_outboxes.get(&peer) else {
             return;
         };
-        info!(peer = %peer, family = %family, entries = o.orf.active[i].len(), evt = "orf-in-force", "bgp: ORF filter in force");
+        info!(peer = %peer, family = %family, entries = o.orf.active[i].list().len(), evt = "orf-in-force", "bgp: ORF filter in force");
         // The End-of-RIB `initial_update` held back for this family.
         if was_waiting && !self.deferring() && self.gr.contains_key(&peer) {
             o.tx.send(OutboundUpdate::EndOfRib(family));

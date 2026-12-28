@@ -292,57 +292,16 @@ pub fn encode_refresh(r: &OrfRefresh) -> Vec<u8> {
     out
 }
 
-/// The filter a peer sent for one family: entries by sequence number, and an
-/// index so that a lookup costs one probe per distinct prefix length of the
-/// list, not one scan of the list (the lookup runs for every prefix of the
-/// Loc-RIB, twice per commit, under the RIB lock).
-#[derive(Debug, Clone, Default)]
+/// The entries a peer sent for one family, by sequence number: what ORF
+/// refreshes edit. Cheap to change; [`OrfFilter`] answers lookups.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OrfList {
     entries: BTreeMap<u32, PrefixOrf>,
-    /// Entry prefix to the sequence numbers of its entries, ascending.
-    index: HashMap<IpNet, Vec<u32>>,
-    /// Prefix length to how many entries have it.
-    lens: BTreeMap<u8, usize>,
 }
-
-/// Two lists are equal when their entries are: the index follows from them.
-impl PartialEq for OrfList {
-    fn eq(&self, other: &Self) -> bool {
-        self.entries == other.entries
-    }
-}
-impl Eq for OrfList {}
 
 impl OrfList {
-    /// RFC 5292 section 4: the matching entry with the smallest sequence
-    /// decides; no match in a non-empty list is a deny. An empty list (no
-    /// ORF) permits everything.
-    pub fn permits(&self, p: IpNet) -> bool {
-        if self.entries.is_empty() {
-            return true;
-        }
-        let mut best: Option<&PrefixOrf> = None;
-        // An entry covers `p` only if its length is at most `p`'s and its
-        // network is `p` cut to that length.
-        for (&len, _) in self.lens.range(..=p.prefix_len()) {
-            let Ok(net) = IpNet::new(p.addr(), len) else {
-                continue;
-            };
-            for seq in self.index.get(&net.trunc()).into_iter().flatten() {
-                if best.is_some_and(|b| b.seq < *seq) {
-                    break;
-                }
-                let e = &self.entries[seq];
-                if e.matches(p) {
-                    best = Some(e);
-                    break;
-                }
-            }
-        }
-        best.is_some_and(|e| e.permit)
-    }
-
-    /// The same answer by scanning every entry: the reference of the tests.
+    /// The same answer as [`OrfFilter::permits`] by scanning every entry: the
+    /// reference of the tests.
     #[cfg(test)]
     fn permits_linear(&self, p: IpNet) -> bool {
         if self.entries.is_empty() {
@@ -362,67 +321,116 @@ impl OrfList {
         self.entries.is_empty()
     }
 
-    fn clear(&mut self) {
-        self.entries.clear();
-        self.index.clear();
-        self.lens.clear();
-    }
-
-    fn unindex(&mut self, e: &PrefixOrf) {
-        let net = e.prefix.trunc();
-        if let Some(v) = self.index.get_mut(&net) {
-            v.retain(|s| *s != e.seq);
-            if v.is_empty() {
-                self.index.remove(&net);
-            }
-        }
-        let len = e.prefix.prefix_len();
-        if let Some(n) = self.lens.get_mut(&len) {
-            *n -= 1;
-            if *n == 0 {
-                self.lens.remove(&len);
-            }
-        }
-    }
-
-    fn insert(&mut self, e: PrefixOrf) {
-        if let Some(old) = self.entries.insert(e.seq, e) {
-            self.unindex(&old);
-        }
-        let v = self.index.entry(e.prefix.trunc()).or_default();
-        if let Err(at) = v.binary_search(&e.seq) {
-            v.insert(at, e.seq);
-        }
-        *self.lens.entry(e.prefix.prefix_len()).or_default() += 1;
-    }
-
     /// Applies `entries`; `None` (a malformed block) clears the list
     /// (RFC 5291 section 6). Returns whether the entry cap tripped: the list
     /// is then cleared as well.
     pub fn apply(&mut self, entries: Option<&[OrfEntry]>) -> bool {
         let Some(entries) = entries else {
-            self.clear();
+            self.entries.clear();
             return false;
         };
         for e in entries {
             match e {
-                OrfEntry::RemoveAll => self.clear(),
+                OrfEntry::RemoveAll => self.entries.clear(),
                 // A REMOVE of an entry not held is ignored (RFC 5291 section 6).
                 OrfEntry::Remove(p) => {
-                    if let Some(old) = self.entries.remove(&p.seq) {
-                        self.unindex(&old);
-                    }
+                    self.entries.remove(&p.seq);
                 }
                 OrfEntry::Add(p) => {
-                    self.insert(*p);
+                    self.entries.insert(p.seq, *p);
                     if self.entries.len() > MAX_ENTRIES {
-                        self.clear();
+                        self.entries.clear();
                         return true;
                     }
                 }
             }
         }
         false
+    }
+}
+
+/// An [`OrfList`] built for lookups, once when it comes into force: the cost
+/// of `permits` depends on the prefix lengths of the list, never on how many
+/// entries share a prefix (a lookup runs for every prefix of the Loc-RIB,
+/// twice per commit, under the RIB lock, and the peer chooses the entries).
+///
+/// An entry decides the routes of one length interval below its prefix
+/// (`PrefixOrf::lengths`); per entry prefix a table maps each route length to
+/// the lowest sequence among the entries covering it, so equal bounds, equal
+/// prefixes and 10,000 entries on `0.0.0.0/0` cost one slot each.
+#[derive(Debug, Clone, Default)]
+pub struct OrfFilter {
+    list: OrfList,
+    /// Entry prefix to the lowest deciding sequence per route length
+    /// (`NONE` where no entry decides).
+    index: HashMap<IpNet, Box<[u32]>>,
+    /// The distinct prefix lengths of the entries, ascending.
+    lens: Vec<u8>,
+}
+
+/// No entry decides this length.
+const NONE: u32 = u32::MAX;
+
+impl PrefixOrf {
+    /// The route lengths this entry matches, `None` when no route can
+    /// (RFC 5292 section 4 Table 1, as [`PrefixOrf::matches`] reads it).
+    fn lengths(&self) -> Option<std::ops::RangeInclusive<u8>> {
+        let (l, top) = (self.prefix.prefix_len(), self.prefix.max_prefix_len());
+        let (lo, hi) = match (self.minlen, self.maxlen) {
+            (0, 0) => (l, l),
+            (min, 0) => (l.max(min), top),
+            (0, max) => (l, max),
+            (min, max) => (l.max(min), max),
+        };
+        (lo <= hi.min(top)).then_some(lo..=hi.min(top))
+    }
+}
+
+impl OrfFilter {
+    pub fn new(list: OrfList) -> Self {
+        let mut index: HashMap<IpNet, Box<[u32]>> = HashMap::new();
+        for e in list.entries.values() {
+            let Some(span) = e.lengths() else { continue };
+            let slots = index
+                .entry(e.prefix.trunc())
+                .or_insert_with(|| vec![NONE; usize::from(e.prefix.max_prefix_len()) + 1].into());
+            // Entries come in ascending sequence: the first to fill a slot wins.
+            for n in span {
+                let slot = &mut slots[usize::from(n)];
+                *slot = (*slot).min(e.seq);
+            }
+        }
+        let mut lens: Vec<u8> = index.keys().map(IpNet::prefix_len).collect();
+        lens.sort_unstable();
+        lens.dedup();
+        Self { list, index, lens }
+    }
+
+    /// The entries behind the filter.
+    pub fn list(&self) -> &OrfList {
+        &self.list
+    }
+
+    /// RFC 5292 section 4: the matching entry with the smallest sequence
+    /// decides; no match in a non-empty list is a deny. An empty list (no
+    /// ORF) permits everything.
+    pub fn permits(&self, p: IpNet) -> bool {
+        if self.list.is_empty() {
+            return true;
+        }
+        let n = usize::from(p.prefix_len());
+        let mut best = NONE;
+        // An entry covers `p` only if its length is at most `p`'s and its
+        // network is `p` cut to that length.
+        for &len in self.lens.iter().take_while(|l| usize::from(**l) <= n) {
+            let Ok(net) = IpNet::new(p.addr(), len) else {
+                continue;
+            };
+            if let Some(slots) = self.index.get(&net.trunc()) {
+                best = best.min(slots[n]);
+            }
+        }
+        self.list.entries.get(&best).is_some_and(|e| e.permit)
     }
 }
 
@@ -534,6 +542,10 @@ mod tests {
         s.parse().unwrap()
     }
 
+    fn permits(l: &OrfList, p: IpNet) -> bool {
+        OrfFilter::new(l.clone()).permits(p)
+    }
+
     fn entry(seq: u32, permit: bool, p: &str, min: u8, max: u8) -> PrefixOrf {
         PrefixOrf {
             seq,
@@ -578,20 +590,21 @@ mod tests {
     #[test]
     fn first_match_by_sequence_and_implicit_deny() {
         let mut l = OrfList::default();
-        assert!(l.permits(net("1.0.0.0/8")), "no ORF permits all");
+        assert!(permits(&l, net("1.0.0.0/8")), "no ORF permits all");
         l.apply(Some(&[
             OrfEntry::Add(entry(20, true, "10.0.0.0/8", 0, 32)),
             OrfEntry::Add(entry(10, false, "10.1.0.0/16", 0, 32)),
         ]));
-        assert!(!l.permits(net("10.1.2.0/24")), "seq 10 matches first");
-        assert!(l.permits(net("10.2.0.0/16")));
-        assert!(!l.permits(net("192.0.2.0/24")), "no match is a deny");
+        assert!(!permits(&l, net("10.1.2.0/24")), "seq 10 matches first");
+        assert!(permits(&l, net("10.2.0.0/16")));
+        assert!(!permits(&l, net("192.0.2.0/24")), "no match is a deny");
     }
 
-    /// The index answers as the scan of every entry, for entries with and
-    /// without bounds, overlapping, replaced and removed.
+    /// The filter answers as the scan of every entry, for IPv4 and IPv6, with
+    /// many entries on a few prefixes (the shape a hostile peer sends) and
+    /// with every bound shape, replaced and removed.
     #[test]
-    fn the_index_agrees_with_the_linear_scan() {
+    fn the_filter_agrees_with_the_linear_scan() {
         let mut state = 0x2545_f491u32;
         let mut next = move || {
             state ^= state << 13;
@@ -599,60 +612,111 @@ mod tests {
             state ^= state << 5;
             state
         };
-        let mut l = OrfList::default();
-        let mut adds = Vec::new();
-        for i in 0..600u32 {
-            let len = u8::try_from(next() % 25).unwrap() + 8;
-            let ip = std::net::Ipv4Addr::from(next());
-            let prefix = IpNet::V4(ipnet::Ipv4Net::new(ip, len).unwrap()).trunc();
-            let (min, max) = match next() % 4 {
-                0 => (0, 0),
-                1 => (0, len + u8::try_from(next() % 4).unwrap().min(32 - len)),
-                2 => (len + 1, 32),
-                _ => (0, 32),
-            };
-            adds.push(OrfEntry::Add(PrefixOrf {
-                // Some sequence numbers repeat: the later entry replaces.
-                seq: next() % 400 + i % 3,
-                permit: next() % 3 != 0,
-                minlen: if min > 32 { 0 } else { min },
-                maxlen: max,
-                prefix,
-            }));
-        }
-        l.apply(Some(&adds));
-        // Remove a few, then probe addresses near the entries and far away.
-        let removals: Vec<OrfEntry> = adds
-            .iter()
-            .step_by(7)
-            .map(|e| match e {
-                OrfEntry::Add(p) => OrfEntry::Remove(*p),
-                _ => unreachable!(),
-            })
-            .collect();
-        for round in 0..2 {
-            for _ in 0..4000 {
-                let near = adds[usize::try_from(next()).unwrap() % adds.len()];
-                let OrfEntry::Add(e) = near else {
-                    unreachable!()
-                };
-                let len = u8::try_from(next() % 33).unwrap();
-                let base = if next() % 2 == 0 {
-                    match e.prefix.addr() {
-                        std::net::IpAddr::V4(a) => u32::from(a) ^ (next() & 0xff),
-                        std::net::IpAddr::V6(_) => unreachable!(),
-                    }
+        for v6 in [false, true] {
+            let top: u8 = if v6 { 128 } else { 32 };
+            let mk = |addr: u128, len: u8| -> IpNet {
+                if v6 {
+                    IpNet::V6(ipnet::Ipv6Net::new(std::net::Ipv6Addr::from(addr), len).unwrap())
                 } else {
-                    next()
+                    IpNet::V4(
+                        ipnet::Ipv4Net::new(std::net::Ipv4Addr::from((addr >> 96) as u32), len)
+                            .unwrap(),
+                    )
+                }
+                .trunc()
+            };
+            // A few bases, so that many entries share one prefix.
+            let bases: Vec<(u128, u8)> = (0..6)
+                .map(|_| {
+                    let a = (u128::from(next()) << 96) | (u128::from(next()) << 64);
+                    (a, [0u8, 8, 16, 24, 24, top][(next() % 6) as usize].min(top))
+                })
+                .collect();
+            let mut adds = Vec::new();
+            for i in 0..900u32 {
+                let (a, len) = bases[(next() % 6) as usize];
+                let at = |n: u32| u8::try_from(n % (u32::from(top) + 1)).unwrap();
+                let (min, max) = match next() % 5 {
+                    0 => (0, 0),
+                    1 => (0, at(next()).max(len)),
+                    2 => (at(next()).max(len + 1).min(top), 0),
+                    3 => {
+                        let m = at(next()).max(len + 1).min(top);
+                        (m, m.max(at(next())))
+                    }
+                    _ => (0, top),
                 };
-                let p =
-                    IpNet::V4(ipnet::Ipv4Net::new(std::net::Ipv4Addr::from(base), len).unwrap())
-                        .trunc();
-                assert_eq!(l.permits(p), l.permits_linear(p), "round {round}: {p}");
+                adds.push(OrfEntry::Add(PrefixOrf {
+                    // Some sequence numbers repeat: the later entry replaces.
+                    seq: next() % 600 + i % 3,
+                    permit: next() % 3 != 0,
+                    minlen: min,
+                    maxlen: max,
+                    prefix: mk(a, len),
+                }));
             }
-            l.apply(Some(&removals));
+            let mut l = OrfList::default();
+            l.apply(Some(&adds));
+            let removals: Vec<OrfEntry> = adds
+                .iter()
+                .step_by(5)
+                .map(|e| match e {
+                    OrfEntry::Add(p) => OrfEntry::Remove(*p),
+                    _ => unreachable!(),
+                })
+                .collect();
+            for round in 0..3 {
+                let f = OrfFilter::new(l.clone());
+                for _ in 0..5000 {
+                    let (a, _) = bases[(next() % 6) as usize];
+                    let flip = if next() % 2 == 0 {
+                        0
+                    } else {
+                        u128::from(next()) << 80
+                    };
+                    let p = mk(a ^ flip, at_len(&mut next, top));
+                    assert_eq!(
+                        f.permits(p),
+                        l.permits_linear(p),
+                        "v6={v6} round {round}: {p}"
+                    );
+                }
+                l.apply(Some(&removals));
+            }
+            assert!(l.len() < 900);
         }
-        assert!(l.len() < 600);
+    }
+
+    fn at_len(next: &mut impl FnMut() -> u32, top: u8) -> u8 {
+        u8::try_from(next() % (u32::from(top) + 1)).unwrap()
+    }
+
+    /// The worst input for a per-prefix scan: 10,000 entries on one prefix
+    /// that never match. Building the filter and a lookup stay bounded.
+    #[test]
+    fn ten_thousand_entries_on_one_prefix_cost_one_slot_each() {
+        let mut l = OrfList::default();
+        let adds: Vec<OrfEntry> = (0..10_000u32)
+            .map(|i| OrfEntry::Add(entry(i + 1, true, "0.0.0.0/0", 32, 32)))
+            .collect();
+        l.apply(Some(&adds));
+        let t = std::time::Instant::now();
+        let f = OrfFilter::new(l);
+        let mut denied = 0;
+        for i in 0..100_000u32 {
+            let p = net(&format!("10.{}.{}.0/24", (i >> 8) & 255, i & 255));
+            denied += usize::from(!f.permits(p));
+        }
+        assert_eq!(denied, 100_000);
+        assert!(
+            f.permits(net("1.2.3.4/32")),
+            "a /32 is the one length they match"
+        );
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]

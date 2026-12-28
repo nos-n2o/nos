@@ -200,6 +200,41 @@ fn a_rate_limited_refresh_stays_pending_until_the_tick() {
     );
 }
 
+/// A DEFER after a refused IMMEDIATE starts a new list (our own order is
+/// REMOVE-ALL, then the entries): the tick must not put the half-built list in
+/// force, which right after the REMOVE-ALL is empty and permits everything.
+#[test]
+fn a_defer_cancels_the_pending_commit_of_an_earlier_immediate() {
+    let (mut rib, mut rx) = setup();
+    rib.orf_refresh(
+        addr(PEER),
+        &refresh(IMMEDIATE, Some(vec![pfx(10, true, "10.1.0.0/16", 0, 0)])),
+        true,
+    );
+    assert_eq!(announced(&mut rx), ["10.1.0.0/16"]);
+    rib.orf_refresh(
+        addr(PEER),
+        &refresh(IMMEDIATE, Some(vec![pfx(20, true, "10.2.0.0/16", 0, 0)])),
+        false,
+    );
+    rib.orf_refresh(
+        addr(PEER),
+        &refresh(DEFER, Some(vec![OrfEntry::RemoveAll])),
+        false,
+    );
+    rib.gr_tick_at(Instant::now());
+    assert_eq!(recv_all(&mut rx).len(), 0, "the empty list is not in force");
+    assert_eq!(rib.orf_entries(addr(PEER), V4), 1, "still the old filter");
+    // The list completes with its own IMMEDIATE.
+    rib.orf_refresh(
+        addr(PEER),
+        &refresh(IMMEDIATE, Some(vec![pfx(30, true, "192.0.2.0/24", 0, 0)])),
+        true,
+    );
+    assert_eq!(announced(&mut rx), ["192.0.2.0/24"]);
+    assert_eq!(rib.orf_entries(addr(PEER), V4), 1);
+}
+
 /// A peer cannot make the RIB re-diff by alternating DEFER and plain refresh:
 /// the plain one needs a token like any refresh.
 #[test]
@@ -359,19 +394,48 @@ fn add_path_picks_its_best_paths_after_the_filter() {
     assert_ne!(sent, Vec::<String>::new());
 }
 
-/// Cost of one ORF commit under the RIB lock (#2063 review): `NOS_ORF_BENCH_N`
-/// prefixes in the Loc-RIB, 10,000 entries none of which matches (the worst
-/// case of a first-match scan). Run in release:
-/// `cargo test --release -p nos-bgp --lib orf_commit_cost -- --ignored --nocapture`.
+/// Cost of one ORF commit under the RIB lock (#2063 review): 100,000 and
+/// 1,000,000 prefixes (/24) in the Loc-RIB against 10,000 entries none of
+/// which matches, in three shapes: longer than the table's prefixes (no
+/// probe), `/24` entries (every route probes), and 10,000 entries on
+/// `0.0.0.0/0` with bounds no route has (the hostile one: all on one prefix).
+/// Run in release: `cargo test --release -p nos-bgp --lib orf_commit_cost --
+/// --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn orf_commit_cost() {
+    type Shape = (&'static str, fn(u32) -> OrfEntry);
+    let shapes: [Shape; 3] = [
+        ("distinct /32s (no probe)", |i| {
+            pfx(
+                i + 1,
+                true,
+                &format!("100.64.{}.{}/32", i >> 8, i & 255),
+                0,
+                0,
+            )
+        }),
+        ("distinct /24s (every route probes)", |i| {
+            pfx(
+                i + 1,
+                true,
+                &format!("100.{}.{}.0/24", 65 + (i >> 8), i & 255),
+                0,
+                0,
+            )
+        }),
+        ("10,000 x 0.0.0.0/0 bounds 32/32", |i| {
+            pfx(i + 1, true, "0.0.0.0/0", 32, 32)
+        }),
+    ];
     for n in [100_000u32, 1_000_000] {
-        orf_commit_cost_of(n);
+        for (name, make) in &shapes {
+            orf_commit_cost_of(n, name, *make);
+        }
     }
 }
 
-fn orf_commit_cost_of(n: u32) {
+fn orf_commit_cost_of(n: u32, name: &str, make: fn(u32) -> OrfEntry) {
     let mut rib = new_rib(65000);
     rib.set_peer_asn(addr(PEER), 65001);
     rib.set_peer_orf_recv(addr(PEER), [true, false]);
@@ -387,9 +451,7 @@ fn orf_commit_cost_of(n: u32) {
             gateway: addr("10.9.9.9"),
         })
         .collect();
-    let t = std::time::Instant::now();
     rib.apply_redistribute_update(RedistributeUpdate::Full(routes));
-    eprintln!("setup of {n} routes: {:?}", t.elapsed());
     let mut rx = register_mp_peer(
         &mut rib,
         addr(PEER),
@@ -397,23 +459,9 @@ fn orf_commit_cost_of(n: u32) {
         addr("10.0.0.254"),
         HashSet::from([V4]),
     );
-    let entries: Vec<OrfEntry> = (0..10_000u32)
-        .map(|i| {
-            pfx(
-                i + 1,
-                true,
-                &format!("100.64.{}.{}/32", i >> 8, i & 255),
-                0,
-                0,
-            )
-        })
-        .collect();
+    let entries: Vec<OrfEntry> = (0..10_000u32).map(make).collect();
     let t = std::time::Instant::now();
     rib.orf_refresh(addr(PEER), &refresh(IMMEDIATE, Some(entries)), true);
-    eprintln!(
-        "ORF commit, {n} prefixes, 10000 entries, no match: {:?}",
-        t.elapsed()
-    );
-    // Keep the receiver alive until here.
+    eprintln!("ORF commit, {n} prefixes, {name}: {:?}", t.elapsed());
     let _ = recv_all(&mut rx);
 }
