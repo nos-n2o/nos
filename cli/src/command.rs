@@ -55,6 +55,10 @@ pub enum Command {
     ShowRouteSummary {
         table: String,
     },
+    /// `show segment-routing policy [table <t>]` (#2059).
+    ShowSrPolicies {
+        table: Option<String>,
+    },
     /// `show fdb [<domain>] [mac <mac>]` — one broadcast domain's forwarding
     /// database, or every domain's flat table, optionally for one MAC.
     ShowFdb {
@@ -481,6 +485,19 @@ mod tests {
                 query: RouteQuery::Table,
             }
         );
+    }
+
+    #[test]
+    fn show_segment_routing_policy_parses() {
+        for (line, table) in [
+            ("show segment-routing policy", None),
+            (
+                "show segment-routing policy table rt1",
+                Some("rt1".to_string()),
+            ),
+        ] {
+            assert_eq!(Command::parse(line), Command::ShowSrPolicies { table });
+        }
     }
 
     #[test]

@@ -327,6 +327,9 @@ fn lab() -> Lab {
                         ipv6_prefixes: 0,
                         sources: vec![],
                     }),
+                    RibRequest::GetSrPolicies => {
+                        RibEvent::SrPolicies(nos_proto::SrPolicies::default())
+                    }
                     _ => RibEvent::RoutesPage {
                         routes: Vec::new(),
                         next: None,
@@ -643,6 +646,9 @@ async fn every_show_command_runs_against_its_daemon() {
             "show ztp",
             "show ntp",
             "show sflow",
+            "show segment-routing policy",
+            "show segment-routing policy table rt1",
+            "show segment-routing policy table gone",
             "show qos",
             "show macsec",
             "show qos interface eth1",

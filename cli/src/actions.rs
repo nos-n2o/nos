@@ -403,6 +403,7 @@ async fn handle_text_action(
         | Resolved::ShowRoute { .. }
         | Resolved::ShowRouteTables
         | Resolved::ShowRouteSummary { .. }
+        | Resolved::ShowSrPolicies { .. }
         | Resolved::ShowFdb { .. }
         | Resolved::ShowMulticastSnooping { .. }
         | Resolved::ShowNeighbours { .. }
@@ -561,6 +562,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowMacsec { interface } => {
             show_macsec(watchdog_socket, interface.as_deref()).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowSrPolicies { table } => {
+            show_sr_policies(socket, watchdog_socket, table).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowQos { interface } => {
@@ -1036,6 +1041,30 @@ async fn show_route_summary(watchdog_socket: &Path, table: &str, out: &Output) {
     match rib_client::get_summary(&rib_socket).await {
         Ok(s) => emit_out(&s, "", out),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+/// `show segment-routing policy [table <t>]` (#2059): `table`, or every
+/// configured one.
+async fn show_sr_policies(config_socket: &Path, watchdog_socket: &Path, table: Option<String>) {
+    let tables = match table {
+        Some(t) => vec![t],
+        None => match client::fetch_running_config(config_socket).await {
+            Ok(cfg) => cfg.routing_tables.into_iter().map(|t| t.name).collect(),
+            Err(e) => {
+                eprintln!("error: {}", format::sanitize(&e.to_string()));
+                return;
+            }
+        },
+    };
+    for table in tables {
+        let Some(rib_socket) = resolve_rib(watchdog_socket, &table).await else {
+            continue;
+        };
+        match rib_client::get_sr_policies(&rib_socket).await {
+            Ok(p) => println!("{}", format::render_sr_policies(&table, &p)),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        }
     }
 }
 

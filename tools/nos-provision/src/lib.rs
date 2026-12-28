@@ -1383,6 +1383,27 @@ pub struct Args {
     #[arg(long)]
     pub srv6_clear: bool,
 
+    /// Segment routing (#2059): a segment list of `--routing-table`,
+    /// `<name>[/<usid block length>]=<kind>:<value>[,..]`, the kinds being
+    /// `prefix` (`<address>[@<algorithm>]`), `label`, `sid` and `usid`. The
+    /// `--sr-*` options of one run are the whole `segment-routing` section.
+    #[arg(long)]
+    pub sr_segment_list: Vec<String>,
+
+    /// An SR policy: `<name>,color=<n>,endpoint=<address>[,binding-sid=<n>]
+    /// [,drop][,path=<preference>:<list>*<weight>[+..]]
+    /// [,path=<preference>:@<algorithm>]`.
+    #[arg(long)]
+    pub sr_policy: Vec<String>,
+
+    /// `<colour>=<algorithm>`: a colour steered onto a flexible algorithm.
+    #[arg(long)]
+    pub sr_on_demand: Vec<String>,
+
+    /// Empties the `segment-routing` section of `--routing-table`.
+    #[arg(long)]
+    pub sr_clear: bool,
+
     /// Adds this address to `--vpn-table`'s loopback (`loopback-<vpn-table>`,
     /// ensured): a connected route in the VRF to export.
     #[arg(long)]
@@ -2931,6 +2952,112 @@ fn srv6_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         ConfigOp::RoutingTable(RoutingTableOp::SetSrv6Locators {
             name: args.routing_table.clone(),
             locators,
+        }),
+    ])
+}
+
+fn sr_list(spec: &str) -> anyhow::Result<nos_proto::schema::SrSegmentList> {
+    let (name, list) = spec
+        .split_once('=')
+        .context("expected <name>=<kind>:<value>,..")?;
+    let (name, block) = name
+        .split_once('/')
+        .map_or((name, None), |(n, b)| (n, Some(b)));
+    let mut segments = Vec::new();
+    for (seq, s) in (1u32..).map(|n| n * 10).zip(list.split(',')) {
+        let mut segment = nos_proto::schema::SrSegment {
+            seq,
+            ..Default::default()
+        };
+        match s.split_once(':').context("expected <kind>:<value>")? {
+            ("prefix", v) => {
+                let (p, a) = v.split_once('@').map_or((v, None), |(p, a)| (p, Some(a)));
+                segment.prefix = Some(p.parse()?);
+                segment.algorithm = a.map(str::parse).transpose()?;
+            }
+            ("label", v) => segment.label = Some(v.parse()?),
+            ("sid", v) => segment.sid = Some(v.parse()?),
+            ("usid", v) => segment.usid = Some(v.parse()?),
+            (kind, _) => anyhow::bail!("unknown segment kind {kind:?}"),
+        }
+        segments.push(segment);
+    }
+    Ok(nos_proto::schema::SrSegmentList {
+        name: name.to_string(),
+        segments,
+        usid_block_length: block.map(str::parse).transpose()?,
+    })
+}
+
+fn sr_policy(spec: &str) -> anyhow::Result<nos_proto::schema::SrPolicy> {
+    let mut words = spec.split(',');
+    let mut policy = nos_proto::schema::SrPolicy {
+        name: words.next().unwrap_or_default().to_string(),
+        ..Default::default()
+    };
+    for w in words {
+        match w.split_once('=') {
+            None if w == "drop" => policy.drop_upon_invalid = true,
+            Some(("color", v)) => policy.color = v.parse()?,
+            Some(("endpoint", v)) => policy.endpoint = Some(v.parse()?),
+            Some(("binding-sid", v)) => policy.binding_sid = Some(v.parse()?),
+            Some(("path", v)) => {
+                let (preference, v) = v.split_once(':').context("expected <preference>:..")?;
+                let mut path = nos_proto::schema::SrCandidatePath {
+                    preference: preference.parse()?,
+                    ..Default::default()
+                };
+                if let Some(a) = v.strip_prefix('@') {
+                    path.algorithm = Some(a.parse()?);
+                } else {
+                    for l in v.split('+') {
+                        let (name, weight) = l.split_once('*').unwrap_or((l, "1"));
+                        path.segment_lists.push(nos_proto::schema::SrWeightedList {
+                            name: name.to_string(),
+                            weight: weight.parse()?,
+                        });
+                    }
+                }
+                policy.candidate_paths.push(path);
+            }
+            _ => anyhow::bail!("unknown word {w:?}"),
+        }
+    }
+    Ok(policy)
+}
+
+/// `--sr-segment-list`, `--sr-policy`, `--sr-on-demand`: the whole
+/// `segment-routing` section of `--routing-table` (#2059).
+fn sr_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
+    let mut segment_routing = nos_proto::schema::TableSegmentRouting::default();
+    for s in &args.sr_segment_list {
+        let list = sr_list(s).with_context(|| format!("--sr-segment-list {s:?}"))?;
+        segment_routing.segment_lists.push(list);
+    }
+    for s in &args.sr_policy {
+        let policy = sr_policy(s).with_context(|| format!("--sr-policy {s:?}"))?;
+        segment_routing.policies.push(policy);
+    }
+    for s in &args.sr_on_demand {
+        let bad = || format!("--sr-on-demand {s:?}: expected <colour>=<algorithm>");
+        let (color, algorithm) = s.split_once('=').with_context(bad)?;
+        segment_routing
+            .on_demand
+            .push(nos_proto::schema::SrOnDemand {
+                color: color.parse().with_context(bad)?,
+                algorithm: algorithm.parse().with_context(bad)?,
+            });
+    }
+    if segment_routing == nos_proto::schema::TableSegmentRouting::default() && !args.sr_clear {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        ConfigOp::RoutingTable(RoutingTableOp::Ensure {
+            name: args.routing_table.clone(),
+        }),
+        ConfigOp::RoutingTable(RoutingTableOp::SetSegmentRouting {
+            name: args.routing_table.clone(),
+            segment_routing,
         }),
     ])
 }
@@ -5262,6 +5389,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     ops.extend(mcast_ops(args));
     ops.extend(l3vni_ops(args)?);
     ops.extend(srv6_ops(args)?);
+    ops.extend(sr_ops(args)?);
     ops.extend(vpn_ops(args));
     ops.extend(distance_ops(args));
     // After `--l3vni*`, which ensures the table.
@@ -7563,6 +7691,75 @@ mod tests {
             ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetEvpnExportPolicy { evpn_export_policy, .. })
                 if evpn_export_policy == "rt-only"
         )));
+    }
+
+    #[test]
+    fn sr_flags_build_the_whole_segment_routing_section() {
+        let section = |flags: &[&str]| {
+            let base = [
+                "nos-provision",
+                "--address=10.0.0.1/24",
+                "--asn=65001",
+                "--router-id=1.1.1.1",
+                "--remote-as=65002",
+                "--peer=10.0.0.2",
+            ];
+            let line: Vec<String> = [&base, flags]
+                .concat()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            // `Args` is too big for a test thread's stack.
+            let args = std::thread::Builder::new()
+                .stack_size(16 << 20)
+                .spawn(move || Args::try_parse_from(line).unwrap())
+                .unwrap()
+                .join()
+                .unwrap();
+            sr_ops(&args).map(|ops| match ops.last() {
+                Some(ConfigOp::RoutingTable(RoutingTableOp::SetSegmentRouting {
+                    segment_routing,
+                    ..
+                })) => Some(segment_routing.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!(section(&[]).unwrap(), None);
+        assert_eq!(
+            section(&["--sr-clear"]).unwrap(),
+            Some(nos_proto::schema::TableSegmentRouting::default())
+        );
+        let sr = section(&[
+            "--sr-segment-list",
+            "VIA-C=prefix:10.255.0.3,prefix:10.255.0.4@128,label:24001",
+            "--sr-segment-list",
+            "V6/48=usid:fc00:0:3::,sid:fc00:0:4:e064::",
+            "--sr-policy",
+            "GOLD,color=100,endpoint=10.255.0.4,binding-sid=15100,drop,path=200:VIA-C*3+V6,path=100:@128",
+            "--sr-on-demand",
+            "200=128",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(sr.segment_lists[0].segments[1].algorithm, Some(128));
+        assert_eq!(sr.segment_lists[0].segments[2].label, Some(24001));
+        assert_eq!(sr.segment_lists[1].usid_block_length, Some(48));
+        assert!(sr.segment_lists[1].segments[1].sid.is_some());
+        let gold = &sr.policies[0];
+        assert_eq!((gold.color, gold.binding_sid), (100, Some(15100)));
+        assert!(gold.drop_upon_invalid);
+        assert_eq!(gold.candidate_paths[0].segment_lists[0].weight, 3);
+        assert_eq!(gold.candidate_paths[0].segment_lists[1].weight, 1);
+        assert_eq!(gold.candidate_paths[1].algorithm, Some(128));
+        assert_eq!(sr.on_demand[0].color, 200);
+        for bad in [
+            ["--sr-segment-list", "A"],
+            ["--sr-segment-list", "A=mpls:1"],
+            ["--sr-policy", "A,colour=1"],
+            ["--sr-on-demand", "1"],
+        ] {
+            assert!(section(&bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

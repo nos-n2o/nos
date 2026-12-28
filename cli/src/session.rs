@@ -97,6 +97,10 @@ pub enum Resolved {
     ShowRouteSummary {
         table: String,
     },
+    /// `show segment-routing policy [table <t>]` (#2059).
+    ShowSrPolicies {
+        table: Option<String>,
+    },
     /// `show fdb [<domain>] [mac <mac>]` — data-plane, valid in any mode.
     ShowFdb {
         domain: Option<String>,
@@ -427,6 +431,7 @@ impl Resolved {
             | Resolved::ShowNtp
             | Resolved::ShowSflow
             | Resolved::ShowQos { .. }
+            | Resolved::ShowSrPolicies { .. }
             | Resolved::ShowMacsec { .. }
             | Resolved::ShowDhcpRelay
             | Resolved::ClearUdld { .. }
@@ -547,6 +552,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::CancelCommit => Resolved::CancelCommit,
         Command::ShowRoute { table, query } => Resolved::ShowRoute { table, query },
         Command::ShowRouteTables => Resolved::ShowRouteTables,
+        Command::ShowSrPolicies { table } => Resolved::ShowSrPolicies { table },
         Command::ShowRouteSummary { table } => Resolved::ShowRouteSummary { table },
         Command::ShowFdb { domain, mac } => Resolved::ShowFdb { domain, mac },
         Command::ShowMulticastSnooping { domain } => Resolved::ShowMulticastSnooping { domain },
@@ -767,6 +773,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowRoute { .. }
         | Command::ShowRouteTables
         | Command::ShowRouteSummary { .. }
+        | Command::ShowSrPolicies { .. }
         | Command::ShowFdb { .. }
         | Command::ShowMulticastSnooping { .. }
         | Command::ShowNeighbours { .. }
