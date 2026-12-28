@@ -837,14 +837,14 @@ pub async fn isis_ti_lfa(w: &mut World) -> anyhow::Result<()> {
     .await?;
     a.wait_state(SHOW_NEIGHBORS, 90, |v| up_count(v) == 2)
         .await?;
-    // The restart of the circuit took the direct route away: this one is new.
+    // The restart of the circuit took the backup away: this one is new.
     a.wait_pat(
         c_p2p,
         pat(
             "installed-labelled-route",
             &[
                 kv("prefix", &p4),
-                kv("gateway", &format!("{RLFA_RING_PREFIX}.1.2")),
+                kv("gateway", &e_addr),
                 kv("backup", "true"),
             ],
         ),
