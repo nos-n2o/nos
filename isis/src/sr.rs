@@ -18,8 +18,8 @@ use ipnet::IpNet;
 use nos_proto::schema::{FlexAlgorithm, FlexMetricType, IsisPrefixSid};
 use nos_proto::{
     IlmRoute, IlmSid, IsisAdjSidSummary, IsisFlexDefinition, IsisFlexSid, IsisLevel,
-    IsisPrefixSidSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop, Srv6LocatorSummary,
-    Srv6RouterSummary, Srv6SidSummary,
+    IsisLinkAttributes, IsisPrefixSidSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop,
+    Srv6LocatorSummary, Srv6RouterSummary, Srv6SidSummary,
 };
 use nos_spf::flex::{self, Fad};
 use tracing::debug;
@@ -61,6 +61,9 @@ pub struct SrDb {
     pub locators: Vec<(SystemId, Srv6Loc)>,
     /// Every End.X and LAN End.X SID: router, neighbour, SID.
     pub end_xs: Vec<(SystemId, LanId, EndX)>,
+    /// Every link with flexible-algorithm attributes: router, neighbour; one
+    /// entry when TLVs 22 and 222 say the same.
+    pub link_attrs: Vec<(SystemId, LanId, flex::LinkAttrs)>,
 }
 
 /// The Prefix-SIDs that hold: `(prefix, algorithm)` to the winning
@@ -159,6 +162,10 @@ impl SrDb {
             let end_xs = packet::end_xs(&x.sub_tlvs);
             self.end_xs
                 .extend(end_xs.into_iter().map(|e| (from, x.neighbor, e)));
+            let link = (from, x.neighbor, packet::link_attrs(&x.sub_tlvs));
+            if !link.2.is_empty() && !self.link_attrs.contains(&link) {
+                self.link_attrs.push(link);
+            }
             let sids = packet::adj_sids(&x.sub_tlvs);
             if !sids.is_empty() {
                 let own = self.adj_sids.entry(from).or_default();
@@ -529,6 +536,16 @@ pub fn summary(dbs: &[SrDb; 2], winners: &[BTreeMap<u8, SystemId>; 2]) -> IsisSr
                 sid: x.sid,
             });
         }
+        out.link_attributes
+            .extend(db.link_attrs.iter().map(|(s, n, a)| IsisLinkAttributes {
+                system_id: s.to_string(),
+                level,
+                neighbor: n.to_string(),
+                admin_groups: flex::words_to_groups(&a.admin_groups),
+                te_metric: a.te_metric,
+                min_delay_us: a.delay.map(|d| d.0),
+                max_delay_us: a.delay.map(|d| d.1),
+            }));
         let mut seen = BTreeSet::new();
         for ((_, p, algorithm), ads) in &db.prefix_sids {
             for (s, sid) in ads {
@@ -677,6 +694,11 @@ mod tests {
             neighbor: None,
             sid: SidLabel::Label(24000),
         };
+        let attrs = packet::encode_link_attrs(&flex::LinkAttrs {
+            admin_groups: vec![0b10],
+            te_metric: Some(3),
+            delay: Some((7, 9)),
+        });
         let db = lsdb(vec![
             (
                 2,
@@ -715,8 +737,20 @@ mod tests {
                             pseudonode: 0,
                         },
                         metric: 10,
-                        sub_tlvs: adj.encode(),
+                        sub_tlvs: [adj.encode(), attrs.clone()].concat(),
                     }]),
+                    // The same link in the other topology is one entry.
+                    Tlv::MtIsReach(
+                        MT_IPV6,
+                        vec![IsReach {
+                            neighbor: LanId {
+                                system_id: sid(1),
+                                pseudonode: 0,
+                            },
+                            metric: 10,
+                            sub_tlvs: attrs,
+                        }],
+                    ),
                 ],
             ),
             (3, vec![cap(cap_flag::D, 30000, 10)]),
@@ -745,6 +779,23 @@ mod tests {
         assert_eq!(sr.label_in(sid(2), SidLabel::Index(8000)), None);
         assert_eq!(sr.label_in(sid(3), SidLabel::Index(5)), None);
         assert_eq!(sr.label_in(sid(3), SidLabel::Label(77)), Some(77));
+        let s = summary(&[sr, SrDb::default()], &Default::default());
+        assert_eq!(
+            s.link_attributes,
+            [IsisLinkAttributes {
+                system_id: sid(2).to_string(),
+                level: IsisLevel::L1,
+                neighbor: LanId {
+                    system_id: sid(1),
+                    pseudonode: 0
+                }
+                .to_string(),
+                admin_groups: vec![1],
+                te_metric: Some(3),
+                min_delay_us: Some(7),
+                max_delay_us: Some(9),
+            }]
+        );
     }
 
     fn with(ads: &[(&str, u8, PrefixSid)]) -> SrDb {

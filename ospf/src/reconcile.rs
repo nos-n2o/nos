@@ -234,6 +234,8 @@ struct Wanted {
     flex_attrs: HashMap<String, crate::lsa::LinkAttrs>,
     /// Attach points whose profile has shared risk link groups (#2060).
     srlg: HashMap<String, Vec<u32>>,
+    /// The attach points with `delay-measurement`.
+    measured: HashSet<String>,
     /// Attach points whose profile has `oob-resync` on.
     oob_wants: HashSet<String>,
     desired_stubs: HashMap<Ipv4Addr, Vec<(Ipv4Net, u16)>>,
@@ -272,6 +274,7 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         bfd_wants,
         flex_attrs,
         srlg,
+        measured,
         oob_wants,
         ..
     } = d;
@@ -349,6 +352,9 @@ async fn resolve_subinterface_links(env: &Env<'_>, d: &mut Wanted, pc: &ProfileC
         let attrs = link_attrs(profile);
         if !attrs.is_empty() {
             flex_attrs.insert(link_name.clone(), attrs);
+        }
+        if profile.delay_measurement {
+            measured.insert(link_name.clone());
         }
         if !profile.srlg.is_empty() {
             srlg.insert(link_name.clone(), profile.srlg.clone());
@@ -436,6 +442,7 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         bfd_wants,
         flex_attrs,
         srlg,
+        measured,
         oob_wants,
         ..
     } = d;
@@ -512,6 +519,9 @@ async fn resolve_broadcast_domain_links(env: &Env<'_>, d: &mut Wanted, pc: &Prof
         let attrs = link_attrs(profile);
         if !attrs.is_empty() {
             flex_attrs.insert(link_name.clone(), attrs);
+        }
+        if profile.delay_measurement {
+            measured.insert(link_name.clone());
         }
         if !profile.srlg.is_empty() {
             srlg.insert(link_name.clone(), profile.srlg.clone());
@@ -651,6 +661,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         bfd_wants: HashMap::new(),
         flex_attrs: HashMap::new(),
         srlg: HashMap::new(),
+        measured: HashSet::new(),
         oob_wants: HashSet::new(),
         desired_stubs: HashMap::new(),
     };
@@ -720,11 +731,13 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         bfd_wants,
         flex_attrs,
         srlg,
+        measured,
         oob_wants,
         desired_stubs,
     } = wanted;
     links.set_bfd(bfd_wants);
     links.set_srlg(srlg);
+    links.delays.measure(measured);
     links.set_flex(
         if own.segment_routing.enabled {
             own.segment_routing.flex_algorithms.clone()
@@ -1879,7 +1892,7 @@ fn link_attrs(p: &nos_proto::OspfProfile) -> crate::lsa::LinkAttrs {
     crate::lsa::LinkAttrs {
         admin_groups: crate::lsa::groups_to_words(&p.admin_groups),
         te_metric: p.te_metric,
-        delay: p.delay,
+        delay: p.delay.map(|d| (d, d)),
     }
 }
 
@@ -1956,7 +1969,7 @@ mod segment_routing_tests {
         let a = super::link_attrs(&p);
         assert_eq!(
             (a.admin_groups, a.te_metric, a.delay),
-            (vec![0b1010], Some(9), Some(100))
+            (vec![0b1010], Some(9), Some((100, 100)))
         );
         assert!(super::link_attrs(&nos_proto::OspfProfile::default()).is_empty());
     }

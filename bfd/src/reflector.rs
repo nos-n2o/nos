@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use nos_daemon::ratelimit::Bucket;
 use nos_proto::{Config, ReflectorDiscards, ReflectorView};
 
 use crate::auth::AuthKey;
@@ -21,31 +22,6 @@ use tracing::debug;
 pub const RATE_PPS: u64 = 10_000;
 /// Packets a quiet reflector accepts back to back.
 pub const BURST: u64 = 2_000;
-
-/// A token bucket, pure: `now` is an argument.
-#[derive(Debug)]
-struct Bucket {
-    tokens: u64,
-    last: Instant,
-}
-
-impl Bucket {
-    fn take(&mut self, now: Instant) -> bool {
-        let us =
-            u64::try_from(now.saturating_duration_since(self.last).as_micros()).unwrap_or(u64::MAX);
-        let add = us.saturating_mul(RATE_PPS) / 1_000_000;
-        if add > 0 {
-            // Keep the remainder: only advance by the time the tokens paid for.
-            self.last += Duration::from_micros(add * 1_000_000 / RATE_PPS);
-            self.tokens = (self.tokens + add).min(BURST);
-        }
-        if self.tokens == 0 {
-            return false;
-        }
-        self.tokens -= 1;
-        true
-    }
-}
 
 const REASONS: usize = 9;
 
@@ -77,10 +53,7 @@ impl Default for Reflector {
     fn default() -> Self {
         Reflector {
             policy: Mutex::default(),
-            bucket: Mutex::new(Bucket {
-                tokens: BURST,
-                last: Instant::now(),
-            }),
+            bucket: Mutex::new(Bucket::new(RATE_PPS, BURST, Instant::now())),
             received: AtomicU64::new(0),
             replied: AtomicU64::new(0),
             discarded: Default::default(),

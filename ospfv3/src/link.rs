@@ -2663,6 +2663,8 @@ pub struct LinkManager {
     /// labels, each flexible algorithm's FAD router last logged, and the SR
     /// capabilities last logged per router (#1815).
     sr: std::sync::Mutex<crate::sr::SrSettings>,
+    /// The measured delays that replace the ones in `sr` (`sr_settings`).
+    pub delays: nos_daemon::stamp_client::LinkDelays,
     /// The `SRv6` locators this instance advertises (`set_srv6`, every resync, #2029),
     /// and the Locator TLVs already announced as milestones (`note_srv6`).
     srv6: std::sync::Mutex<Vec<nos_proto::Srv6Locator>>,
@@ -3141,6 +3143,7 @@ impl LinkManager {
             active_ranges: std::sync::Mutex::new(HashMap::new()),
             max_metric: std::sync::Mutex::new(MaxMetric::default()),
             sr: std::sync::Mutex::new(crate::sr::SrSettings::default()),
+            delays: nos_daemon::stamp_client::LinkDelays::default(),
             srv6: std::sync::Mutex::new(Vec::new()),
             srv6_seen: std::sync::Mutex::new(HashSet::new()),
             srv6_end_x_bad: std::sync::Mutex::new(BTreeSet::new()),
@@ -8771,7 +8774,26 @@ pub(crate) mod tests {
             m.reconcile(vec![wired_link(n, NetworkType::PointToPoint)], lb, id(n))
                 .await;
         }
+        // A measured delay (#2065): no configured one, so it is the only attribute.
+        b.delays.measure(HashSet::from(["link-2".into()]));
+        b.delays.snapshot(vec![nos_proto::LinkDelay {
+            interface: "link-2".into(),
+            state: nos_proto::LinkDelayState::Valid { min: 7, max: 9 },
+            hold_time_secs: 120,
+        }]);
         settle(60).await;
+        assert_eq!(
+            a.sr_summary().await.link_attributes,
+            [nos_proto::SrLinkAttributes {
+                router: id(2),
+                link_id: id(1),
+                local: "2".into(),
+                admin_groups: vec![],
+                te_metric: None,
+                min_delay_us: Some(7),
+                max_delay_us: Some(9),
+            }]
+        );
         let routes = a.compute_routes().await;
         let far = routes
             .iter()

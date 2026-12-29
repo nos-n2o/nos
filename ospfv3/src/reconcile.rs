@@ -620,6 +620,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
     // The RFC 8920 ASLA content of each attach point's profile (#1815).
     let mut flex_attrs: HashMap<String, nos_ospf_common::sr::LinkAttrs> = HashMap::new();
     let mut srlg: HashMap<String, Vec<u32>> = HashMap::new();
+    let mut measured = HashSet::new();
     for area in &own.areas {
         info!(instance = %instance,
             area = %area.area_id,
@@ -639,12 +640,15 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
             let attrs = nos_ospf_common::sr::LinkAttrs {
                 admin_groups: nos_ospf_common::sr::groups_to_words(&profile.admin_groups),
                 te_metric: profile.te_metric,
-                delay: profile.delay,
+                delay: profile.delay.map(|d| (d, d)),
             };
             if !profile.srlg.is_empty() {
                 for name in &interfaces {
                     srlg.insert(name.clone(), profile.srlg.clone());
                 }
+            }
+            if profile.delay_measurement {
+                measured.extend(interfaces.iter().cloned());
             }
             if !attrs.is_empty() {
                 for name in &interfaces {
@@ -702,6 +706,7 @@ async fn resync(ctx: &mut Ctx, state: &mut State) -> bool {
         desired_loopback_prefixes,
     } = wanted;
     links.set_bfd(bfd_wants);
+    links.delays.measure(measured);
     links.set_sr(sr_settings(own, flex_attrs, srlg));
     links.set_srv6(
         cfg.routing_tables

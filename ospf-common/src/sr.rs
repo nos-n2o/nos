@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
-use nos_spf::flex::{bytes_words, delay_value, min_delay, words_bytes};
+use nos_spf::flex::{bytes_words, delay_value, delays, words_bytes};
 pub use nos_spf::flex::{
     groups_to_words, words_to_groups, Fad, LinkAttrs, FAD_METRIC_DELAY, FAD_METRIC_IGP,
     FAD_METRIC_TE,
@@ -282,7 +282,7 @@ pub fn decode_aslas(d: Dialect, sub_tlvs: &[u8]) -> LinkAttrs {
                 SUBSUB_TE_METRIC if sv.len() == 4 && out.te_metric.is_none() => {
                     out.te_metric = u32_at(sv);
                 }
-                SUBSUB_MIN_MAX_DELAY => out.delay = out.delay.or(min_delay(sv)),
+                SUBSUB_MIN_MAX_DELAY => out.delay = out.delay.or(delays(sv)),
                 _ => {}
             }
         }
@@ -560,7 +560,7 @@ mod tests {
         let l = LinkAttrs {
             admin_groups: vec![3],
             te_metric: Some(9),
-            delay: Some(5),
+            delay: Some((5, 5)),
         };
         assert_eq!(encode_asla(V3, &l)[..2], [0, 11]);
         assert_eq!(decode_aslas(V3, &encode_asla(V3, &l)), l);
@@ -649,14 +649,14 @@ mod tests {
         let mut v = encode_asla(
             V2,
             &LinkAttrs {
-                delay: Some(5),
+                delay: Some((5, 5)),
                 ..LinkAttrs::default()
             },
         );
         // Sub-TLV header 4, masks 8, sub-sub-TLV header 4: the A bit octet.
         assert_eq!(v[16], 0);
         v[16] = 0x80;
-        assert_eq!(decode_aslas(V2, &v).delay, Some(5));
+        assert_eq!(decode_aslas(V2, &v).delay, Some((5, 5)));
     }
 
     #[test]

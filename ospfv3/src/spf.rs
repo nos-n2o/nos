@@ -4128,7 +4128,7 @@ mod tests {
                 }
                 if !bare.contains(&dir) {
                     let a = LinkAttrs {
-                        delay: Some(500),
+                        delay: Some((500, 500)),
                         te_metric: Some(7),
                         ..LinkAttrs::default()
                     };

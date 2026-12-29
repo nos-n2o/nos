@@ -42,7 +42,13 @@ impl LinkManager {
     }
 
     pub(super) fn sr_settings(&self) -> SrSettings {
-        self.sr.lock().unwrap().clone()
+        let mut s = self.sr.lock().unwrap().clone();
+        if s.enabled() {
+            for (link, d) in self.delays.valid() {
+                s.link_attrs.entry(link).or_default().delay = Some(d);
+            }
+        }
+        s
     }
 
     /// SR is configured and the extended LSAs it rides on are originated.

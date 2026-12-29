@@ -300,6 +300,8 @@ pub struct SrDb {
     pub fads: HashMap<Ipv4Addr, Vec<Fad>>,
     /// `(router, interface id)` to its flexible-algorithm ASLA (RFC 8920).
     pub link_attrs: HashMap<(Ipv4Addr, u32), LinkAttrs>,
+    /// The neighbour (on a transit link: the DR) of each link in `link_attrs`.
+    pub link_neighbors: HashMap<(Ipv4Addr, u32), Ipv4Addr>,
     /// Router to the Adj-SIDs it advertises, each with its link's neighbour
     /// interface id and neighbour (on a transit link: the DR's).
     pub adj_sids: HashMap<Ipv4Addr, Vec<(u32, Ipv4Addr, AdjSid)>>,
@@ -360,7 +362,9 @@ impl SrDb {
                         );
                         let attrs = sr::decode_aslas(V3, &link.sub_tlvs);
                         if !attrs.is_empty() {
-                            db.link_attrs.insert((router, link.interface_id), attrs);
+                            let key = (router, link.interface_id);
+                            db.link_attrs.insert(key, attrs);
+                            db.link_neighbors.insert(key, link.neighbor_router_id);
                         }
                         for sid in sr::decode_adj_sids(V3, &link.sub_tlvs) {
                             db.adj_sids.entry(router).or_default().push((
@@ -898,6 +902,20 @@ pub fn summary<S: std::hash::BuildHasher>(
                     winning: winners.get(&f.algorithm) == Some(&router),
                 }));
         }
+        out.link_attributes
+            .extend(
+                db.link_attrs
+                    .iter()
+                    .map(|(key, a)| nos_proto::SrLinkAttributes {
+                        router: key.0,
+                        link_id: db.link_neighbors.get(key).copied().unwrap_or(key.0),
+                        local: key.1.to_string(),
+                        admin_groups: sr::words_to_groups(&a.admin_groups),
+                        te_metric: a.te_metric,
+                        min_delay_us: a.delay.map(|d| d.0),
+                        max_delay_us: a.delay.map(|d| d.1),
+                    }),
+            );
         for (&router, sids) in &db.adj_sids {
             out.adj_sids.extend(
                 sids.iter()
@@ -933,6 +951,8 @@ pub fn summary<S: std::hash::BuildHasher>(
         .sort_by_key(|s| (s.router, s.prefix, s.prefix_len));
     out.prefix_sids.dedup();
     out.adj_sids.sort_by_key(|s| (s.router, s.link_id, s.label));
+    out.link_attributes.sort();
+    out.link_attributes.dedup();
     out.adj_sids.dedup();
     out
 }

@@ -850,7 +850,7 @@ pub fn link_attrs(sub: &[u8]) -> LinkAttrs {
                 (sr::ATTR_TE_METRIC, &[a, b, c]) => {
                     out.te_metric = out.te_metric.or(Some(u32::from_be_bytes([0, a, b, c])));
                 }
-                (sr::ATTR_MIN_MAX_DELAY, _) => out.delay = out.delay.or(flex::min_delay(v)),
+                (sr::ATTR_MIN_MAX_DELAY, _) => out.delay = out.delay.or(flex::delays(v)),
                 _ => {}
             }
         }
@@ -2709,7 +2709,7 @@ mod tests {
         let a = LinkAttrs {
             admin_groups: vec![0b1010],
             te_metric: Some(0x01_0203),
-            delay: Some(500),
+            delay: Some((500, 500)),
         };
         let wire = encode_link_attrs(&a);
         assert_eq!(
@@ -2762,7 +2762,7 @@ mod tests {
         let delay = [34u8, 8, 0x80, 0, 0, 9, 0, 0, 0, 9];
         let got = link_attrs(&asla(x, &[&groups[..], &delay].concat()));
         assert_eq!(got.admin_groups, [1, 4]);
-        assert_eq!(got.delay, Some(9));
+        assert_eq!(got.delay, Some((9, 9)));
         // Bad lengths of each attribute.
         let bad = [
             3u8, 3, 0, 0, 1, 14, 2, 0, 1, 18, 4, 0, 0, 0, 1, 34, 4, 0, 0, 0, 1,
