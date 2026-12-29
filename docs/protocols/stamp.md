@@ -125,6 +125,7 @@ Each change floods the network and starts an SPF run on every router. So `nos-st
 - RFC 8762 only: no RFC 8972 TLV is read. The reflector copies extra octets and the session identifier back.
 - Two-way delay only. A path with 20 ms one way and 0 ms back shows as 10 ms in both directions.
 - Software time stamps, NTP format. Expect tens of microseconds of noise, more on a busy router.
+- The first interval after a link comes up has the ARP or neighbour discovery wait in it: its average and maximum can be large, and the delay alarm can go on for one interval. The minimum is good.
 - Loss is round-trip loss: it does not say which direction lost the packet.
 - One delay per interface. On a LAN it is the delay to the one neighbour that is configured.
 - No session on a VLAN interface of a broadcast domain, no measurement of one member of a port aggregate, of a label stack or of an SRv6 path.

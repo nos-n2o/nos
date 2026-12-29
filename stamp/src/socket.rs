@@ -75,7 +75,9 @@ fn local(s: &Socket) -> io::Result<SocketAddr> {
 
 /// A connected sender socket on `device`. The source address is the one the
 /// kernel picks for the destination: from a wildcard socket in a VRF a packet
-/// could leave with the source 0.0.0.0, so it is bound explicitly.
+/// could leave with the source 0.0.0.0, so it is bound explicitly. An IPv4
+/// connect also works on a device that has no address yet, with that source:
+/// an error here, the caller tries again.
 fn sender(device: &str, spec: &Spec) -> io::Result<UdpSocket> {
     let port = spec.profile.port;
     let to: SocketAddr = match spec.destination {
@@ -92,6 +94,9 @@ fn sender(device: &str, spec: &Spec) -> io::Result<UdpSocket> {
     let probe = open(device, to.is_ipv6(), spec.profile.dscp)?;
     probe.connect(&to.into())?;
     let mut from = local(&probe)?;
+    if from.ip().is_unspecified() {
+        return Err(io::ErrorKind::AddrNotAvailable.into());
+    }
     from.set_port(0); // the kernel picks a random one
     let s = open(device, to.is_ipv6(), spec.profile.dscp)?;
     s.bind(&from.into())?;
@@ -159,7 +164,7 @@ fn log_notes(session: &Session, notes: Vec<Note>) {
                 value,
                 threshold,
             } => {
-                warn!(session = %name, kind, value, threshold, evt = "stamp-threshold-exceeded", "stamp threshold exceeded");
+                warn!(session = %name, kind = %kind, value, threshold, evt = "stamp-threshold-exceeded", "stamp threshold exceeded");
             }
             Note::Alarm {
                 kind,
@@ -167,7 +172,7 @@ fn log_notes(session: &Session, notes: Vec<Note>) {
                 threshold,
                 ..
             } => {
-                info!(session = %name, kind, value, threshold, evt = "stamp-threshold-cleared", "stamp threshold cleared");
+                info!(session = %name, kind = %kind, value, threshold, evt = "stamp-threshold-cleared", "stamp threshold cleared");
             }
             Note::Advertise(LinkDelayState::Valid { min, max }) => {
                 info!(session = %name, interface = %interface, min_us = min, max_us = max, evt = "stamp-link-delay-advertised", "stamp link delay advertised");
