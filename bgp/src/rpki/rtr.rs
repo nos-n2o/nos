@@ -484,20 +484,7 @@ pub async fn run(
     status: SharedStatus,
     out: watch::Sender<RpkiData>,
 ) {
-    // Data taken over from an earlier client expires too.
-    let seeded = *out.borrow() != RpkiData::default();
-    let mut client = Client {
-        answered: vec![None; caches.len()],
-        caches,
-        auths,
-        vrf,
-        status,
-        out,
-        source: None,
-        intervals: Intervals::default(),
-        data_at: seeded.then(Instant::now),
-    };
-    client.run().await;
+    Client::new(caches, auths, vrf, status, out).run().await;
 }
 
 struct Client {
@@ -527,6 +514,28 @@ struct Work {
 }
 
 impl Client {
+    fn new(
+        caches: Vec<RpkiCache>,
+        auths: HashMap<SocketAddr, ResolvedAuth>,
+        vrf: Option<String>,
+        status: SharedStatus,
+        out: watch::Sender<RpkiData>,
+    ) -> Self {
+        // Data taken over from an earlier client expires too.
+        let seeded = *out.borrow() != RpkiData::default();
+        Self {
+            answered: vec![None; caches.len()],
+            caches,
+            auths,
+            vrf,
+            status,
+            out,
+            source: None,
+            intervals: Intervals::default(),
+            data_at: seeded.then(Instant::now),
+        }
+    }
+
     async fn run(&mut self) {
         loop {
             for i in 0..self.caches.len() {

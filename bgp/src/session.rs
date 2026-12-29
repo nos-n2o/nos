@@ -3819,6 +3819,9 @@ mod tests {
             None,
         )]);
         assert_eq!(reapply(&a, &list), (false, Some(Reapply::Export)));
+        let mut reject = a.clone();
+        reject.aspa_reject_invalid = true;
+        assert_eq!(reapply(&a, &reject), (false, Some(Reapply::Export)));
         let mut cap = a.clone();
         cap.orf_send = true;
         assert!(reapply(&a, &cap).0, "the OPEN changed: restart");

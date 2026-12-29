@@ -43,6 +43,7 @@ mod policy;
 mod propagation;
 mod reexport;
 mod retain;
+mod rpki;
 mod rpl_path;
 mod rtc;
 mod stats;
