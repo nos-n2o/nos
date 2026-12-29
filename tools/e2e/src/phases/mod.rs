@@ -47,6 +47,7 @@ mod sflow;
 mod srv6;
 mod srv6_usid;
 mod ssh;
+mod stamp;
 mod stp_interop;
 mod syslog_dns;
 mod thirdparty;
@@ -323,6 +324,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ospf-ti-lfa" => ospf_sr_lfa::ospf_ti_lfa(w).await,
         "ospfv3-ti-lfa" => ospf_sr_lfa::ospfv3_ti_lfa(w).await,
         "ospf-flex-algo" => ospf_sr_lfa::ospf_flex_algo(w).await,
+        "stamp" => stamp::stamp(w).await,
         "sr-policy" => ospf_sr_lfa::sr_policy(w).await,
         "ospfv3-sr" => ospf_sr_lfa::ospfv3_sr(w).await,
         "pam" => pam::pam(w).await,
@@ -598,6 +600,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "ospf-flex-algo",
             "sr-policy",
             "ospfv3-sr",
+            "stamp",
         ],
         "ospf-v3-core" => &[
             "up",
@@ -1011,6 +1014,7 @@ pub const ALL: &[&str] = &[
     "ospf-flex-algo",
     "sr-policy",
     "ospfv3-sr",
+    "stamp",
     "pki",
     "aaa",
     "pki-rotation",

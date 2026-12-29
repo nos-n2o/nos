@@ -2741,7 +2741,7 @@ mod tests {
                 }
                 if !bare.contains(&dir) {
                     let slow = dir.0 == 3 || dir.1 == 3;
-                    attrs.delay = Some(if slow { 5000 } else { 500 });
+                    attrs.delay = Some(if slow { (5000, 5000) } else { (500, 500) });
                     attrs.te_metric = Some(if slow { 50 } else { 7 });
                 }
             };

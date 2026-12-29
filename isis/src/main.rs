@@ -136,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
         shutdown_rx.clone(),
     ));
     let engine_task = tokio::spawn(instance::run(inst.clone(), shutdown_rx.clone()));
+    let delay_task = inst.delays.spawn(args.watchdog_socket.clone());
     let bfd_task = nos_daemon::bfd_client::spawn(
         args.watchdog_socket.clone(),
         std::sync::Arc::new(inst.clone()),
@@ -168,6 +169,7 @@ async fn main() -> anyhow::Result<()> {
     engine_task.abort();
     push_task.abort();
     bfd_task.abort();
+    delay_task.abort();
     info!(instance = %args.instance, "shutting down");
     Ok(())
 }

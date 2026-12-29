@@ -126,6 +126,10 @@ pub enum Resolved {
     ShowMacsec {
         interface: Option<String>,
     },
+    ShowStampSessions {
+        name: Option<String>,
+    },
+    ShowStampReflector,
     ShowDhcpRelay,
     ClearUdld {
         interface: String,
@@ -433,6 +437,8 @@ impl Resolved {
             | Resolved::ShowQos { .. }
             | Resolved::ShowSrPolicies { .. }
             | Resolved::ShowMacsec { .. }
+            | Resolved::ShowStampSessions { .. }
+            | Resolved::ShowStampReflector
             | Resolved::ShowDhcpRelay
             | Resolved::ClearUdld { .. }
             | Resolved::ShowInterface { .. }
@@ -565,6 +571,8 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowSflow => Resolved::ShowSflow,
         Command::ShowQos { interface } => Resolved::ShowQos { interface },
         Command::ShowMacsec { interface } => Resolved::ShowMacsec { interface },
+        Command::ShowStampSessions { name } => Resolved::ShowStampSessions { name },
+        Command::ShowStampReflector => Resolved::ShowStampReflector,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
         Command::ClearUdld { interface } => Resolved::ClearUdld { interface },
         Command::ClearFdb {
@@ -788,6 +796,8 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowSflow
         | Command::ShowQos { .. }
         | Command::ShowMacsec { .. }
+        | Command::ShowStampSessions { .. }
+        | Command::ShowStampReflector
         | Command::ShowDhcpRelay
         | Command::ClearUdld { .. }
         | Command::ShowInterface { .. }

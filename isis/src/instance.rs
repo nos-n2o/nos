@@ -3,10 +3,12 @@
 //! publishes the routes for `rib_push_client`. Circuit tasks feed the engine
 //! through `EngineHandle`; this task reads the circuits' state from `Shared`.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use nos_daemon::stamp_client::LinkDelays;
 use nos_proto::schema::IsisRestartMode;
 use nos_proto::IsisLevel;
 use tokio::sync::watch;
@@ -78,6 +80,8 @@ pub struct Instance {
     pub table: watch::Sender<Option<String>>,
     /// The `bfd-profile` per circuit (RFC 6213).
     pub bfd: BfdWants,
+    /// The measured link delays (`<interface>.<tag>`).
+    pub delays: LinkDelays,
 }
 
 impl Instance {
@@ -90,14 +94,21 @@ impl Instance {
             routes: watch::channel(None).0,
             table: watch::channel(None).0,
             bfd: BfdWants::default(),
+            delays: LinkDelays::default(),
         }
     }
 }
 
 /// What our LSPs and the SPF depend on, read from the circuits.
 #[must_use]
-pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
+pub fn build_info(shared: &Shared, engine: &Engine, delays: &LinkDelays) -> Option<OwnInfo> {
     let cfg = engine.cfg.clone()?;
+    // By circuit name: tag 0 is the bare interface.
+    let measured: BTreeMap<String, (u32, u32)> = delays
+        .valid()
+        .into_iter()
+        .map(|(l, d)| (l.strip_suffix(".0").unwrap_or(&l).to_string(), d))
+        .collect();
     let mut circuits = Vec::new();
     let mut lsp_size = usize::MAX;
     for c in shared.lock().unwrap().values() {
@@ -137,7 +148,8 @@ pub fn build_info(shared: &Shared, engine: &Engine) -> Option<OwnInfo> {
             lsp_size = lsp_size.min(usize::try_from(c.mtu).unwrap_or(1500).saturating_sub(3));
         }
         adjacencies.sort_by_key(|a| (a.level, a.system_id));
-        let (attrs, srlg) = cfg.links.get(&spec.name).cloned().unwrap_or_default();
+        let (mut attrs, srlg) = cfg.links.get(&spec.name).cloned().unwrap_or_default();
+        attrs.delay = measured.get(&spec.name).copied().or(attrs.delay);
         circuits.push(CircuitInfo {
             name: spec.name.clone(),
             ifindex: c.ifindex,
@@ -258,7 +270,7 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
         let now = Instant::now();
         let info = {
             let e = inst.engine.lock();
-            build_info(&inst.shared, &e)
+            build_info(&inst.shared, &e, &inst.delays)
         };
         let Some(info) = info else {
             last = None;
@@ -374,7 +386,7 @@ mod tests {
     #[test]
     fn build_info_needs_a_config_and_skips_down_circuits() {
         let inst = Instance::new(Timers::default());
-        assert!(build_info(&inst.shared, &inst.engine.lock()).is_none());
+        assert!(build_info(&inst.shared, &inst.engine.lock(), &inst.delays).is_none());
         inst.engine.lock().set_config(Some(cfg()), Instant::now());
         {
             let mut s = inst.shared.lock().unwrap();
@@ -382,7 +394,7 @@ mod tests {
             s.insert("eth1".into(), circuit("eth1", true, true, 9000));
             s.insert("eth3".into(), circuit("eth3", false, false, 1500));
         }
-        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
         let names: Vec<_> = info.circuits.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["eth1", "eth2"]);
         assert_eq!(info.lsp_size, 1497);
@@ -390,7 +402,7 @@ mod tests {
         assert_eq!(info.circuits[0].circuit_id, 1);
         // Passive links do not bound the LSP size: with only one, the default.
         inst.shared.lock().unwrap().remove("eth2");
-        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
         assert_eq!(info.lsp_size, DEFAULT_LSP_SIZE);
     }
 
@@ -510,7 +522,7 @@ mod tests {
         adj.on_p2p_iih(now, [2, 0, 0, 0, 0, 2], &hello(true));
         c.adj = Some(adj);
         inst.shared.lock().unwrap().insert("eth1".into(), c);
-        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
         assert!(info.overload, "starting");
         assert!(info.circuits[0].adjacencies.is_empty(), "SA");
         inst.shared
@@ -522,7 +534,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .on_p2p_iih(now, [2, 0, 0, 0, 0, 2], &hello(false));
-        let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+        let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
         assert_eq!(info.circuits[0].adjacencies.len(), 1);
         assert_eq!(info.circuits[0].adjacencies[0].adj_sid, [None, None]);
         assert!(info.sr.is_none());
@@ -535,13 +547,24 @@ mod tests {
         sr.lfa = true;
         inst.engine.lock().set_config(Some(sr), now);
         for _ in 0..2 {
-            let info = build_info(&inst.shared, &inst.engine.lock()).unwrap();
+            let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
             assert_eq!(
                 info.circuits[0].adjacencies[0].adj_sid,
                 [Some(24000), Some(24001)]
             );
             assert!(info.sr.is_some() && info.lfa && !info.remote_lfa);
+            assert_eq!(info.circuits[0].attrs.delay, None);
         }
+        // The config says `eth1.0`, the circuit is `eth1` (#2065).
+        inst.delays
+            .measure(std::collections::HashSet::from(["eth1.0".into()]));
+        inst.delays.snapshot(vec![nos_proto::LinkDelay {
+            interface: "eth1.0".into(),
+            state: nos_proto::LinkDelayState::Valid { min: 7, max: 9 },
+            hold_time_secs: 120,
+        }]);
+        let info = build_info(&inst.shared, &inst.engine.lock(), &inst.delays).unwrap();
+        assert_eq!(info.circuits[0].attrs.delay, Some((7, 9)));
     }
 
     #[tokio::test]

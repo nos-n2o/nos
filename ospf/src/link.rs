@@ -1111,6 +1111,8 @@ pub struct LinkManager {
     /// Each attach point's ASLA link attributes (`set_flex`, every resync);
     /// like `bfd`, never part of `LinkConfig`, so a change restarts no link.
     flex_attrs: std::sync::Mutex<HashMap<String, lsa::LinkAttrs>>,
+    /// The measured delays that replace the ones in `flex_attrs`.
+    pub delays: nos_daemon::stamp_client::LinkDelays,
     /// Each attach point's shared risk link groups (`set_srlg`, every resync).
     srlg: std::sync::Mutex<HashMap<String, Vec<u32>>>,
     /// The FAD router each flexible algorithm last took part with, for the
@@ -1281,6 +1283,7 @@ impl LinkManager {
             ti_lfa: std::sync::Mutex::new(None),
             flex_algos: std::sync::Mutex::new(Vec::new()),
             flex_attrs: std::sync::Mutex::new(HashMap::new()),
+            delays: nos_daemon::stamp_client::LinkDelays::default(),
             srlg: std::sync::Mutex::new(HashMap::new()),
             flex_state: std::sync::Mutex::new(BTreeMap::new()),
             ti_lfa_limited: AtomicBool::new(false),
@@ -1520,9 +1523,14 @@ impl LinkManager {
         adj_sid::adjacencies(router_id, &snapshot, &mut self.adj_labels.lock().unwrap())
     }
 
-    /// Each attach point's flexible-algorithm link attributes (`set_flex`).
+    /// Each attach point's flexible-algorithm link attributes: `set_flex`, with
+    /// the measured delay where there is one.
     pub(super) fn flex_link_attrs(&self) -> HashMap<String, lsa::LinkAttrs> {
-        self.flex_attrs.lock().unwrap().clone()
+        let mut attrs = self.flex_attrs.lock().unwrap().clone();
+        for (link, d) in self.delays.valid() {
+            attrs.entry(link).or_default().delay = Some(d);
+        }
+        attrs
     }
 
     /// Records one SPF run (#1439) for `show ospf`. `compute_routes` stays
@@ -1659,6 +1667,17 @@ impl LinkManager {
                         winning: winners.get(&f.algorithm) == Some(&router),
                     }));
             }
+            out.link_attributes.extend(db.link_attrs.iter().map(
+                |(&(router, link_id, local), a)| nos_proto::SrLinkAttributes {
+                    router,
+                    link_id,
+                    local: local.to_string(),
+                    admin_groups: lsa::words_to_groups(&a.admin_groups),
+                    te_metric: a.te_metric,
+                    min_delay_us: a.delay.map(|d| d.0),
+                    max_delay_us: a.delay.map(|d| d.1),
+                },
+            ));
             for (&router, sids) in &db.adj_sids {
                 out.adj_sids
                     .extend(sids.iter().map(|&(link_id, _, s)| nos_proto::SrAdjSid {
@@ -1681,6 +1700,8 @@ impl LinkManager {
         out.prefix_sids
             .sort_by_key(|s| (s.router, s.prefix, s.prefix_len));
         out.adj_sids.sort_by_key(|s| (s.router, s.link_id, s.label));
+        out.link_attributes.sort();
+        out.link_attributes.dedup();
         out
     }
 

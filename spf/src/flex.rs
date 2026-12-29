@@ -63,8 +63,8 @@ pub struct LinkAttrs {
     pub admin_groups: Vec<u32>,
     /// TE default metric.
     pub te_metric: Option<u32>,
-    /// Minimum delay.
-    pub delay: Option<u32>,
+    /// Minimum and maximum delay; only the minimum is a metric.
+    pub delay: Option<(u32, u32)>,
 }
 
 impl LinkAttrs {
@@ -75,24 +75,24 @@ impl LinkAttrs {
     }
 }
 
-/// The minimum delay of a Min/Max Unidirectional Link Delay value (RFC 7471
+/// The minimum and maximum delay of a Min/Max Unidirectional Link Delay value (RFC 7471
 /// section 4.2, RFC 8570 section 4.2: A bit, 7 reserved bits, 24-bit minimum,
 /// 8 reserved bits, 24-bit maximum). RFC 9350 uses the minimum and has no rule
 /// for the A (anomalous) bit, so it is ignored: pruning the link on it would
 /// give another graph than a router that keeps it.
 #[must_use]
-pub fn min_delay(v: &[u8]) -> Option<u32> {
-    let [_, a, b, c, _, _, _, _] = *v else {
-        return None;
-    };
-    Some(u32::from_be_bytes([0, a, b, c]))
+pub fn delays(v: &[u8]) -> Option<(u32, u32)> {
+    let v: [u8; 8] = v.try_into().ok()?;
+    // Two 32-bit words, each with 24 bits of delay.
+    let word = |at: usize| u32::from_be_bytes([0, v[at + 1], v[at + 2], v[at + 3]]);
+    Some((word(0), word(4)))
 }
 
-/// A Min/Max Unidirectional Link Delay value with both delays at `delay`.
+/// A Min/Max Unidirectional Link Delay value (24 bits each, A bit clear).
 #[must_use]
-pub fn delay_value(delay: u32) -> [u8; 8] {
-    let [_, a, b, c] = delay.min(0x00ff_ffff).to_be_bytes();
-    [0, a, b, c, 0, a, b, c]
+pub fn delay_value((min, max): (u32, u32)) -> [u8; 8] {
+    let word = |us: u32| u64::from(us.min(0x00ff_ffff));
+    (word(min) << 32 | word(max)).to_be_bytes()
 }
 
 /// The RFC 7308 words of the admin group `bits` (0 to 31 here: one word); empty
@@ -198,7 +198,7 @@ pub fn link_metric(fad: &Fad, igp: u32, attrs: &LinkAttrs) -> Option<u32> {
         return None;
     }
     match fad.metric_type {
-        FAD_METRIC_DELAY => attrs.delay,
+        FAD_METRIC_DELAY => attrs.delay.map(|(min, _)| min),
         FAD_METRIC_TE => attrs.te_metric,
         _ => Some(igp),
     }
@@ -285,7 +285,7 @@ mod tests {
         let at = |g: u32, te| LinkAttrs {
             admin_groups: vec![g],
             te_metric: te,
-            delay: Some(7),
+            delay: Some((7, 70)),
         };
         assert_eq!(link_metric(&f, 10, &at(0b1, Some(4))), Some(4));
         assert_eq!(link_metric(&f, 10, &at(0b1, None)), None);
@@ -315,10 +315,13 @@ mod tests {
         );
         assert_eq!(bytes_words(&[]), None);
         assert_eq!(bytes_words(&[0, 0, 0]), None);
-        assert_eq!(min_delay(&delay_value(5)), Some(5));
-        assert_eq!(min_delay(&delay_value(u32::MAX)), Some(0x00ff_ffff));
+        assert_eq!(delays(&delay_value((5, 6))), Some((5, 6)));
+        assert_eq!(
+            delays(&delay_value((u32::MAX, u32::MAX))),
+            Some((0x00ff_ffff, 0x00ff_ffff))
+        );
         // The A bit is ignored.
-        assert_eq!(min_delay(&[0x80, 0, 0, 5, 0, 0, 0, 9]), Some(5));
-        assert_eq!(min_delay(&[0; 7]), None);
+        assert_eq!(delays(&[0x80, 0, 0, 5, 0, 0, 0, 9]), Some((5, 9)));
+        assert_eq!(delays(&[0; 7]), None);
     }
 }

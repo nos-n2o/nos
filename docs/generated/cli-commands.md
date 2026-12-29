@@ -121,6 +121,9 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show qos interface <name>` | any | Show the egress QoS of one interface. |
 | `show macsec` | any | Show every MACsec link. |
 | `show macsec interface <name>` | any | Show one MACsec link. |
+| `show stamp sessions` | any | Show every STAMP session. |
+| `show stamp sessions <name>` | any | Show one STAMP session in detail. |
+| `show stamp reflector` | any | Show the STAMP reflectors. |
 | `show vrrp` | any | Show every VRRP virtual router. |
 | `show udld` | any | Show every UDLD-enabled interface. |
 | `clear udld <name>` | any | Release an interface UDLD holds down and restart detection. |

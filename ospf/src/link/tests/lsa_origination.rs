@@ -2554,7 +2554,7 @@ fn asla_rides_the_adjacency_extended_link() {
     let attrs = lsa::LinkAttrs {
         admin_groups: vec![0b10],
         te_metric: Some(5),
-        delay: Some(40),
+        delay: Some((40, 40)),
     };
     let map = HashMap::from([(adjs[0].attach_point.clone(), attrs.clone())]);
     let ext = extended_links(&adjs, &map);
@@ -2828,4 +2828,81 @@ async fn nssa_translator_hold_down_delays_a_new_win() {
     manager.nssa_translating.lock().await.clear();
     manager.originate_as_external_lsas(rid).await;
     assert!(translating().await, "always skips the hold-down");
+}
+
+/// #2065: a measured delay replaces the configured one of its link only, and
+/// `Lost` gives the configured one back.
+#[tokio::test(start_paused = true)]
+async fn a_measured_delay_replaces_the_configured_one() {
+    let m = LinkManager::new(
+        1,
+        Some(exchange::DEFAULT_DBD_MAX_HEADERS),
+        crate::boot::BootCounter::in_memory(),
+    );
+    let constant = |d| lsa::LinkAttrs {
+        delay: Some((d, d)),
+        ..Default::default()
+    };
+    m.set_flex(
+        Vec::new(),
+        HashMap::from([("a.0".into(), constant(40)), ("b.0".into(), constant(50))]),
+    );
+    let before = m.flex_link_attrs();
+    let valid = |link: &str| nos_proto::LinkDelay {
+        interface: link.into(),
+        state: nos_proto::LinkDelayState::Valid { min: 7, max: 9 },
+        hold_time_secs: 120,
+    };
+    // `b.0` has a session, but its profile has no `delay-measurement`.
+    m.delays
+        .measure(HashSet::from(["a.0".into(), "c.0".into()]));
+    m.delays
+        .snapshot(vec![valid("a.0"), valid("b.0"), valid("c.0")]);
+    let now = m.flex_link_attrs();
+    assert_eq!(now["a.0"].delay, Some((7, 9)));
+    assert_eq!(now["b.0"].delay, Some((50, 50)));
+    assert_eq!(now["c.0"].delay, Some((7, 9)), "no configured value");
+    m.delays.snapshot(Vec::new());
+    assert_eq!(m.flex_link_attrs(), before);
+}
+
+/// #2065: `show ospf segment-routing` lists the attributes of every link.
+#[tokio::test(start_paused = true)]
+async fn sr_summary_lists_the_link_attributes() {
+    let m = LinkManager::new(
+        1,
+        Some(exchange::DEFAULT_DBD_MAX_HEADERS),
+        crate::boot::BootCounter::in_memory(),
+    );
+    let link = lsa::ExtendedLink {
+        link_type: 1,
+        link_id: id(2),
+        link_data: Ipv4Addr::new(10, 0, 0, 9),
+        sub_tlvs: lsa::encode_asla(&lsa::LinkAttrs {
+            admin_groups: vec![0b10],
+            te_metric: Some(3),
+            delay: Some((7, 9)),
+        }),
+    };
+    let mut l = opaque_lsa(lsa::LSA_TYPE_OPAQUE_AREA, id(9));
+    l.header.link_state_id = lsa::ext_state_id(lsa::OPAQUE_TYPE_EXT_LINK, 1);
+    l.body = LsaBody::Opaque(lsa::encode_extended_link(&link));
+    lsa::fill_checksum(&mut l);
+    m.lsdb_for(Ipv4Addr::UNSPECIFIED)
+        .await
+        .lock()
+        .await
+        .install(l);
+    assert_eq!(
+        m.sr_summary().await.link_attributes,
+        [nos_proto::SrLinkAttributes {
+            router: id(9),
+            link_id: id(2),
+            local: "10.0.0.9".into(),
+            admin_groups: vec![1],
+            te_metric: Some(3),
+            min_delay_us: Some(7),
+            max_delay_us: Some(9),
+        }]
+    );
 }

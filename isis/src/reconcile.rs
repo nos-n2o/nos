@@ -5,7 +5,7 @@
 //! a circuit whose spec changed is restarted, one that ended on its own is
 //! respawned.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -208,7 +208,7 @@ fn desired_links(cfg: &Config, instance: &str) -> BTreeMap<String, (LinkAttrs, V
             let attrs = LinkAttrs {
                 admin_groups: groups_to_words(&p.admin_groups),
                 te_metric: p.te_metric,
-                delay: p.delay,
+                delay: p.delay.map(|d| (d, d)),
             };
             let name = if s.tag == 0 {
                 i.name.clone()
@@ -217,6 +217,22 @@ fn desired_links(cfg: &Config, instance: &str) -> BTreeMap<String, (LinkAttrs, V
             };
             (!attrs.is_empty() || !p.srlg.is_empty()).then(|| (name, (attrs, p.srlg.clone())))
         })
+        .collect()
+}
+
+/// The links (`<interface>.<tag>`) whose profile has `delay-measurement`.
+fn desired_measured(cfg: &Config, instance: &str) -> HashSet<String> {
+    let table = desired_table(cfg, instance);
+    cfg.interfaces
+        .iter()
+        .flat_map(|i| i.subinterfaces.iter().map(move |s| (i, s)))
+        .filter(|(_, s)| table.is_some() && s.routing_table == table)
+        .filter(|(_, s)| {
+            cfg.isis_profiles
+                .iter()
+                .any(|p| p.delay_measurement && s.isis_profile.as_ref() == Some(&p.name))
+        })
+        .map(|(i, s)| format!("{}.{}", i.name, s.tag))
         .collect()
 }
 
@@ -432,6 +448,10 @@ async fn resync(config_socket: &Path, instance: &str, circuits: &mut Circuits) {
         }
     });
     *circuits.inst.bfd.lock().unwrap() = desired_bfd(&cfg, instance);
+    circuits
+        .inst
+        .delays
+        .measure(desired_measured(&cfg, instance));
     let desired = desired_circuits(&cfg, instance);
     let count = desired.len();
     circuits.reconcile(desired).await;
@@ -520,6 +540,11 @@ mod tests {
         let d = desired_instance(&cfg, "i").unwrap();
         assert!(d.segment_routing.is_some() && d.remote_lfa && !d.lfa);
         assert!(d.ti_lfa.is_none() && d.links.is_empty());
+        assert!(desired_measured(&cfg, "i").is_empty());
+        cfg.isis_profiles[0].delay_measurement = true;
+        assert!(desired_measured(&cfg, "i").contains("eth1.0"));
+        assert!(desired_measured(&cfg, "other").is_empty());
+        cfg.isis_profiles[0].delay_measurement = false;
         // The link attributes reach the engine and leave the circuit alone.
         let before = desired_circuits(&cfg, "i");
         cfg.isis_instances[0].ti_lfa = Some(nos_proto::TiLfaMode::Node);

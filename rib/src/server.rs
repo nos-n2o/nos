@@ -99,6 +99,7 @@ fn vrf_resolver(role: Role) -> bool {
             | Role::Relayd
             | Role::Probed
             | Role::Mrouted
+            | Role::Stampd
     )
 }
 
@@ -2752,6 +2753,7 @@ mod authz_tests {
             Role::Fdbd,
             Role::Logd,
             Role::Bfdd,
+            Role::Stampd,
             Role::Sshd,
             Role::Watchdog,
         ] {

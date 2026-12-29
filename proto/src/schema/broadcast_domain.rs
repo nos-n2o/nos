@@ -704,6 +704,7 @@ mod tests {
                         admin_groups: Vec::new(),
                         te_metric: None,
                         delay: None,
+                        delay_measurement: false,
                         srlg: Vec::new(),
                     }],
                 }],

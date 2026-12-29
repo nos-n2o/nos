@@ -111,6 +111,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             sflow: "/run/nos/sflow.sock".into(),
             qos: "/run/nos/qos.sock".into(),
             macsec: "/run/nos/macsec.sock".into(),
+            stamp: "/run/nos/stamp.sock".into(),
         },
         pki.clone(),
         limits,

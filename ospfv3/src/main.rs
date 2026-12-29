@@ -176,6 +176,7 @@ async fn main() -> anyhow::Result<()> {
         link_rx,
         shutdown_rx.clone(),
     ));
+    let delay_task = links.delays.spawn(args.watchdog_socket.clone());
     let bfd_task = nos_daemon::bfd_client::spawn(
         args.watchdog_socket.clone(),
         links.clone(),
@@ -250,6 +251,7 @@ async fn main() -> anyhow::Result<()> {
     link_task.abort();
     rib_push_task.abort();
     bfd_task.abort();
+    delay_task.abort();
     server_task.abort();
 
     info!(instance = %args.instance, "shutting down");

@@ -27,8 +27,8 @@ use nos_proto::{
 };
 use nos_proto::{
     MacsecEvent, MacsecRequest, MacsecStatus, NeighbourFamily, NeighbourTable, QosEvent,
-    QosRequest, QosStatus, SflowEvent, SflowRequest, SflowStatus, UdldEvent, UdldPortStatus,
-    UdldRequest,
+    QosRequest, QosStatus, SflowEvent, SflowRequest, SflowStatus, StampEvent, StampReflectorStatus,
+    StampRequest, StampSessionStatus, UdldEvent, UdldPortStatus, UdldRequest,
 };
 use nos_proto::{
     NtpEvent, NtpRequest, NtpStatus, RelayEvent, RelayRequest, RelayStatus, ZtpEvent, ZtpRequest,
@@ -160,6 +160,30 @@ pub async fn macsec(State(d): State<Daemons>) -> ApiResult<Json<MacsecStatus>> {
         .service(ServiceRef::Macsec, MacsecRequest::GetStatus)
         .await?;
     Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/stamp/sessions", tag = "show", summary = "STAMP sessions: state, probe counters, delay, jitter and loss of the last measurement interval, and the link delay the IGPs advertise (never a key)", responses((status = 200, body = Vec<StampSessionStatus>), (status = 503, body = ErrorBody, description = "nos-stampd is not running")))]
+pub async fn stamp_sessions(State(d): State<Daemons>) -> ApiResult<Json<Vec<StampSessionStatus>>> {
+    match d
+        .service(ServiceRef::Stamp, StampRequest::GetSessions)
+        .await?
+    {
+        StampEvent::Sessions(s) => Ok(Json(s)),
+        e => Err(unexpected("nos-stampd", &e)),
+    }
+}
+
+#[utoipa::path(get, path = "/v1/stamp/reflector", tag = "show", summary = "STAMP reflector sockets, one per routing table and address family: answered probes and drops by reason", responses((status = 200, body = Vec<StampReflectorStatus>), (status = 503, body = ErrorBody, description = "nos-stampd is not running")))]
+pub async fn stamp_reflector(
+    State(d): State<Daemons>,
+) -> ApiResult<Json<Vec<StampReflectorStatus>>> {
+    match d
+        .service(ServiceRef::Stamp, StampRequest::GetReflector)
+        .await?
+    {
+        StampEvent::Reflector(s) => Ok(Json(s)),
+        e => Err(unexpected("nos-stampd", &e)),
+    }
 }
 
 #[utoipa::path(get, path = "/v1/dhcp-relay", tag = "show", summary = "DHCP relay counters per link and family: relayed packets and drops by reason", responses((status = 200, body = RelayStatus), (status = 503, body = ErrorBody, description = "nos-relayd is not running")))]

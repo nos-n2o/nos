@@ -19,9 +19,9 @@ esac
 SUDO=
 [ "$(id -u)" -eq 0 ] || SUDO=sudo
 
-# On ubuntu-24.04 azure runners vrf.ko (and the MPLS modules) ship in
+# On ubuntu-24.04 azure runners vrf.ko (and the MPLS modules, sch_netem) ship in
 # linux-modules-extra, which the runner image doesn't install.
-if ! $SUDO modprobe -a vrf mpls_router mpls_iptunnel 2>/dev/null; then
+if ! $SUDO modprobe -a vrf mpls_router mpls_iptunnel sch_netem 2>/dev/null; then
     $SUDO apt-get install -y "linux-modules-extra-$(uname -r)" || true
 fi
 # THE module list (#897): `module phases-it-blocks` (`*` = every phase), read
@@ -52,6 +52,7 @@ cls_u32 bfd,bgp-bfd,bfd-unsolicited,bfd-echo,bfd-echo-unaffiliated,micro-bfd,osp
 act_sample acl,sflow
 psample acl,sflow
 macsec macsec
+sch_netem stamp,ospf-flex-algo
 mpls_router vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,mpls-ilm,ospf-sr,isis-sr-frr,isis-remote-lfa-sr,isis-ti-lfa,isis-flex-algo-frr,ospfv3-ti-lfa
 mpls_iptunnel vpn,vpn-export,vpn-export-chunked,vpn-dataplane,vpn-v6,vpn-multipath,ospf-sr,isis-sr-frr,isis-remote-lfa-sr,isis-ti-lfa,isis-flex-algo-frr,ospfv3-ti-lfa
 '

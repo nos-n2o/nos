@@ -683,7 +683,9 @@ commit
 - **Check it.** `show ospf segment-routing` lists `algorithms`, `flex-algo` (the definitions, `winning` marks the one in use) and `flex-sid` lines; REST `GET /v1/ospf/segment-routing` has `algorithms`, `flex_definitions` and `flex_sids`. The log has `ospf flex-algo participating algorithm=128 fad_router=<id>`.
 - `nos-provision --ospf-flex-algorithm 128,igp|delay|te,priority=N,advertise,exclude=G+G,include-any=G+G,include-all=G+G`, `--ospf-flex-sid <address>=128:<index>`, and on the profile `--ospf-admin-groups G+G`, `--ospf-te-metric`, `--ospf-delay`.
 
-Not supported: delay measurement (the delay is a configured constant), prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG exclusion, TI-LFA or any LFA for an algorithm other than 0, ingress steering (SR policy, BGP colour) and SRv6 (the SRv6 locator is IS-IS only: [SRv6](srv6.md)). OSPFv3 has [its own](ospfv3.md#run-a-flexible-algorithm-rfc-9350).
+Measure the delay in place of a constant: [STAMP](stamp.md).
+
+Not supported: prefix metrics per algorithm (FAPM/FAAM, the M flag), SRLG exclusion, TI-LFA or any LFA for an algorithm other than 0, ingress steering (SR policy, BGP colour) and SRv6 (the SRv6 locator is IS-IS only: [SRv6](srv6.md)). OSPFv3 has [its own](ospfv3.md#run-a-flexible-algorithm-rfc-9350).
 
 Verified by the `ospf-flex-algo` and `ospf-ti-lfa` e2e phases.
 
@@ -846,6 +848,7 @@ Absolute forms start with `set ospf instance <name> area <area-id> profile <prof
 | priority | `set … profile <p> priority <n>`; relative `set priority <n>` / `delete priority` *(relative only)* | `priority` | integer 0 to 255; default 1 | | DR/BDR election; 0 never becomes DR or BDR; no effect on point-to-point | `show ospf neigh` |
 | Shared risk link groups | `set … profile <p> srlg <number>` (a list) | `srlg` | none by default | | [TI-LFA](#protect-any-link-with-ti-lfa) avoids the other local links of the same group; not advertised | `GET …/profile/<p>/srlg` |
 | Admin groups, TE metric, delay | `set … profile <p> admin-groups <0-31>`; `te-metric <n>`; `delay <microseconds>`; relative `set admin-groups …` / `delete admin-groups` | `admin-groups`, `te-metric`, `delay` | none by default; delay 1 to 16777215 | | The link attributes of the flexible-algorithm ASLA (RFC 8920), advertised in the Extended Link LSA | `GET …/profile/<p>/admin-groups` |
+| Measured delay | `set … profile <p> delay-measurement enable` | `delay-measurement` | off | | The delay of the link's [STAMP](stamp.md) session replaces `delay` in the ASLA | `show ospf segment-routing`: `link` lines |
 | Passive | `set … profile <p> passive enable`; relative `set passive enable` / `delete passive` | `passive` | `true`/`false`; default `false` | | Advertise the attach point's subnet as a stub network, no Hello, no adjacency; excludes auth, bfd, point-to-multipoint | `GET …/profile/<p>/passive` |
 | LLS | `set … profile <p> lls enable`; relative `set lls enable` / `delete lls` | `lls` | `true`/`false`; default `false` | no effect with `extended-sequence-numbers` | Send and record RFC 5613 Link-Local Signaling | `GET …/profile/<p>/lls` |
 | MTU ignore | `set … profile <p> mtu-ignore enable`; relative `set mtu-ignore enable` / `delete mtu-ignore` | `mtu-ignore` | `true`/`false`; default `false` | | Skip the RFC 2328 §10.6 check that a neighbour's advertised MTU is not larger than the link's | `GET …/profile/<p>/mtu-ignore` |

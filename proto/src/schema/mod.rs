@@ -81,6 +81,8 @@ pub mod sflow;
 pub mod spanning_tree;
 /// SR policies of a routing table (`TableSegmentRouting`, #2059).
 pub mod sr_policy;
+/// STAMP profiles, sessions and reflectors (#2065).
+pub mod stamp;
 /// One static route (`StaticRoute`) of a static routing instance.
 pub mod static_route;
 /// A named set of static routes (`StaticRoutingInstance`) bound to a routing table.
@@ -202,6 +204,7 @@ pub use sr_policy::{
     SrCandidatePath, SrOnDemand, SrPolicy, SrSegment, SrSegmentList, SrWeightedList,
     TableSegmentRouting,
 };
+pub use stamp::{StampProfile, StampReflector, StampSession, STAMP_PORT};
 pub use static_route::{StaticNextHop, StaticRoute};
 pub use static_routing_instance::StaticRoutingInstance;
 pub use stp_port_profile::{EdgePort, LinkType, StpPortMstInstance, StpPortProfile};
@@ -435,6 +438,24 @@ pub struct Config {
     #[cli(topic = MacsecProfile, words = "macsec-profile")]
     pub macsec_profiles: Vec<MacsecProfile>,
 
+    /// STAMP sender parameters (#2065): probe rate, intervals, damping.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = StampProfile, words = "stamp-profile")]
+    pub stamp_profiles: Vec<StampProfile>,
+
+    /// STAMP sessions (#2065): the links and destinations that are measured, at most 256.
+    #[serde(default)]
+    #[garde(length(max = stamp::STAMP_MAX_SESSIONS), dive)]
+    #[cli(topic = StampSession, words = "stamp-session")]
+    pub stamp_sessions: Vec<StampSession>,
+
+    /// STAMP reflectors (#2065), one per routing table.
+    #[serde(default)]
+    #[garde(dive)]
+    #[cli(topic = StampReflector, words = "stamp-reflector")]
+    pub stamp_reflectors: Vec<StampReflector>,
+
     /// Named, ordered access lists, attached to interfaces with `acl in` /
     /// `acl out`. `serde(default)` so on-disk config saved before this field
     /// existed still loads.
@@ -572,6 +593,9 @@ impl Default for Config {
             mirror_sessions: Vec::new(),
             qos_profiles: Vec::new(),
             macsec_profiles: Vec::new(),
+            stamp_profiles: Vec::new(),
+            stamp_sessions: Vec::new(),
+            stamp_reflectors: Vec::new(),
             lldp_med_profiles: Vec::new(),
             acls: Vec::new(),
             admin: Admin::default(),

@@ -82,7 +82,7 @@ Three labs run side by side on one docker host (`NOS_E2E_LAB=<k>`, `k` in 0..2);
 
 A container cannot `modprobe`, so the docker host must have every module the lab uses; a missing one makes a phase fail like a product regression (`stp-mstp`, `ospf-graceful-restart`, `vpn` did on a host without `cls_fw act_skbedit act_sample psample mpls_router mpls_iptunnel`, #897). The per-phase table is in [e2e-phases.md](../e2e-phases.md#kernel-modules).
 
-- Load them once: `sudo modprobe -a vrf dummy bonding vxlan 8021q bridge ipip cls_flower cls_fw act_skbedit act_mirred act_gact sch_ingress cls_u32 act_sample psample mpls_router mpls_iptunnel`. Without `-a` every name after the first is taken as a parameter of the first.
+- Load them once: `sudo modprobe -a vrf dummy bonding vxlan 8021q bridge ipip cls_flower cls_fw act_skbedit act_mirred act_gact sch_ingress cls_u32 act_sample psample mpls_router mpls_iptunnel sch_netem`. Without `-a` every name after the first is taken as a parameter of the first.
 - Load them at every boot: put one module name per line in `/etc/modules-load.d/nos-e2e.conf` (same list), then `sudo systemctl restart systemd-modules-load`.
 - Load `mpls_router` before the lab starts: `/proc/sys/net/mpls` only exists in network namespaces created after it loads.
 - Check: `make e2e-preflight` exits 1 naming every missing module and the phases it blocks. Built-in modules count (`modules.builtin`). `NOS_E2E_PREFLIGHT_ASSUME_MISSING="cls_u32 psample"` makes it pretend those are absent, to see the message.

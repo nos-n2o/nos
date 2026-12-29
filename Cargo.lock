@@ -3035,6 +3035,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "nos-stamp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "hmac",
+ "ipnet",
+ "libc",
+ "nos-bfd-socket",
+ "nos-daemon",
+ "nos-dylib",
+ "nos-pki",
+ "nos-proto",
+ "nos-test-support",
+ "sha2",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "nos-stp"
 version = "0.1.0"
 dependencies = [

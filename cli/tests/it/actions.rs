@@ -310,6 +310,7 @@ fn lab() -> Lab {
         ("sflow", "sflowd", ""),
         ("qos", "qosd", ""),
         ("macsec", "macsecd", ""),
+        ("stamp", "stampd", ""),
         ("relay", "relayd", ""),
         ("probe", "probed", ""),
     ] {
@@ -420,6 +421,36 @@ fn lab() -> Lab {
                 vec![nos_proto::MacsecEvent::Status(nos_proto::MacsecStatus {
                     links: vec![],
                 })]
+            }),
+            "stamp" => serve(role, name, &path, |r: nos_proto::StampRequest| {
+                vec![match r {
+                    nos_proto::StampRequest::GetSessions => {
+                        nos_proto::StampEvent::Sessions(vec![nos_proto::StampSessionStatus {
+                            name: "to-b".into(),
+                            interface: Some("eth1.0".into()),
+                            routing_table: None,
+                            destination: "10.0.0.2".parse().unwrap(),
+                            port: 862,
+                            profile: "core".into(),
+                            state: nos_proto::StampSessionState::Up,
+                            authenticated: false,
+                            blocked: String::new(),
+                            sent: 3,
+                            received: 3,
+                            lost: 0,
+                            auth_failures: 0,
+                            invalid_replies: 0,
+                            discarded_samples: 0,
+                            last: Some(nos_proto::StampResult::default()),
+                            delay_threshold_exceeded: false,
+                            loss_threshold_exceeded: false,
+                            advertised_min_us: Some(900),
+                            advertised_max_us: Some(950),
+                            advertisements: 1,
+                        }])
+                    }
+                    _ => nos_proto::StampEvent::Reflector(vec![]),
+                }]
             }),
             "relay" => serve(role, name, &path, |_: nos_proto::RelayRequest| {
                 vec![nos_proto::RelayEvent::Status(nos_proto::RelayStatus {
@@ -555,6 +586,7 @@ fn lab() -> Lab {
                 ServiceRef::Sflow => "sflow",
                 ServiceRef::Qos => "qos",
                 ServiceRef::Macsec => "macsec",
+                ServiceRef::Stamp => "stamp",
                 ServiceRef::Relay => "relay",
                 ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
@@ -651,6 +683,10 @@ async fn every_show_command_runs_against_its_daemon() {
             "show segment-routing policy table gone",
             "show qos",
             "show macsec",
+            "show stamp sessions",
+            "show stamp sessions to-b",
+            "show stamp sessions gone",
+            "show stamp reflector",
             "show qos interface eth1",
             "show dhcp-relay",
             "ping 192.0.2.1 count 1",

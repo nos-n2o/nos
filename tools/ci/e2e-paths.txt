@@ -12,6 +12,7 @@ sflow/ drivers
 qos/ drivers
 macsec/ drivers
 macsec-netlink/ drivers
+stamp/ ospf-area
 vrrp/ vrrp
 mroute/ multicast
 mrouted/ multicast
@@ -85,6 +86,7 @@ tools/e2e/src/phases/isis_frr.rs isis isis-ext
 tools/e2e/src/phases/isis_ext_frr.rs isis-ext isis
 tools/e2e/src/phases/isis_flex_frr.rs isis
 tools/e2e/src/phases/isis_lfa.rs isis-ext isis ospf-resilience ospf-area
+tools/e2e/src/phases/stamp.rs ospf-area
 tools/e2e/src/phases/ospf_sr_lfa.rs ospf-resilience ospf-area isis isis-ext
 # Python helpers: the groups of the phase files that load them.
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn

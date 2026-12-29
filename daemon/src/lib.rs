@@ -11,8 +11,10 @@ pub mod dns;
 pub mod ipc;
 pub mod liveness;
 pub mod pool;
+pub mod ratelimit;
 #[cfg(feature = "serve")]
 pub mod serve;
+pub mod stamp_client;
 pub mod vrf;
 pub mod watchdog;
 

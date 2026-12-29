@@ -2584,6 +2584,40 @@ fn srv6_lines(sr: &nos_proto::Srv6Summary) -> Vec<String> {
     lines
 }
 
+/// The admin groups, TE metric and delay of one link's `link_attributes` entry.
+fn link_attributes_text(
+    groups: &[u32],
+    te_metric: Option<u32>,
+    min: Option<u32>,
+    max: Option<u32>,
+) -> String {
+    let dash = |v: Option<u32>| v.map_or_else(|| "-".to_string(), |v| v.to_string());
+    let groups: Vec<String> = groups.iter().map(u32::to_string).collect();
+    format!(
+        "admin-groups [{}] te-metric {} delay-us {}/{}",
+        groups.join(","),
+        dash(te_metric),
+        dash(min),
+        dash(max)
+    )
+}
+
+/// The `link` lines of an OSPF summary's `link_attributes`.
+fn ospf_link_attribute_lines(links: &[nos_proto::SrLinkAttributes]) -> Vec<String> {
+    links
+        .iter()
+        .map(|l| {
+            format!(
+                "  link router {} to {} local {} {}",
+                l.router,
+                l.link_id,
+                l.local,
+                link_attributes_text(&l.admin_groups, l.te_metric, l.min_delay_us, l.max_delay_us)
+            )
+        })
+        .collect()
+}
+
 /// `show ospfv3 segment-routing` (#1815): `render_ospf_segment_routing`'s
 /// `OSPFv3` twin, with the IPv6 prefixes.
 pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSummary) -> String {
@@ -2660,6 +2694,7 @@ pub fn render_ospfv3_segment_routing(instance: &str, sr: &nos_proto::Ospfv3SrSum
             a.label
         ));
     }
+    lines.extend(ospf_link_attribute_lines(&sr.link_attributes));
     lines.extend(srv6_lines(&sr.srv6));
     if lines.len() == 1 {
         lines[0] = none(
@@ -2745,6 +2780,15 @@ pub fn render_isis_segment_routing(instance: &str, sr: &nos_proto::IsisSrSummary
             a.neighbor,
             a.lan_neighbor.as_deref().unwrap_or("-"),
             a.label
+        ));
+    }
+    for l in &sr.link_attributes {
+        lines.push(format!(
+            "  link {} system {} to {} {}",
+            l.level,
+            l.system_id,
+            l.neighbor,
+            link_attributes_text(&l.admin_groups, l.te_metric, l.min_delay_us, l.max_delay_us)
         ));
     }
     lines.extend(srv6_lines(&sr.srv6));
@@ -2900,6 +2944,7 @@ pub fn render_ospf_segment_routing(instance: &str, sr: &nos_proto::SrSummary) ->
             a.label
         ));
     }
+    lines.extend(ospf_link_attribute_lines(&sr.link_attributes));
     if lines.len() == 1 {
         lines[0] = none(
             Some(&format!("ospf instance {instance}")),
@@ -3189,6 +3234,9 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         mirror_sessions,
         qos_profiles,
         macsec_profiles,
+        stamp_profiles,
+        stamp_sessions,
+        stamp_reflectors,
         isis_instances,
         isis_profiles,
         anycast_gateway_mac,
@@ -3242,6 +3290,9 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         mirror_sessions,
         qos_profiles,
         macsec_profiles,
+        stamp_profiles,
+        stamp_sessions,
+        stamp_reflectors,
         isis_instances,
         isis_profiles,
     ] {
@@ -4302,6 +4353,15 @@ mod tests {
                 absolute: false,
                 label: Some(16101),
             }],
+            link_attributes: vec![nos_proto::SrLinkAttributes {
+                router: "1.1.1.1".parse().unwrap(),
+                link_id: "2.2.2.2".parse().unwrap(),
+                local: "10.0.0.1".into(),
+                admin_groups: vec![],
+                te_metric: Some(5),
+                min_delay_us: Some(900),
+                max_delay_us: Some(1000),
+            }],
         };
         let out = render_ospf_segment_routing("o1", &sr);
         assert!(
@@ -4325,6 +4385,10 @@ mod tests {
         );
         assert!(
             out.contains("adj-sid router 1.1.1.1 link 2.2.2.2 neighbor - label 24000"),
+            "{out}"
+        );
+        assert!(
+            out.contains("link router 1.1.1.1 to 2.2.2.2 local 10.0.0.1 admin-groups [] te-metric 5 delay-us 900/1000"),
             "{out}"
         );
         assert!(
@@ -4418,6 +4482,15 @@ mod tests {
                 label: None,
             }],
             srv6: srv6_summary("1.1.1.1", None),
+            link_attributes: vec![nos_proto::SrLinkAttributes {
+                router: ip(1),
+                link_id: ip(2),
+                local: "7".into(),
+                admin_groups: vec![1, 2],
+                te_metric: None,
+                min_delay_us: Some(900),
+                max_delay_us: Some(1000),
+            }],
         };
         let out = render_ospfv3_segment_routing("o1", &sr);
         for want in [
@@ -4428,6 +4501,7 @@ mod tests {
             "flex-algo 128 router 1.1.1.1 metric delay priority 7 exclude [1] include-any [] include-all [] winning",
             "flex-sid algorithm 128 router 1.1.1.1 prefix 2001:db8::1/128 label 101 label -",
             "adj-sid router 1.1.1.1 neighbor-router 2.2.2.2 lan-neighbor 2.2.2.2 label 24000",
+            "link router 1.1.1.1 to 2.2.2.2 local 7 admin-groups [1,2] te-metric - delay-us 900/1000",
             "srv6 router 1.1.1.1",
             "srv6-locator router 1.1.1.1 prefix fc00:0:a::/48 algorithm 128 metric 10",
             "srv6-sid router 1.1.1.1 sid fc00:0:a:1:: behavior un algorithm 128 neighbor - structure 32/16/16/64",
@@ -4498,6 +4572,15 @@ mod tests {
                 label: None,
             }],
             srv6: srv6_summary("0000.0000.0001", Some(level)),
+            link_attributes: vec![nos_proto::IsisLinkAttributes {
+                system_id: system_id(),
+                level,
+                neighbor: "0000.0000.0002.00".into(),
+                admin_groups: vec![],
+                te_metric: Some(9),
+                min_delay_us: None,
+                max_delay_us: None,
+            }],
         };
         let l = level.to_string();
         let out = render_isis_segment_routing("i1", &sr);
@@ -4509,6 +4592,7 @@ mod tests {
             format!("flex-algo 128 {l} system 0000.0000.0001 metric te priority 7 exclude [1,3] include-any [] include-all [] winning"),
             format!("flex-sid algorithm 128 {l} system 0000.0000.0001 prefix 2001:db8::1/128 label 101 label -"),
             format!("adj-sid {l} system 0000.0000.0001 neighbor 0000.0000.0002.00 lan-neighbor - label 24000"),
+            format!("link {l} system 0000.0000.0001 to 0000.0000.0002.00 admin-groups [] te-metric 9 delay-us -/-"),
             format!("srv6-locator {l} system 0000.0000.0001 prefix fc00:0:a::/48 algorithm 128 metric 10"),
         ] {
             assert!(out.contains(&want), "{want}: {out}");

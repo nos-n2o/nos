@@ -79,6 +79,8 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::qos))
         .routes(routes!(show::sr_policies))
         .routes(routes!(show::macsec))
+        .routes(routes!(show::stamp_sessions))
+        .routes(routes!(show::stamp_reflector))
         .routes(routes!(show::dhcp_relay))
         .routes(routes!(show::arp))
         .routes(routes!(show::ipv6_neighbors))

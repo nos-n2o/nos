@@ -399,6 +399,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/macsec.sock")]
     macsecd_listen_socket: PathBuf,
 
+    /// Path to the nos-stampd binary to supervise (STAMP measurement, #2065).
+    #[arg(long, default_value = "/usr/local/bin/nos-stampd")]
+    stampd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-stampd.
+    #[arg(long = "stampd-arg", allow_hyphen_values = true)]
+    stampd_flags: Vec<String>,
+
+    /// Unix socket nos-stampd listens on; served out for `ServiceRef::Stamp`.
+    #[arg(long, default_value = "/run/nos/stamp.sock")]
+    stampd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -672,6 +684,7 @@ async fn main() -> anyhow::Result<()> {
             sflow: args.sflowd_listen_socket.clone(),
             qos: args.qosd_listen_socket.clone(),
             macsec: args.macsecd_listen_socket.clone(),
+            stamp: args.stampd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -838,6 +851,13 @@ impl FixedSupervision<'_> {
                 Role::Macsecd,
                 Some(&args.macsecd_listen_socket),
                 args.macsecd_flags.clone(),
+            ),
+            (
+                "nos-stampd",
+                args.stampd_bin.clone(),
+                Role::Stampd,
+                Some(&args.stampd_listen_socket),
+                args.stampd_flags.clone(),
             ),
         ];
         fixed

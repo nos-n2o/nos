@@ -1,0 +1,42 @@
+[package]
+name    = "nos-stamp"
+publish = false
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Link the common libraries from `libnos_dylib.so` (`make musl`, #2009).
+shared = ["dep:nos-dylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+nos-dylib      = { workspace = true, optional = true }
+nos-pki        = { workspace = true }
+nos-proto      = { workspace = true }
+nos-daemon     = { workspace = true }
+nos-bfd-socket = { workspace = true }
+tokio          = { workspace = true, features = ["signal"] }
+tokio-util     = { workspace = true }
+futures        = { workspace = true }
+tracing        = { workspace = true }
+clap           = { workspace = true }
+anyhow         = { workspace = true }
+hmac           = { workspace = true }
+sha2           = { workspace = true }
+zeroize        = { workspace = true }
+ipnet          = { workspace = true }
+socket2        = { workspace = true }
+libc           = { workspace = true }
+
+[[bin]]
+name = "nos-stampd"
+path = "src/main.rs"
+
+[dev-dependencies]
+nos-pki          = { workspace = true, features = ["testing"] }
+nos-test-support = { workspace = true, features = ["fakes"] }
+tempfile         = { workspace = true }
+tokio            = { workspace = true, features = ["test-util"] }

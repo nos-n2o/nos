@@ -3103,6 +3103,90 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Set the MACsec profile of the link.",
             "The name of a `macsec-profile`.",
         ),
+        Topic::StampProfile => (
+            "Define STAMP measurement parameters.",
+            "A profile holds the probe interval, the measurement and advertisement intervals, the alarm thresholds and the damping of the delay that the IGPs advertise. A `stamp-session` uses it. `nos-stampd` runs the sessions (RFC 8762).",
+        ),
+        Topic::StampProfileInterval => (
+            "Set the time between two probes.",
+            "Milliseconds, 100 to 60000; the default is 1000.",
+        ),
+        Topic::StampProfileMeasurementInterval => (
+            "Set the length of a measurement interval.",
+            "Seconds, 1 to 3600; the default is 30. The minimum, maximum and average delay, the jitter and the loss are computed once per interval. It cannot be shorter than `interval`.",
+        ),
+        Topic::StampProfileAdvertiseInterval => (
+            "Set the time between two advertisement decisions.",
+            "Seconds, up to 86400; the default is 120. At the end of each one the minimum delay of the last measurement interval is compared with the advertised one. It cannot be shorter than `measurement-interval`.",
+        ),
+        Topic::StampProfileDelayThreshold => (
+            "Set the delay alarm.",
+            "Microseconds. The event `stamp-threshold-exceeded` is logged when the average delay of a measurement interval is above it, `stamp-threshold-cleared` when it is not any more. Unset: no delay alarm.",
+        ),
+        Topic::StampProfileLossThreshold => (
+            "Set the loss alarm.",
+            "Percent, 0 to 99. The event `stamp-threshold-exceeded` is logged when the round-trip loss of a measurement interval is above it. Unset: no loss alarm.",
+        ),
+        Topic::StampProfilePort | Topic::StampReflectorPort => (
+            "Set the UDP port of the reflector.",
+            "1 to 65535; the default is 862.",
+        ),
+        Topic::StampProfileDscp => (
+            "Set the DSCP of the probes.",
+            "0 to 63; the default is 48 (CS6), so that the probes see the propagation delay of the link and not its queues.",
+        ),
+        Topic::StampAuthKey => (
+            "Use the STAMP authenticated mode.",
+            "The label of an `admin key` whose secret is the HMAC-SHA-256 key. Both ends need the same secret. A side with a key drops unauthenticated packets, and a side without a key drops authenticated ones.",
+        ),
+        Topic::StampProfileAdvertiseThreshold => (
+            "Set the relative change that is advertised.",
+            "Percent of the advertised minimum delay, 0 to 1000; the default is 10. A smaller change is not sent to the IGPs. `advertise-minimum-change` must be reached too.",
+        ),
+        Topic::StampProfileAdvertiseMinimumChange => (
+            "Set the absolute change that is advertised.",
+            "Microseconds; the default is 100. A smaller change of the minimum delay is not sent to the IGPs. `advertise-threshold` must be reached too.",
+        ),
+        Topic::StampProfileAcceleratedThreshold => (
+            "Advertise a large change early.",
+            "Percent, 1 to 1000. When the minimum delay of one measurement interval differs by at least this from the advertised one, the change is sent at the end of that interval and not at the end of the advertisement interval. Unset: off.",
+        ),
+        Topic::StampProfileHoldTime => (
+            "Set how long a lost measurement stays advertised.",
+            "Seconds, up to 86400; the default is `advertise-interval`. After it the IGPs advertise the static `delay` of their profile, or no delay when there is none.",
+        ),
+        Topic::StampSession => (
+            "Measure the delay and the loss of a path.",
+            "A session sends STAMP probes to one reflector, over a link (`interface`) or in a routing table (`routing-table`). At most 256 sessions, and one per interface.",
+        ),
+        Topic::StampSessionInterface => (
+            "Measure this link.",
+            "`<interface>.<tag>`, for example `eth1.0`; tag 0 is the untagged subinterface. An IGP profile with `delay-measurement enable` on the link advertises the measured delay. Excludes `routing-table`.",
+        ),
+        Topic::StampSessionRoutingTable => (
+            "Probe in this routing table.",
+            "The probes follow the routes of the table. The delay of such a session is shown but never advertised. Excludes `interface`.",
+        ),
+        Topic::StampSessionDestination => (
+            "Set the address of the reflector.",
+            "The far end of the link, or any address with a STAMP reflector. An IPv6 link-local address needs `interface`.",
+        ),
+        Topic::StampSessionProfile => (
+            "Set the measurement parameters.",
+            "The name of a `stamp-profile`.",
+        ),
+        Topic::StampReflector => (
+            "Answer STAMP probes in a routing table.",
+            "The reflector answers the probes of other routers on UDP port 862 (RFC 8762, stateless). It is off until a routing table has this section, and it answers only the prefixes of `allow-from`.",
+        ),
+        Topic::StampReflectorAllowFrom => (
+            "Set who may probe.",
+            "Prefixes, at least one. A probe from another source is dropped and counted.",
+        ),
+        Topic::IgpProfileDelayMeasurement => (
+            "Advertise the measured link delay.",
+            "The delay that the `stamp-session` of each link measures replaces the static `delay`. The static value is used before the first result and after the measurement stops. Turn it off to force the static value.",
+        ),
         Topic::AclRuleSetClass => (
             "Set the QoS class of the packets.",
             "0 to 7, on a `permit` rule. The class overrides the one a `qos-profile` trust gave; `nos-qosd` schedules by it on the egress interface.",

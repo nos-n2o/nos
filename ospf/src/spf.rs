@@ -4945,7 +4945,7 @@ mod tests {
         // A delay metric needs a delay on the links: R2-R4 has one, R1's
         // links to it do not, so nothing is reachable; with all of them it is.
         let attrs = crate::lsa::LinkAttrs {
-            delay: Some(500),
+            delay: Some((500, 500)),
             ..Default::default()
         };
         let lsas = diamond(Some(attrs), Some(flex_fad(1, vec![], 100)), &[128]);
@@ -4982,7 +4982,7 @@ mod tests {
                     }
                     let slow = dir.0 == 3 || dir.1 == 3;
                     let a = crate::lsa::LinkAttrs {
-                        delay: Some(if slow { 5000 } else { 500 }),
+                        delay: Some(if slow { (5000, 5000) } else { (500, 500) }),
                         te_metric: Some(if slow { 50 } else { 7 }),
                         ..Default::default()
                     };

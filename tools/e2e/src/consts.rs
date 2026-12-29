@@ -920,6 +920,8 @@ pub const OSPFV3_VLINK_BACKBONE: &str = "2001:db8:1::/64";
 /// trampoline bug cannot hide itself.
 pub const CAP_EFF_NET_ADMIN_RAW: &str = "0000000000003000";
 pub const CAP_EFF_NET_RAW_BIND: &str = "0000000000002400";
+/// `cap_net_bind_service` only.
+pub const CAP_EFF_NET_BIND: &str = "0000000000000400";
 pub const CAP_EFF_NET_RAW: &str = "0000000000002000";
 pub const CAP_EFF_NONE: &str = "0000000000000000";
 /// `nos-ntpd` (#1769): CAP_SYS_TIME is capability 25, so bit 25.

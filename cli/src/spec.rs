@@ -39,6 +39,7 @@ pub enum ArgKind {
     BroadcastDomainName,
     PortAggregateName,
     AclName,
+    StampSessionName,
     /// An IPv4 or IPv6 address.
     IpAddr,
     /// A unicast MAC address, `aa:bb:cc:dd:ee:ff` in either case.
@@ -70,6 +71,7 @@ impl ArgKind {
             ArgKind::BroadcastDomainName => "broadcast_domains",
             ArgKind::PortAggregateName => "port_aggregates",
             ArgKind::AclName => "acls",
+            ArgKind::StampSessionName => "stamp_sessions",
             _ => return None,
         })
     }
@@ -1481,6 +1483,32 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         |name| Command::ShowMacsec { interface: Some(name.to_string()) }),
+    cmd!(["show" "stamp" "sessions"],
+        Doc::Local {
+            summary: "Show every STAMP session.",
+            detail: "Queries nos-stampd (resolved via nos-watchdogd): per stamp-session the \
+                     measured link or routing table, the state, and the delay, jitter and \
+                     round-trip loss of the last measurement interval.",
+        },
+        Always,
+        Command::ShowStampSessions { name: None }),
+    cmd!(["show" "stamp" "sessions" (name: StampSessionName)],
+        Doc::Local {
+            summary: "Show one STAMP session in detail.",
+            detail: "The columns of 'show stamp sessions' for <name> only, with the packet \
+                     counters, the reasons for dropped answers, the alarms and the delay \
+                     that is handed to the IGPs.",
+        },
+        Always,
+        |name| Command::ShowStampSessions { name: Some(name.to_string()) }),
+    cmd!(["show" "stamp" "reflector"],
+        Doc::Local {
+            summary: "Show the STAMP reflectors.",
+            detail: "Queries nos-stampd: per routing table and address family whether the \
+                     socket is open, the probes answered and the probes dropped, by reason.",
+        },
+        Always,
+        Command::ShowStampReflector),
     cmd!(["show" "vrrp"],
         Doc::Local {
             summary: "Show every VRRP virtual router.",

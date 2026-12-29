@@ -33,6 +33,7 @@ pub mod rib_client;
 pub mod session;
 pub mod sflow_client;
 pub mod spec;
+pub mod stamp_client;
 pub mod stp_client;
 pub mod table;
 pub mod udld_client;

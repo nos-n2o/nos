@@ -2104,7 +2104,7 @@ mod tests {
         let a = LinkAttrs {
             admin_groups: vec![0b110],
             te_metric: Some(77),
-            delay: Some(1234),
+            delay: Some((1234, 1234)),
         };
         assert_eq!(decode_aslas(&encode_asla(&a)), a);
         assert!(!a.is_empty() && LinkAttrs::default().is_empty());
@@ -2124,7 +2124,7 @@ mod tests {
         let got = decode_aslas(&sub);
         assert_eq!(got.admin_groups, vec![5]);
         // The anomalous (A) bit does not prune the link.
-        assert_eq!(got.delay, Some(9));
+        assert_eq!(got.delay, Some((9, 9)));
         assert_eq!(decode_aslas(&[0, 10, 0, 2, 1]), LinkAttrs::default());
     }
 
