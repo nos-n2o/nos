@@ -38,6 +38,7 @@ sflow/CLAUDE.md 3000
 qos/CLAUDE.md 3000
 macsec/CLAUDE.md 6000
 macsec-netlink/CLAUDE.md 2200
+stamp/CLAUDE.md 3500
 ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
 dhcp/CLAUDE.md 950

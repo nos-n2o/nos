@@ -23,6 +23,7 @@
     "nos-sflowd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-qosd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-macsecd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
+    "nos-stampd": { "caps": ["net_bind_service"], "mode": "0750", "group": "nos" },
     "nos-stpd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-acld": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-radvd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
@@ -72,6 +73,7 @@
     "nos-sflowd": 10024,
     "nos-qosd": 10025,
     "nos-macsecd": 10026,
+    "nos-stampd": 10027,
     "nos-nscd": 989
   },
   "own_group": ["nos-nscd"],
@@ -124,7 +126,7 @@
       "mpls_iptunnel": "CONFIG_MPLS_IPTUNNEL",
       "macsec": "CONFIG_MACSEC"
     },
-    "test_modules": { "cls_u32": "CONFIG_NET_CLS_U32" },
+    "test_modules": { "cls_u32": "CONFIG_NET_CLS_U32", "sch_netem": "CONFIG_NET_SCH_NETEM" },
     "features": [
       "CONFIG_MACVLAN",
       "CONFIG_IP_MROUTE",

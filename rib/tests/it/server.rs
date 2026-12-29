@@ -954,6 +954,7 @@ async fn each_query_is_served_to_its_roles_and_refused_to_the_rest() {
         Role::Relayd,
         Role::Probed,
         Role::Mrouted,
+        Role::Stampd,
     ];
     // `nos-sshd` binds inside the VRF but never needs the table id.
     let vrf_name = [&vrf[..], &[Role::Sshd, Role::Watchdog]].concat();
