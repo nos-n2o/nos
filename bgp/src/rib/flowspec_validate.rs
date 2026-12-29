@@ -221,16 +221,19 @@ impl BgpRib {
     }
 
     /// Refreshes `prefix`'s entry of the neighbouring-AS index from every
-    /// peer's Adj-RIB-In.
+    /// peer's Adj-RIB-In, less what `aspa-reject-invalid` keeps from use.
     fn index_unicast(&mut self, prefix: IpNet) {
         let this = &*self;
         let mut ases: Vec<u32> =
             this.adj_rib_in
                 .iter()
                 .flat_map(|(peer, t)| {
-                    t.get(&prefix).into_iter().flatten().map(move |(_, r)| {
-                        this.neighbour_as_of(RouteOrigin::Peer(*peer), &r.as_path)
-                    })
+                    let paths = t.get(&prefix).into_iter().flatten();
+                    paths
+                        .filter(|(_, r)| this.aspa_eligible(*peer, r))
+                        .map(|(_, r)| {
+                            this.neighbour_as_of(RouteOrigin::Peer(*peer), &r.as_path)
+                        })
                 })
                 .collect();
         ases.sort_unstable();

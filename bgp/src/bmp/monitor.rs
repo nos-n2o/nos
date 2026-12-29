@@ -493,6 +493,8 @@ mod tests {
             ignored_colors: None,
             unknown: std::sync::Arc::default(),
             validation_state: nos_rpl::ValidationState::NotFound,
+            aspa_state: None,
+            added_hops: 0,
             received_ov: None,
             tag: None,
         }

@@ -100,6 +100,8 @@ pub(super) fn flow_rib_route(peer: IpAddr, r: &FlowspecRoute, confed: bool) -> R
         unknown: std::sync::Arc::default(),
         ignored_colors: None,
         validation_state: nos_rpl::ValidationState::NotFound,
+        aspa_state: None,
+        added_hops: 0,
         received_ov: None,
         tag: None,
     }

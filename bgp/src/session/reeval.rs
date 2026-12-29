@@ -5,6 +5,7 @@
 use super::{info, Arc, Instant, IpAddr, PeerSlot, SessionManager};
 use crate::collision::{ReevalResult, REEVAL_MAX_PREFIX, REEVAL_SESSION_DOWN};
 use crate::rib::{ChunkOutcome, REEVAL_CHUNK};
+use crate::rpki::RpkiDelta;
 use tokio::sync::oneshot;
 
 impl SessionManager {
@@ -20,7 +21,18 @@ impl SessionManager {
             return;
         };
         let this = self.clone();
-        tokio::spawn(async move { this.run_reeval(slot, generation).await });
+        tokio::spawn(async move { this.run_reeval(slot, generation, None).await });
+    }
+
+    /// A pass over the prefixes whose RPKI states `delta` can touch. While a
+    /// full pass runs, a new full one replaces it: the part it already did
+    /// saw the old data.
+    pub(super) fn start_revalidation(self: &Arc<Self>, slot: Arc<PeerSlot>, delta: RpkiDelta) {
+        let Some(generation) = slot.reeval_begin(false, None) else {
+            return self.start_reeval(slot, true, None);
+        };
+        let this = self.clone();
+        tokio::spawn(async move { this.run_reeval(slot, generation, Some(delta)).await });
     }
 
     /// `clear bgp ... soft-in` on a flagged, established peer: re-evaluates
@@ -36,15 +48,22 @@ impl SessionManager {
         Some(rx.await.unwrap_or_else(|_| Err("aborted".into())))
     }
 
-    async fn run_reeval(self: Arc<Self>, slot: Arc<PeerSlot>, generation: u64) {
+    async fn run_reeval(
+        self: Arc<Self>,
+        slot: Arc<PeerSlot>,
+        generation: u64,
+        delta: Option<RpkiDelta>,
+    ) {
         let peer = slot.peer.remote_address;
         let started = Instant::now();
         let mut chunks = 0u32;
-        let begun = self
-            .bgp_rib
-            .lock()
-            .await
-            .begin_reevaluation(peer, slot.import_policies());
+        let begun = {
+            let mut rib = self.bgp_rib.lock().await;
+            match &delta {
+                None => rib.begin_reevaluation(peer, slot.import_policies()),
+                Some(d) => rib.begin_revalidation(peer, slot.import_policies(), d),
+            }
+        };
         let Some(mut pass) = begun else {
             return Self::abort_reeval(&slot, generation, peer, "disabled");
         };

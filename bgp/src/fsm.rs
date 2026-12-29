@@ -2071,6 +2071,7 @@ async fn report_established(
         slot.peer.announce_rpki_state && remote_is_ibgp,
     );
     rib.set_peer_color_steering(peer.remote_address, slot.peer.color_steering);
+    rib.set_peer_aspa_reject(peer.remote_address, slot.aspa_reject());
     rib.set_peer_blackhole(
         peer.remote_address,
         slot.peer.blackhole.clone().filter(|_| !remote_is_ibgp),

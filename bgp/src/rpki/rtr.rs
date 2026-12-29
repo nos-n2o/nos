@@ -1,5 +1,6 @@
-//! RFC 8210 RPKI-to-Router protocol: the PDU codec and the router side of
-//! the session (RFC 6810 version 0 as a fallback).
+//! The RPKI-to-Router protocol: the PDU codec and the router side of the
+//! session. Version 2 (draft-ietf-sidrops-8210bis-32, with ASPA), then RFC
+//! 8210 (version 1) and RFC 6810 (version 0) as fallbacks.
 
 use std::collections::HashMap;
 use std::io;
@@ -10,15 +11,18 @@ use std::time::Duration;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use futures::{SinkExt, StreamExt};
 use ipnet::IpNet;
-use nos_proto::{RpkiCache, RpkiSessionState};
+use nos_proto::{RpkiCache, RpkiSessionState, RpkiTls};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 use tokio_util::codec::{Decoder, Encoder, FramedRead, FramedWrite};
+use tokio_util::either::Either;
 use tracing::{info, warn};
 
+use super::aspa::AspaTable;
 use super::vrp::{Vrp, VrpTable};
-use super::SharedStatus;
+use super::{RpkiData, SharedStatus};
 use crate::session::ResolvedAuth;
 use crate::tcp;
 
@@ -32,20 +36,37 @@ const END_OF_DATA: u8 = 7;
 const CACHE_RESET: u8 = 8;
 const ROUTER_KEY: u8 = 9;
 const ERROR_REPORT: u8 = 10;
+const ASPA: u8 = 11;
 
-/// RFC 8210 §12 Error Report code: the cache has no data yet.
-pub const ERR_NO_DATA: u16 = 2;
-/// RFC 8210 §12: a PDU this side can't parse.
+/// Error Report codes (8210bis §13): a PDU this side can't parse.
 pub const ERR_CORRUPT_DATA: u16 = 0;
+/// The cache has no data yet.
+pub const ERR_NO_DATA: u16 = 2;
+/// The receiver does not speak the version of the query.
+pub const ERR_UNSUPPORTED_VERSION: u16 = 4;
+const ERR_UNSUPPORTED_PDU: u16 = 5;
+const ERR_UNEXPECTED_VERSION: u16 = 8;
+const ERR_ASPA_PROVIDERS: u16 = 9;
+const ERR_TRANSPORT: u16 = 10;
+const ERR_CACHE_RESTART: u16 = 12;
 
 /// The highest version this router speaks.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
-/// Generous: an Error Report is the only variable-size PDU we parse, and it
-/// only carries the small PDU we sent plus a text.
-const MAX_PDU: usize = 1 << 16;
+/// 8210bis §5.1: no PDU is longer.
+const MAX_PDU: usize = 65_535;
+
+/// How much of a refused PDU an Error Report quotes.
+const QUOTE_MAX: usize = 1024;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A last Error Report may not hold the client on a cache that reads nothing.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The least time a query gets, whatever retry interval the cache sent: a
+/// full table does not arrive in a few seconds.
+const STALL_MIN: Duration = Duration::from_secs(60);
 
 /// RFC 8210 §6 timing parameters, in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +130,13 @@ pub enum Pdu {
         intervals: Option<Intervals>,
     },
     CacheReset,
+    /// ASPA record (version 2): `providers` replaces the whole list of
+    /// `customer`; empty in a withdrawal.
+    Aspa {
+        announce: bool,
+        customer: u32,
+        providers: Arc<[u32]>,
+    },
     /// `BGPsec` router key (version 1): parsed only to be skipped.
     RouterKey,
     ErrorReport {
@@ -135,35 +163,93 @@ fn corrupt(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("rtr: {what}"))
 }
 
+/// Why nothing more can be read from a cache.
+#[derive(Debug)]
+pub enum RtrError {
+    /// The transport failed.
+    Io(io::Error),
+    /// A PDU this router refuses.
+    Pdu(Refused),
+}
+
+/// A refused PDU: the Error Report to answer it with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refused {
+    pub code: u16,
+    pub why: &'static str,
+    /// The start of the PDU, quoted in the report.
+    pub pdu: Bytes,
+}
+
+impl Refused {
+    /// An Error Report is never answered with another one (8210bis §5.8).
+    fn is_error_report(&self) -> bool {
+        self.pdu.get(1) == Some(&ERROR_REPORT)
+    }
+}
+
+impl From<io::Error> for RtrError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
 impl Decoder for RtrCodec {
     type Item = Frame;
-    type Error = io::Error;
+    type Error = RtrError;
 
-    fn decode(&mut self, src: &mut BytesMut) -> io::Result<Option<Frame>> {
+    fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Frame>, RtrError> {
         if src.len() < 8 {
             return Ok(None);
         }
         let len = u32::from_be_bytes([src[4], src[5], src[6], src[7]]) as usize;
         if !(8..=MAX_PDU).contains(&len) {
-            return Err(corrupt("bad pdu length"));
+            return Err(RtrError::Pdu(Refused {
+                code: ERR_CORRUPT_DATA,
+                why: "bad pdu length",
+                pdu: Bytes::copy_from_slice(&src[..8]),
+            }));
         }
         if src.len() < len {
             src.reserve(len - src.len());
             return Ok(None);
         }
         let mut b = src.split_to(len).freeze();
+        let quote = b.slice(..len.min(QUOTE_MAX));
         let version = b.get_u8();
         let ty = b.get_u8();
         let field = b.get_u16();
         b.advance(4);
-        Ok(Some(Frame {
-            version,
-            pdu: parse(version, ty, field, b)?,
-        }))
+        match parse(version, ty, field, b) {
+            Ok(pdu) => Ok(Some(Frame { version, pdu })),
+            Err((code, why)) => Err(RtrError::Pdu(Refused {
+                code,
+                why,
+                pdu: quote,
+            })),
+        }
     }
 }
 
-fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> io::Result<Pdu> {
+/// The provider list rules of an announcement (8210bis §5.12).
+fn providers(customer: u32, list: &[u32]) -> Result<(), &'static str> {
+    if list.is_empty() {
+        return Err("aspa without a provider");
+    }
+    if !list.is_sorted_by(|a, b| a < b) {
+        return Err("aspa providers not in increasing order");
+    }
+    if list.len() > 1 && list[0] == 0 {
+        return Err("aspa with AS0 next to other providers");
+    }
+    if list.binary_search(&customer).is_ok() {
+        return Err("aspa customer in its own provider list");
+    }
+    Ok(())
+}
+
+fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> Result<Pdu, (u16, &'static str)> {
+    let corrupt = |why: &'static str| (ERR_CORRUPT_DATA, why);
     let need = |b: &Bytes, n: usize| {
         if b.remaining() < n {
             Err(corrupt("truncated pdu"))
@@ -202,9 +288,11 @@ fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> io::Result<Pdu> {
                 IpAddr::V6(Ipv6Addr::from(b.get_u128()))
             };
             let asn = b.get_u32();
-            let prefix = IpNet::new(addr, plen)
-                .map_err(|_| corrupt("bad prefix length"))?
-                .trunc();
+            let sent = IpNet::new(addr, plen).map_err(|_| corrupt("bad prefix length"))?;
+            let prefix = sent.trunc();
+            if version >= 2 && sent != prefix {
+                return Err(corrupt("bits set after the prefix length"));
+            }
             if max_len < plen || max_len > prefix.max_prefix_len() {
                 return Err(corrupt("bad max length"));
             }
@@ -237,6 +325,24 @@ fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> io::Result<Pdu> {
             }
         }
         CACHE_RESET => Pdu::CacheReset,
+        ASPA if version >= 2 => {
+            need(&b, 4)?;
+            // The flags are the octet after the type.
+            let announce = field >> 8 & 1 == 1;
+            let customer = b.get_u32();
+            if !b.remaining().is_multiple_of(4) || !announce && b.has_remaining() {
+                return Err(corrupt("bad aspa length"));
+            }
+            let list: Vec<u32> = b.chunks_exact(4).map(|mut c| c.get_u32()).collect();
+            if announce {
+                providers(customer, &list).map_err(|why| (ERR_ASPA_PROVIDERS, why))?;
+            }
+            Pdu::Aspa {
+                announce,
+                customer,
+                providers: list.into(),
+            }
+        }
         ROUTER_KEY => Pdu::RouterKey,
         ERROR_REPORT => {
             need(&b, 4)?;
@@ -253,7 +359,7 @@ fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> io::Result<Pdu> {
                 text,
             }
         }
-        _ => return Err(corrupt("unsupported pdu type")),
+        _ => return Err((ERR_UNSUPPORTED_PDU, "unsupported pdu type")),
     })
 }
 
@@ -305,6 +411,15 @@ impl Encoder<Pdu> for RtrCodec {
                 (END_OF_DATA, session)
             }
             Pdu::CacheReset => (CACHE_RESET, 0),
+            Pdu::Aspa {
+                announce,
+                customer,
+                providers,
+            } => {
+                body.put_u32(customer);
+                providers.iter().for_each(|p| body.put_u32(*p));
+                (ASPA, u16::from(announce) << 8)
+            }
             Pdu::RouterKey => return Err(corrupt("router key pdus are never sent")),
             Pdu::ErrorReport { code, pdu, text } => {
                 body.put_u32(u32::try_from(pdu.len()).map_err(|_| corrupt("too long"))?);
@@ -327,12 +442,33 @@ impl Encoder<Pdu> for RtrCodec {
 #[derive(Debug, PartialEq, Eq)]
 enum End {
     Closed,
-    /// The cache answered with an older protocol version: reconnect with it.
+    /// The cache does not speak the version of this session: reconnect with
+    /// this older one.
     Downgrade(u8),
 }
 
+/// 8210bis §13: whether an Error Report code also voids what the cache sent
+/// before. A code nobody assigned makes the report itself invalid, which
+/// counts as fatal (§5.8).
+fn fatal(code: u16) -> bool {
+    !matches!(
+        code,
+        ERR_NO_DATA | ERR_UNSUPPORTED_VERSION | ERR_TRANSPORT | ERR_CACHE_RESTART
+    )
+}
+
+/// Whether the document that defines `version` defines this code (§13: no
+/// other one may be sent).
+fn code_exists(version: u8, code: u16) -> bool {
+    code <= match version {
+        0 => 7,
+        1 => 8,
+        _ => 13,
+    }
+}
+
 /// Runs the RTR client for one `BgpInstance` until aborted: one cache at a
-/// time, in `preference` order (RFC 8210 §10), publishing every changed VRP
+/// time, in `preference` order (RFC 8210 §10), publishing every changed data
 /// set on `out`. A failed or closed session moves on to the next cache; once
 /// every cache has been tried it waits the retry interval and starts over.
 // ponytail: no preemption — a session on a less preferred cache is kept until
@@ -346,18 +482,20 @@ pub async fn run(
     auths: HashMap<SocketAddr, ResolvedAuth>,
     vrf: Option<String>,
     status: SharedStatus,
-    out: watch::Sender<Arc<VrpTable>>,
+    out: watch::Sender<RpkiData>,
 ) {
-    let current = out.borrow().clone();
+    // Data taken over from an earlier client expires too.
+    let seeded = *out.borrow() != RpkiData::default();
     let mut client = Client {
+        answered: vec![None; caches.len()],
         caches,
         auths,
         vrf,
         status,
         out,
-        current,
+        source: None,
         intervals: Intervals::default(),
-        data_at: None,
+        data_at: seeded.then(Instant::now),
     };
     client.run().await;
 }
@@ -369,17 +507,30 @@ struct Client {
     auths: HashMap<SocketAddr, ResolvedAuth>,
     vrf: Option<String>,
     status: SharedStatus,
-    out: watch::Sender<Arc<VrpTable>>,
-    current: Arc<VrpTable>,
+    /// The published data is also the client's own copy.
+    out: watch::Sender<RpkiData>,
+    /// The cache that sent the published data.
+    source: Option<usize>,
+    /// Per cache, the version it last answered a query with. Forgotten when
+    /// the data expires, so a cache that lost a version is not stuck.
+    answered: Vec<Option<u8>>,
     intervals: Intervals,
     /// The last End of Data — the expire interval runs from it.
     data_at: Option<Instant>,
+}
+
+/// The data set being received, between Cache Response and End of Data.
+#[derive(Default)]
+struct Work {
+    vrps: VrpTable,
+    aspas: AspaTable,
 }
 
 impl Client {
     async fn run(&mut self) {
         loop {
             for i in 0..self.caches.len() {
+                // Every round starts at the highest version again.
                 let mut version = VERSION;
                 loop {
                     let end = match self.connect(i).await {
@@ -391,7 +542,10 @@ impl Client {
                     };
                     match end {
                         End::Downgrade(v) if v < version => {
-                            info!(cache = %self.addr(i), version = v, "rpki cache speaks an older version, reconnecting with it");
+                            info!(cache = %self.addr(i), from = version, version = v,
+                                evt = "rpki-version-downgrade",
+                                "rpki cache refuses the protocol version, reconnecting with an older one"
+                            );
                             version = v;
                         }
                         _ => break,
@@ -400,6 +554,7 @@ impl Client {
                 self.update(i, |s| {
                     s.state = RpkiSessionState::Idle;
                     s.active = false;
+                    s.tls_group = None;
                 });
                 self.expire_if_due();
             }
@@ -413,17 +568,37 @@ impl Client {
     }
 
     fn addr(&self, i: usize) -> SocketAddr {
-        SocketAddr::new(self.caches[i].address, self.caches[i].port)
+        super::socket_addr(&self.caches[i])
     }
 
-    async fn connect(&self, i: usize) -> io::Result<TcpStream> {
-        let auth = self.auths.get(&self.addr(i));
-        tokio::time::timeout(
+    async fn connect(
+        &self,
+        i: usize,
+    ) -> io::Result<Either<TcpStream, nos_pki::outbound::Stream>> {
+        let addr = self.addr(i);
+        let tcp = timeout(
             CONNECT_TIMEOUT,
-            tcp::connect(self.addr(i), None, self.vrf.as_deref(), auth, None),
+            tcp::connect(
+                addr,
+                None,
+                self.vrf.as_deref(),
+                self.auths.get(&addr),
+                None,
+            ),
         )
         .await
-        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out")))
+        .unwrap_or_else(|_| {
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "connect timed out",
+            ))
+        })?;
+        let Some(tls) = &self.caches[i].tls else {
+            return Ok(Either::Left(tcp));
+        };
+        let (stream, n) = tls_connector(tls, addr.ip())?.connect(tcp).await?;
+        self.update(i, |s| s.tls_group = Some(n.kx));
+        Ok(Either::Right(stream))
     }
 
     fn update(&self, i: usize, f: impl FnOnce(&mut super::CacheStatus)) {
@@ -436,35 +611,113 @@ impl Client {
         self.data_at.map(|t| t + secs(self.intervals.expire))
     }
 
+    /// 8210bis §10: when a query sent now is stalled.
+    fn stalled_at(&self) -> Option<Instant> {
+        Some(Instant::now() + (3 * secs(self.intervals.retry)).max(STALL_MIN))
+    }
+
     /// RFC 8210 §6: data older than the expire interval is dropped, so every
-    /// route goes back to not-found.
+    /// route goes back to not-found and no path is verified any more.
     fn expire_if_due(&mut self) {
         if self.expire_at().is_some_and(|at| at <= Instant::now()) {
-            self.data_at = None;
+            let (vrps, aspas) = self.held();
             warn!(
-                vrps = self.current.len(),
+                vrps,
+                aspas,
                 evt = "rpki-data-expired",
                 "rpki data expired, every route is not-found until a cache answers"
             );
-            self.publish(VrpTable::default());
-            for s in self.status.lock().expect("rpki status lock").iter_mut() {
-                s.active = false;
-                s.vrp_count = 0;
-            }
+            self.answered.fill(None);
+            self.drop_data();
         }
     }
 
-    fn publish(&mut self, table: VrpTable) {
-        if table != *self.current {
-            self.current = Arc::new(table);
-            self.out.send_replace(self.current.clone());
+    fn held(&self) -> (usize, usize) {
+        let d = self.out.borrow();
+        (d.vrps.len(), d.aspas.len())
+    }
+
+    fn drop_data(&mut self) {
+        self.data_at = None;
+        self.source = None;
+        self.publish(Work::default());
+        for s in self.status.lock().expect("rpki status lock").iter_mut() {
+            s.active = false;
+            s.vrp_count = 0;
+            s.aspa_count = 0;
+        }
+    }
+
+    /// Both tables change in one step; an unchanged one keeps its `Arc`.
+    fn publish(&mut self, work: Work) {
+        self.out.send_if_modified(|d| {
+            let (vrps, aspas) = (work.vrps != *d.vrps, work.aspas != *d.aspas);
+            if vrps {
+                d.vrps = Arc::new(work.vrps);
+            }
+            if aspas {
+                d.aspas = Arc::new(work.aspas);
+            }
+            vrps || aspas
+        });
+    }
+
+    /// 8210bis §13: a fatal error in version 2 also voids the data of the
+    /// cache that caused it. Versions 0 and 1 keep it until it expires.
+    fn end_on(&mut self, i: usize, version: u8, code: u16) -> End {
+        if version >= 2 && fatal(code) && self.source == Some(i) {
+            let (vrps, aspas) = self.held();
+            warn!(cache = %self.addr(i), code, vrps, aspas, evt = "rpki-data-flushed",
+                "rpki data of the cache dropped after a fatal error"
+            );
+            self.drop_data();
+        }
+        End::Closed
+    }
+
+    /// Refuses what the cache sent: an Error Report, unless the version does
+    /// not define the code or the PDU was one itself, then the end.
+    async fn refuse<W: AsyncWrite + Unpin>(
+        &mut self,
+        i: usize,
+        writer: &mut FramedWrite<W, RtrCodec>,
+        r: Refused,
+    ) -> End {
+        let version = writer.encoder().version;
+        warn!(cache = %self.addr(i), code = r.code, error = r.why, evt = "rpki-session-error", "rpki session error");
+        if code_exists(version, r.code) && !r.is_error_report() {
+            let code = r.code;
+            let _ = timeout(
+                REPORT_TIMEOUT,
+                writer.send(Pdu::ErrorReport {
+                    code,
+                    pdu: r.pdu,
+                    text: r.why.into(),
+                }),
+            )
+            .await;
+        }
+        self.end_on(i, version, r.code)
+    }
+
+    /// The connection ended before any answer: some caches do that instead
+    /// of naming the versions they speak. A cache that did answer this
+    /// version before only restarted, or the network failed.
+    fn closed_unanswered(&self, i: usize, version: u8) -> End {
+        match self.answered[i] {
+            Some(v) if v >= version => End::Closed,
+            _ if version == 0 => End::Closed,
+            _ => End::Downgrade(version - 1),
         }
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn session(&mut self, i: usize, stream: TcpStream, version: u8) -> End {
+    async fn session<S>(&mut self, i: usize, stream: S, version: u8) -> End
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
         let addr = self.addr(i);
-        let (r, w) = stream.into_split();
+        let (r, w) = tokio::io::split(stream);
         let mut reader = FramedRead::new(r, RtrCodec { version });
         let mut writer = FramedWrite::new(w, RtrCodec { version });
         info!(cache = %addr, version, evt = "rpki-cache-connected", "rpki cache connected");
@@ -472,70 +725,126 @@ impl Client {
             s.state = RpkiSessionState::Syncing;
             s.version = Some(version);
         });
-        let mut negotiated = false;
+        let bad = |why| Refused {
+            code: ERR_CORRUPT_DATA,
+            why,
+            pdu: Bytes::new(),
+        };
+        // The cache answered a query: the version is settled.
+        let mut answered = false;
         let mut session_id: Option<u16> = None;
         let mut serial = 0u32;
-        // The VRP set being received; `Some` between Cache Response and End
-        // of Data.
-        let mut work: Option<VrpTable> = None;
+        // `Some` between Cache Response and End of Data.
+        let mut work: Option<Work> = None;
         // The outstanding query is a Reset Query: start from an empty set.
         let mut full = true;
         let mut refresh_at: Option<Instant> = None;
+        // A query is outstanding until then.
+        let mut deadline = self.stalled_at();
         if writer.send(Pdu::ResetQuery).await.is_err() {
-            return End::Closed;
+            return self.closed_unanswered(i, version);
         }
         loop {
             let expire_at = self.expire_at();
+            let at = |t: Option<Instant>| sleep_until(t.unwrap_or_else(Instant::now));
             let frame = tokio::select! {
                 frame = reader.next() => frame,
-                () = sleep_until(refresh_at.unwrap_or_else(Instant::now)), if refresh_at.is_some() => {
-                    refresh_at = Some(Instant::now() + secs(self.intervals.refresh));
-                    if let Some(session) = session_id
-                        && writer.send(Pdu::SerialQuery { session, serial }).await.is_err() {
+                () = at(refresh_at), if refresh_at.is_some() => {
+                    refresh_at = None;
+                    if let Some(session) = session_id {
+                        deadline = self.stalled_at();
+                        if writer.send(Pdu::SerialQuery { session, serial }).await.is_err() {
                             return End::Closed;
                         }
+                    }
                     continue;
                 }
-                () = sleep_until(expire_at.unwrap_or_else(Instant::now)), if expire_at.is_some() => {
+                () = at(deadline), if deadline.is_some() => {
+                    return self.refuse(i, &mut writer, Refused {
+                        code: ERR_TRANSPORT,
+                        why: "no end of data in time",
+                        pdu: Bytes::new(),
+                    }).await;
+                }
+                () = at(expire_at), if expire_at.is_some() => {
                     self.expire_if_due();
+                    // A serial update has nothing to start from any more,
+                    // and this cache did not refresh the data in time.
+                    if !full {
+                        return End::Closed;
+                    }
                     continue;
                 }
             };
             let frame = match frame {
                 Some(Ok(f)) => f,
-                Some(Err(e)) => {
-                    warn!(cache = %addr, error = %e, "rpki session error");
-                    let _ = writer
-                        .send(Pdu::ErrorReport {
-                            code: ERR_CORRUPT_DATA,
-                            pdu: Bytes::new(),
-                            text: e.to_string(),
-                        })
-                        .await;
-                    return End::Closed;
+                Some(Err(RtrError::Pdu(r))) => return self.refuse(i, &mut writer, r).await,
+                Some(Err(RtrError::Io(e))) => {
+                    info!(cache = %addr, error = %e, "rpki session failed");
+                    if answered {
+                        return End::Closed;
+                    }
+                    return self.closed_unanswered(i, version);
                 }
                 None => {
                     info!(cache = %addr, "rpki cache closed the session");
-                    return End::Closed;
+                    if answered {
+                        return End::Closed;
+                    }
+                    return self.closed_unanswered(i, version);
                 }
             };
-            // RFC 8210 §7: the cache's first answer settles the version.
-            if frame.version != version {
-                if !negotiated && frame.version < version {
-                    return End::Downgrade(frame.version);
+            if !answered {
+                match &frame.pdu {
+                    // §7: ignored whatever its version until the cache answers.
+                    Pdu::SerialNotify { .. } => continue,
+                    // One step at a time: the header version of this report is
+                    // not always one the cache speaks best (StayRTR: 0).
+                    Pdu::ErrorReport { code, text, .. }
+                        if *code == ERR_UNSUPPORTED_VERSION || frame.version < version =>
+                    {
+                        warn!(cache = %addr, version, code, text = %text, "rpki cache refused the query");
+                        return version
+                            .checked_sub(1)
+                            .map_or(End::Closed, End::Downgrade);
+                    }
+                    _ if frame.version < version => return End::Downgrade(frame.version),
+                    _ => {}
                 }
-                warn!(cache = %addr, version = frame.version, "rpki pdu with an unexpected version");
-                return End::Closed;
             }
-            negotiated = true;
+            if frame.version != version {
+                if let Pdu::ErrorReport { code, text, .. } = &frame.pdu {
+                    warn!(cache = %addr, code, text = %text, "rpki cache sent an error report");
+                    return self.end_on(i, version, ERR_UNEXPECTED_VERSION);
+                }
+                return self
+                    .refuse(
+                        i,
+                        &mut writer,
+                        Refused {
+                            code: ERR_UNEXPECTED_VERSION,
+                            why: "pdu with an unexpected version",
+                            pdu: Bytes::new(),
+                        },
+                    )
+                    .await;
+            }
+            answered = true;
+            self.answered[i] = Some(version);
             match frame.pdu {
                 Pdu::CacheResponse { session } => {
                     if !full && session_id != Some(session) {
                         // RFC 8210 §5.1: a new session id means the cache
                         // restarted; its serials mean nothing any more.
+                        if version >= 2 {
+                            return self
+                                .refuse(i, &mut writer, bad("the session id changed"))
+                                .await;
+                        }
                         warn!(cache = %addr, "rpki cache session id changed, resetting");
                         full = true;
                         work = None;
+                        deadline = self.stalled_at();
                         if writer.send(Pdu::ResetQuery).await.is_err() {
                             return End::Closed;
                         }
@@ -543,22 +852,53 @@ impl Client {
                     }
                     session_id = Some(session);
                     work = Some(if full {
-                        VrpTable::default()
+                        Work::default()
                     } else {
-                        (*self.current).clone()
+                        let d = self.out.borrow();
+                        Work {
+                            vrps: (*d.vrps).clone(),
+                            aspas: (*d.aspas).clone(),
+                        }
                     });
                 }
+                Pdu::Prefix {
+                    announce: false, ..
+                }
+                | Pdu::Aspa {
+                    announce: false, ..
+                } if version >= 2 && full => {
+                    return self
+                        .refuse(i, &mut writer, bad("a withdrawal in a full data set"))
+                        .await;
+                }
+                // ponytail: a duplicate announce or an unknown withdraw
+                // (RFC 8210 §12 codes 6/7) is tolerated, not an error.
                 Pdu::Prefix { announce, vrp } => {
-                    let Some(table) = work.as_mut() else {
-                        warn!(cache = %addr, "rpki prefix pdu outside a cache response");
-                        return End::Closed;
+                    let Some(w) = work.as_mut() else {
+                        return self
+                            .refuse(i, &mut writer, bad("a prefix outside a cache response"))
+                            .await;
                     };
-                    // ponytail: a duplicate announce or an unknown withdraw
-                    // (RFC 8210 §12 codes 6/7) is tolerated, not an error.
                     if announce {
-                        table.announce(vrp);
+                        w.vrps.announce(vrp);
                     } else {
-                        table.withdraw(vrp);
+                        w.vrps.withdraw(vrp);
+                    }
+                }
+                Pdu::Aspa {
+                    announce,
+                    customer,
+                    providers,
+                } => {
+                    let Some(w) = work.as_mut() else {
+                        return self
+                            .refuse(i, &mut writer, bad("an aspa outside a cache response"))
+                            .await;
+                    };
+                    if announce {
+                        w.aspas.announce(customer, providers);
+                    } else {
+                        w.aspas.withdraw(customer);
                     }
                 }
                 Pdu::EndOfData {
@@ -566,24 +906,43 @@ impl Client {
                     serial: s,
                     intervals,
                 } => {
-                    let Some(table) = work.take() else {
-                        warn!(cache = %addr, "rpki end of data outside a cache response");
-                        return End::Closed;
+                    let Some(w) = work.take() else {
+                        return self
+                            .refuse(
+                                i,
+                                &mut writer,
+                                bad("an end of data outside a cache response"),
+                            )
+                            .await;
                     };
                     if session_id != Some(session) {
-                        warn!(cache = %addr, "rpki end of data for another session");
-                        return End::Closed;
+                        return self
+                            .refuse(i, &mut writer, bad("an end of data for another session"))
+                            .await;
+                    }
+                    if version >= 2
+                        && intervals.is_some_and(|v| v.expire <= v.refresh.max(v.retry))
+                    {
+                        return self
+                            .refuse(
+                                i,
+                                &mut writer,
+                                bad("an expire interval not above refresh and retry"),
+                            )
+                            .await;
                     }
                     serial = s;
                     full = false;
+                    deadline = None;
                     if let Some(iv) = intervals {
                         self.intervals = iv.clamped();
                     }
                     let now = Instant::now();
                     self.data_at = Some(now);
+                    self.source = Some(i);
                     refresh_at = Some(now + secs(self.intervals.refresh));
-                    self.publish(table);
-                    let vrps = self.current.len();
+                    self.publish(w);
+                    let (vrps, aspas) = self.held();
                     for (j, st) in self
                         .status
                         .lock()
@@ -597,28 +956,41 @@ impl Client {
                             st.session_id = Some(session);
                             st.serial = Some(serial);
                             st.vrp_count = vrps;
+                            st.aspa_count = aspas;
                             st.last_update = Some(now.into_std());
                         } else {
                             st.vrp_count = 0;
+                            st.aspa_count = 0;
                         }
                     }
-                    info!(cache = %addr, session_id = session, serial, vrps,
+                    info!(cache = %addr, session_id = session, serial, vrps, aspas,
                         evt = "rpki-end-of-data", "rpki end of data"
                     );
                 }
-                Pdu::SerialNotify { .. } => {
-                    if let (Some(session), None) = (session_id, &work)
-                        && writer
+                Pdu::SerialNotify { session, .. } => {
+                    if version >= 2 && session_id.is_some_and(|s| s != session) {
+                        return self
+                            .refuse(i, &mut writer, bad("a serial notify for another session"))
+                            .await;
+                    }
+                    // An outstanding query brings the newest data anyway.
+                    if let (Some(session), None) = (session_id, deadline) {
+                        refresh_at = None;
+                        deadline = self.stalled_at();
+                        if writer
                             .send(Pdu::SerialQuery { session, serial })
                             .await
                             .is_err()
-                    {
-                        return End::Closed;
+                        {
+                            return End::Closed;
+                        }
                     }
                 }
                 Pdu::CacheReset => {
                     full = true;
                     work = None;
+                    refresh_at = None;
+                    deadline = self.stalled_at();
                     if writer.send(Pdu::ResetQuery).await.is_err() {
                         return End::Closed;
                     }
@@ -626,437 +998,31 @@ impl Client {
                 Pdu::RouterKey => {}
                 Pdu::ErrorReport { code, text, .. } => {
                     warn!(cache = %addr, code, text = %text, "rpki cache sent an error report");
-                    return End::Closed;
+                    return self.end_on(i, version, code);
                 }
                 Pdu::SerialQuery { .. } | Pdu::ResetQuery => {
-                    warn!(cache = %addr, "rpki cache sent a router-only pdu");
-                    return End::Closed;
+                    return self
+                        .refuse(i, &mut writer, bad("a pdu only a router sends"))
+                        .await;
                 }
             }
         }
     }
+}
+
+/// The TLS client of one cache. The commit checked the settings, so an error
+/// here is a cache that stays unreachable, never one that is trusted blindly.
+fn tls_connector(t: &RpkiTls, addr: IpAddr) -> io::Result<nos_pki::outbound::Connector> {
+    use nos_pki::outbound::{Connector, Trust};
+    let trust = match (&t.fingerprint, &t.trust_anchor) {
+        (Some(f), _) => Trust::Fingerprint(
+            nos_proto::parse_fingerprint(f).ok_or_else(|| corrupt("malformed fingerprint"))?,
+        ),
+        (None, Some(pem)) => Trust::AnchorPem(pem),
+        (None, None) => return Err(corrupt("neither trust-anchor nor fingerprint")),
+    };
+    Connector::new(&trust, t.server_name.as_deref(), addr, false)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::net::TcpListener;
-
-    fn vrp(prefix: &str, max_len: u8, asn: u32) -> Vrp {
-        Vrp {
-            prefix: prefix.parse().unwrap(),
-            max_len,
-            asn,
-        }
-    }
-
-    fn roundtrip(version: u8, pdu: Pdu) -> Frame {
-        let mut codec = RtrCodec { version };
-        let mut buf = BytesMut::new();
-        codec.encode(pdu, &mut buf).unwrap();
-        let frame = codec.decode(&mut buf).unwrap().unwrap();
-        assert_eq!(buf.len(), 0);
-        frame
-    }
-
-    #[test]
-    fn pdus_roundtrip() {
-        for pdu in [
-            Pdu::SerialNotify {
-                session: 7,
-                serial: 9,
-            },
-            Pdu::SerialQuery {
-                session: 7,
-                serial: 9,
-            },
-            Pdu::ResetQuery,
-            Pdu::CacheResponse { session: 7 },
-            Pdu::Prefix {
-                announce: true,
-                vrp: vrp("10.0.0.0/8", 24, 65001),
-            },
-            Pdu::Prefix {
-                announce: false,
-                vrp: vrp("2001:db8::/32", 48, 65001),
-            },
-            Pdu::EndOfData {
-                session: 7,
-                serial: 9,
-                intervals: Some(Intervals::default()),
-            },
-            Pdu::CacheReset,
-            Pdu::ErrorReport {
-                code: ERR_NO_DATA,
-                pdu: Bytes::from_static(&[1, 2, 0, 0, 0, 0, 0, 8]),
-                text: "no data".into(),
-            },
-        ] {
-            assert_eq!(roundtrip(1, pdu.clone()), Frame { version: 1, pdu });
-        }
-        // Version 0 End of Data carries no intervals.
-        assert_eq!(
-            roundtrip(
-                0,
-                Pdu::EndOfData {
-                    session: 1,
-                    serial: 2,
-                    intervals: Some(Intervals::default())
-                }
-            )
-            .pdu,
-            Pdu::EndOfData {
-                session: 1,
-                serial: 2,
-                intervals: None
-            }
-        );
-    }
-
-    fn dec(bytes: &[u8]) -> (io::Result<Option<Frame>>, usize) {
-        let mut b = BytesMut::from(bytes);
-        let r = RtrCodec { version: 1 }.decode(&mut b);
-        (r, b.len())
-    }
-
-    #[test]
-    fn header_boundary_lengths() {
-        // 8 bytes with length 8: a complete Reset Query.
-        let rq = [1, RESET_QUERY, 0, 0, 0, 0, 0, 8];
-        let (r, left) = dec(&rq);
-        assert_eq!(r.unwrap().unwrap().pdu, Pdu::ResetQuery);
-        assert_eq!(left, 0);
-        // 7 bytes: header incomplete, nothing consumed.
-        let (r, left) = dec(&rq[..7]);
-        assert!(r.unwrap().is_none());
-        assert_eq!(left, 7);
-        // Length 7 (below header) and MAX_PDU + 1 are corrupt.
-        assert!(dec(&[1, 2, 0, 0, 0, 0, 0, 7]).0.is_err());
-        let over = u32::try_from(MAX_PDU + 1).unwrap().to_be_bytes();
-        assert!(dec(&[1, 2, 0, 0, over[0], over[1], over[2], over[3]])
-            .0
-            .is_err());
-        // Length MAX_PDU is accepted: it waits for the rest.
-        let max = u32::try_from(MAX_PDU).unwrap().to_be_bytes();
-        let (r, _) = dec(&[1, 2, 0, 0, max[0], max[1], max[2], max[3]]);
-        assert!(r.unwrap().is_none());
-    }
-
-    #[test]
-    fn one_byte_short_waits_and_exact_decodes() {
-        let sn = [1, SERIAL_NOTIFY, 0, 7, 0, 0, 0, 12, 0, 0, 0, 9];
-        let (r, left) = dec(&sn[..11]);
-        assert!(r.unwrap().is_none());
-        assert_eq!(left, 11);
-        assert_eq!(
-            dec(&sn).0.unwrap().unwrap().pdu,
-            Pdu::SerialNotify {
-                session: 7,
-                serial: 9
-            }
-        );
-        // Declared length 8 but a type needing a body: truncated, not a panic.
-        assert!(dec(&[1, SERIAL_NOTIFY, 0, 7, 0, 0, 0, 8]).0.is_err());
-    }
-
-    fn prefix_pdu(ty: u8, plen: u8, max_len: u8) -> Vec<u8> {
-        let alen = if ty == IPV4_PREFIX { 4 } else { 16 };
-        let mut v = vec![1, ty, 0, 0, 0, 0, 0, u8::try_from(16 + alen).unwrap()];
-        v.extend([1, plen, max_len, 0]);
-        v.extend(vec![0; alen]);
-        v.extend([0, 0, 0xfd, 0xe9]);
-        v
-    }
-
-    #[test]
-    fn prefix_max_len_bounds() {
-        for (ty, plen, top) in [(IPV4_PREFIX, 24u8, 32u8), (IPV6_PREFIX, 48, 128)] {
-            assert!(dec(&prefix_pdu(ty, plen, plen)).0.unwrap().is_some());
-            assert!(dec(&prefix_pdu(ty, plen, top)).0.unwrap().is_some());
-            assert!(dec(&prefix_pdu(ty, plen, plen - 1)).0.is_err());
-            assert!(dec(&prefix_pdu(ty, plen, top + 1)).0.is_err());
-        }
-    }
-
-    #[test]
-    fn wire_layout_and_bad_input() {
-        let mut buf = BytesMut::new();
-        RtrCodec { version: 1 }
-            .encode(
-                Pdu::Prefix {
-                    announce: true,
-                    vrp: vrp("192.0.2.0/24", 24, 65010),
-                },
-                &mut buf,
-            )
-            .unwrap();
-        assert_eq!(
-            &buf[..],
-            &[1, 4, 0, 0, 0, 0, 0, 20, 1, 24, 24, 0, 192, 0, 2, 0, 0, 0, 0xfd, 0xf2]
-        );
-        let mut codec = RtrCodec { version: 1 };
-        // Partial frame: wait for more.
-        let mut partial = BytesMut::from(&buf[..10]);
-        assert_eq!(codec.decode(&mut partial).unwrap(), None);
-        // max length shorter than the prefix.
-        let mut bad = buf.clone();
-        bad[10] = 16;
-        assert!(codec.decode(&mut bad).is_err());
-        let mut bad = BytesMut::from(&[1u8, 4, 0, 0, 0, 0, 0, 4][..]);
-        assert!(codec.decode(&mut bad).is_err(), "length below the header");
-        let mut bad = BytesMut::from(&[1u8, 99, 0, 0, 0, 0, 0, 8][..]);
-        assert!(codec.decode(&mut bad).is_err(), "unknown type");
-    }
-
-    /// A scripted cache: answers one connection with the given PDUs per
-    /// received query, in order.
-    async fn fake_cache(
-        listener: TcpListener,
-        version: u8,
-        script: Vec<(Option<Pdu>, Vec<Pdu>)>,
-    ) -> TcpStream {
-        let (stream, _) = listener.accept().await.unwrap();
-        let (r, w) = stream.into_split();
-        let mut reader = FramedRead::new(r, RtrCodec { version });
-        let mut writer = FramedWrite::new(w, RtrCodec { version });
-        for (expect, replies) in script {
-            if let Some(expect) = expect {
-                let got = reader.next().await.unwrap().unwrap();
-                assert_eq!(got.pdu, expect);
-            }
-            for p in replies {
-                writer.send(p).await.unwrap();
-            }
-        }
-        reader.into_inner().reunite(writer.into_inner()).unwrap()
-    }
-
-    fn cache(addr: SocketAddr, preference: u8) -> RpkiCache {
-        RpkiCache {
-            address: addr.ip(),
-            port: addr.port(),
-            preference,
-            auth: None,
-        }
-    }
-
-    async fn wait_len(rx: &mut watch::Receiver<Arc<VrpTable>>, len: usize) -> Arc<VrpTable> {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let t = rx.borrow_and_update().clone();
-                if t.len() == len {
-                    return t;
-                }
-                rx.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("vrp table never reached the expected size")
-    }
-
-    #[allow(clippy::unnecessary_wraps)] // reads as the field it fills
-    fn intervals(expire: u32) -> Option<Intervals> {
-        Some(Intervals {
-            refresh: 3600,
-            retry: 1,
-            expire,
-        })
-    }
-
-    #[tokio::test]
-    async fn reset_serial_and_cache_reset() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let a = vrp("10.0.0.0/16", 24, 65001);
-        let b = vrp("2001:db8::/32", 48, 65002);
-        let server = tokio::spawn(fake_cache(
-            listener,
-            1,
-            vec![
-                (
-                    Some(Pdu::ResetQuery),
-                    vec![
-                        Pdu::CacheResponse { session: 5 },
-                        Pdu::Prefix {
-                            announce: true,
-                            vrp: a,
-                        },
-                        Pdu::Prefix {
-                            announce: true,
-                            vrp: b,
-                        },
-                        Pdu::EndOfData {
-                            session: 5,
-                            serial: 1,
-                            intervals: intervals(7200),
-                        },
-                        Pdu::SerialNotify {
-                            session: 5,
-                            serial: 2,
-                        },
-                    ],
-                ),
-                (
-                    Some(Pdu::SerialQuery {
-                        session: 5,
-                        serial: 1,
-                    }),
-                    vec![
-                        Pdu::CacheResponse { session: 5 },
-                        Pdu::Prefix {
-                            announce: false,
-                            vrp: a,
-                        },
-                        Pdu::EndOfData {
-                            session: 5,
-                            serial: 2,
-                            intervals: intervals(7200),
-                        },
-                        Pdu::CacheReset,
-                    ],
-                ),
-                (
-                    Some(Pdu::ResetQuery),
-                    vec![
-                        Pdu::CacheResponse { session: 5 },
-                        Pdu::EndOfData {
-                            session: 5,
-                            serial: 3,
-                            intervals: intervals(7200),
-                        },
-                    ],
-                ),
-            ],
-        ));
-        let (tx, mut rx) = watch::channel(Arc::new(VrpTable::default()));
-        let status = super::super::new_status(&[cache(addr, 0)]);
-        let client = tokio::spawn(run(
-            vec![cache(addr, 0)],
-            HashMap::new(),
-            None,
-            status.clone(),
-            tx,
-        ));
-        let t = wait_len(&mut rx, 2).await;
-        assert_eq!(
-            t.validate("10.0.1.0/24".parse().unwrap(), Some(65001)),
-            nos_rpl::ValidationState::Valid
-        );
-        let t = wait_len(&mut rx, 1).await;
-        assert_eq!(
-            t.validate("10.0.1.0/24".parse().unwrap(), Some(65001)),
-            nos_rpl::ValidationState::NotFound,
-            "serial update withdrew it"
-        );
-        wait_len(&mut rx, 0).await;
-        let _stream = server.await.unwrap();
-        let s = status.lock().unwrap()[0].clone();
-        assert_eq!(
-            (s.state, s.active, s.serial, s.session_id, s.version),
-            (
-                RpkiSessionState::Established,
-                true,
-                Some(3),
-                Some(5),
-                Some(1)
-            )
-        );
-        client.abort();
-    }
-
-    #[tokio::test]
-    async fn downgrades_to_version_0() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            // First connection: a v0-only cache refuses v1.
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut framed = tokio_util::codec::Framed::new(stream, RtrCodec { version: 0 });
-            assert_eq!(framed.next().await.unwrap().unwrap().version, 1);
-            framed
-                .send(Pdu::ErrorReport {
-                    code: 4,
-                    pdu: Bytes::new(),
-                    text: "unsupported version".into(),
-                })
-                .await
-                .unwrap();
-            drop(framed);
-            fake_cache(
-                listener,
-                0,
-                vec![(
-                    Some(Pdu::ResetQuery),
-                    vec![
-                        Pdu::CacheResponse { session: 1 },
-                        Pdu::Prefix {
-                            announce: true,
-                            vrp: vrp("10.0.0.0/8", 8, 1),
-                        },
-                        Pdu::EndOfData {
-                            session: 1,
-                            serial: 1,
-                            intervals: None,
-                        },
-                    ],
-                )],
-            )
-            .await
-        });
-        let (tx, mut rx) = watch::channel(Arc::new(VrpTable::default()));
-        let status = super::super::new_status(&[cache(addr, 0)]);
-        let client = tokio::spawn(run(
-            vec![cache(addr, 0)],
-            HashMap::new(),
-            None,
-            status.clone(),
-            tx,
-        ));
-        wait_len(&mut rx, 1).await;
-        let _stream = server.await.unwrap();
-        assert_eq!(status.lock().unwrap()[0].version, Some(0));
-        client.abort();
-    }
-
-    #[tokio::test]
-    async fn fails_over_and_expires() {
-        // The preferred cache refuses connections (nothing listens there).
-        let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead_addr = dead.local_addr().unwrap();
-        drop(dead);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(fake_cache(
-            listener,
-            1,
-            vec![(
-                Some(Pdu::ResetQuery),
-                vec![
-                    Pdu::CacheResponse { session: 1 },
-                    Pdu::Prefix {
-                        announce: true,
-                        vrp: vrp("10.0.0.0/8", 8, 1),
-                    },
-                    Pdu::EndOfData {
-                        session: 1,
-                        serial: 1,
-                        intervals: intervals(1),
-                    },
-                ],
-            )],
-        ));
-        let caches = super::super::sorted(vec![cache(addr, 2), cache(dead_addr, 1)]);
-        assert_eq!(caches[0].port, dead_addr.port(), "preference order");
-        let (tx, mut rx) = watch::channel(Arc::new(VrpTable::default()));
-        let status = super::super::new_status(&caches);
-        let client = tokio::spawn(run(caches, HashMap::new(), None, status.clone(), tx));
-        wait_len(&mut rx, 1).await;
-        assert!(status.lock().unwrap()[1].active);
-        // The cache goes silent (the stream is kept open, nothing more is
-        // sent): after the 1s expire the VRPs are dropped.
-        let _stream = server.await.unwrap();
-        wait_len(&mut rx, 0).await;
-        assert!(!status.lock().unwrap()[1].active);
-        client.abort();
-    }
-}
+mod tests;
