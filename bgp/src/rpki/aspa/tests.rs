@@ -24,6 +24,8 @@ fn lettered(records: &[(&str, &str)]) -> AspaTable {
     t
 }
 
+type Case<'a> = (&'a AspaTable, BgpRole, &'a [(&'a str, AspaState)]);
+
 /// The three tables of "ASPA-based AS path verification examples" (October
 /// 2026), which the draft cites in section 6.1.
 #[test]
@@ -39,7 +41,7 @@ fn the_examples_the_draft_cites() {
         ("S", "R"),
     ]);
     let (up, down) = (Provider, Customer);
-    let cases: [(&AspaTable, BgpRole, &[(&str, AspaState)]); 4] = [
+    let cases: [Case; 4] = [
         (
             &simple,
             up,
@@ -155,7 +157,7 @@ fn as0_authorizes_nobody() {
 fn the_table_replaces_withdraws_and_reports_what_changed() {
     let old = table(&[(1, &[2]), (3, &[4]), (5, &[6])]);
     let mut new = old.clone();
-    assert!(new.changed_since(&old).is_empty());
+    assert_eq!(new.changed_since(&old), Vec::<u32>::new());
     new.announce(3, [4, 7].into());
     new.withdraw(5);
     new.withdraw(5);

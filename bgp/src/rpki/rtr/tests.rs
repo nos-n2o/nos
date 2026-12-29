@@ -487,9 +487,8 @@ async fn aspa_updates_and_a_fatal_error_flushes() {
     })
     .await
     .unwrap();
-    let q = f.next().await.unwrap().unwrap().pdu;
     assert_eq!(
-        q,
+        f.next().await.unwrap().unwrap().pdu,
         Pdu::SerialQuery {
             session: 1,
             serial: 1
@@ -508,8 +507,8 @@ async fn aspa_updates_and_a_fatal_error_flushes() {
     .unwrap();
     c.rx.changed().await.unwrap();
     {
-        let d = c.rx.borrow_and_update();
-        assert_eq!((d.vrps.len(), d.aspas.len()), (1, 2));
+        let data = c.rx.borrow_and_update();
+        assert_eq!((data.vrps.len(), data.aspas.len()), (1, 2));
     }
     // 65010 lists itself: code 9, and the data goes.
     f.send(aspa(true, 65010, &[65010])).await.unwrap();
@@ -765,7 +764,9 @@ fn bad_aspa_pdus_are_refused_with_their_code() {
     let pdu = |version: u8, flags: u8, asns: &[u32]| {
         let mut v = vec![version, ASPA, flags, 0, 0, 0, 0];
         v.push(u8::try_from(8 + 4 * asns.len()).unwrap());
-        asns.iter().for_each(|a| v.extend(a.to_be_bytes()));
+        for a in asns {
+            v.extend(a.to_be_bytes());
+        }
         v
     };
     for (asns, why) in [

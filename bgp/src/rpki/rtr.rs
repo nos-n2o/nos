@@ -333,7 +333,12 @@ fn parse(version: u8, ty: u8, field: u16, mut b: Bytes) -> Result<Pdu, (u16, &'s
             if !b.remaining().is_multiple_of(4) || !announce && b.has_remaining() {
                 return Err(corrupt("bad aspa length"));
             }
-            let list: Vec<u32> = b.chunks_exact(4).map(|mut c| c.get_u32()).collect();
+            let list: Vec<u32> = b
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_be_bytes(*c))
+                .collect();
             if announce {
                 providers(customer, &list).map_err(|why| (ERR_ASPA_PROVIDERS, why))?;
             }
@@ -607,8 +612,8 @@ impl Client {
     }
 
     /// 8210bis §10: when a query sent now is stalled.
-    fn stalled_at(&self) -> Option<Instant> {
-        Some(Instant::now() + (3 * secs(self.intervals.retry)).max(STALL_MIN))
+    fn stalled_at(&self) -> Instant {
+        Instant::now() + (3 * secs(self.intervals.retry)).max(STALL_MIN)
     }
 
     /// RFC 8210 §6: data older than the expire interval is dropped, so every
@@ -735,7 +740,7 @@ impl Client {
         let mut full = true;
         let mut refresh_at: Option<Instant> = None;
         // A query is outstanding until then.
-        let mut deadline = self.stalled_at();
+        let mut deadline = Some(self.stalled_at());
         if writer.send(Pdu::ResetQuery).await.is_err() {
             return self.closed_unanswered(i, version);
         }
@@ -747,7 +752,7 @@ impl Client {
                 () = at(refresh_at), if refresh_at.is_some() => {
                     refresh_at = None;
                     if let Some(session) = session_id {
-                        deadline = self.stalled_at();
+                        deadline = Some(self.stalled_at());
                         if writer.send(Pdu::SerialQuery { session, serial }).await.is_err() {
                             return End::Closed;
                         }
@@ -837,7 +842,7 @@ impl Client {
                         warn!(cache = %addr, "rpki cache session id changed, resetting");
                         full = true;
                         work = None;
-                        deadline = self.stalled_at();
+                        deadline = Some(self.stalled_at());
                         if writer.send(Pdu::ResetQuery).await.is_err() {
                             return End::Closed;
                         }
@@ -968,7 +973,7 @@ impl Client {
                     // An outstanding query brings the newest data anyway.
                     if let (Some(session), None) = (session_id, deadline) {
                         refresh_at = None;
-                        deadline = self.stalled_at();
+                        deadline = Some(self.stalled_at());
                         if writer
                             .send(Pdu::SerialQuery { session, serial })
                             .await
@@ -982,7 +987,7 @@ impl Client {
                     full = true;
                     work = None;
                     refresh_at = None;
-                    deadline = self.stalled_at();
+                    deadline = Some(self.stalled_at());
                     if writer.send(Pdu::ResetQuery).await.is_err() {
                         return End::Closed;
                     }

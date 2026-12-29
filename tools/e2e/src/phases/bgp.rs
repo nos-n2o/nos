@@ -5927,7 +5927,7 @@ async fn rpki_aspa(w: &mut World) -> anyhow::Result<()> {
          route {ASPA_VALID_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_VALID_ORIGIN} ];\n        \
          route {ASPA_LEAKED_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_LEAKED_ORIGIN} ];\n        \
          route {ASPA_UNKNOWN_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_UNKNOWN_ORIGIN} ];\n        \
-         route {ASPA_SET_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ( {ASPA_VALID_ORIGIN} ) ];\n    }}\n}}\n"
+         route {ASPA_SET_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ] ( {ASPA_VALID_ORIGIN} );\n    }}\n}}\n"
     );
     w.dock.container_remove("router-g").await;
     w.dock

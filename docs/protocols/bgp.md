@@ -1286,8 +1286,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"Md5":{"key_ref":"rpki-192-0-
 Common caches (Routinator, for example) do not support TCP-AO, but serve RTR over TLS. NOS checks the cache's certificate through a CA you give it, or by its fingerprint:
 
 ```
-set bgp instance r1 rpki-cache 192.0.2.50 tls trust-anchor "-----BEGIN CERTIFICATE-----..."
-set bgp instance r1 rpki-cache 192.0.2.50 tls server-name rpki.example.net
+set bgp instance r1 rpki-cache 192.0.2.50 tls trust-anchor "-----BEGIN CERTIFICATE-----..." server-name rpki.example.net
 delete bgp instance r1 rpki-cache 192.0.2.50 tls
 ```
 
@@ -1297,6 +1296,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"trust_anchor":null,"fingerpr
 ```
 
 - Set exactly one of `trust-anchor` and `fingerprint`. `trust-anchor` needs `server-name`: the DNS name the certificate must carry in its subjectAltName. With `fingerprint` the name is not checked.
+- One `set ... tls` line gives all the values: a later one replaces it as a whole.
 - The default port is 324 (`rpki-rtr-tls`).
 - TLS 1.3 with the `X25519MLKEM768` key exchange only. A cache that offers only classical key exchange is not reached: `rpki cache unreachable`, with the reason.
 - NOS presents no client certificate. A cache that asks for one refuses the session.
@@ -1579,7 +1579,7 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | ao-key rnext | `… ao-key <send-id> rnext` / `set ao-key <send-id> rnext` | `is_rnext` in the key | flag | at most one key | Key this router asks the peer to switch to; applied to the live session in place | `show bgp summary | json` (`ao_rnext_key`) |
 | exclude-options | `… ao-key <send-id> exclude-options` / `set ao-key <send-id> exclude-options`; `delete ao-key <send-id> exclude-options` | `exclude_options` in the key | boolean; default `false` | the key must exist | Leaves TCP options out of the MAC; both sides must agree | `show bgp summary` (session up) |
 | rpki-cache auth | `set bgp instance <i> rpki-cache <addr> md5-password <label>` or `… ao-key …`; `delete … auth` | `…/rpki-cache/<addr>/auth`, as a peer-group's `auth` | default: none (plain TCP) | as a peer-group's `auth` | TCP-MD5 or TCP-AO on the RTR session; see [Authenticating the cache session](#authenticating-the-cache-session-rfc-8210-9) | `show bgp rpki` (`auth yes`) |
-| rpki-cache tls | `… rpki-cache <addr> tls trust-anchor <pem>`, `… tls server-name <name>`, `… tls fingerprint <SHA-256:…>`; `delete … tls` | `…/rpki-cache/<addr>/tls`, `{"trust_anchor":"<pem>","fingerprint":null,"server_name":"<name>"}` | default: none (plain TCP) | exactly one of `trust-anchor` (valid PEM, needs `server-name`) and `fingerprint`; not with `auth` | TLS on the RTR session; see [RTR over TLS](#rtr-over-tls) | `show bgp rpki` (`tls X25519MLKEM768`) |
+| rpki-cache tls | `… rpki-cache <addr> tls trust-anchor <pem> server-name <name>` or `… tls fingerprint <SHA-256:…>`; `delete … tls` | `…/rpki-cache/<addr>/tls`, `{"trust_anchor":"<pem>","fingerprint":null,"server_name":"<name>"}` | default: none (plain TCP) | exactly one of `trust-anchor` (valid PEM, needs `server-name`) and `fingerprint`; not with `auth` | TLS on the RTR session; see [RTR over TLS](#rtr-over-tls) | `show bgp rpki` (`tls X25519MLKEM768`) |
 | aspa-reject-invalid | `… aspa-reject-invalid` / `set aspa-reject-invalid`; `delete aspa-reject-invalid` | `…/aspa-reject-invalid`, boolean | default `false` | needs a `role` | ASPA invalid routes are held but not used; see [ASPA path verification](#aspa-path-verification) | `show bgp routes` |
 | next-hop | `… next-hop self\|unchanged` / `set next-hop self\|unchanged`; `delete next-hop` | `…/next-hop`, `"SelfAddress"`, `"Unchanged"` or `null` | default: `self` for eBGP, `unchanged` for iBGP and route-server peer-groups | none | `NEXT_HOP` of advertised routes | `show config`; `show route` on the peer |
 | route-reflector-client | `… route-reflector-client` / `set route-reflector-client`; `delete route-reflector-client` | `…/route-reflector-client`, boolean | default `false`; required in a whole-object `PUT` | iBGP peer-group only; not with route-server-client | Reflects iBGP routes to and from these peers | `show config` |

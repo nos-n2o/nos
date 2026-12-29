@@ -350,13 +350,14 @@ fn one_changed_record_cost() {
         let started = std::time::Instant::now();
         let r = rib.revalidate_peer(addr(peer), &delta);
         let scanned = started.elapsed();
+        let started = std::time::Instant::now();
         rib.redecide(&r.touched);
         println!(
             "{peer}: {} prefixes, verified {}, touched {}: lock held {scanned:?}, re-decided in {:?}",
             PREFIXES,
             r.verified,
             r.touched.len(),
-            started.elapsed() - scanned
+            started.elapsed()
         );
     }
     data.aspas = Arc::default();

@@ -2666,19 +2666,21 @@ mod tests {
     #[test]
     fn rpki_cache_tls_must_parse() {
         let run = |anchor: Option<&str>, name: &str| {
-            let mut c = Config::default();
-            c.bgp_instances = vec![nos_proto::BgpInstance {
-                name: "r1".into(),
-                rpki_caches: vec![nos_proto::RpkiCache {
-                    tls: Some(nos_proto::RpkiTls {
-                        trust_anchor: anchor.map(Into::into),
-                        fingerprint: None,
-                        server_name: Some(name.into()),
-                    }),
+            let c = Config {
+                bgp_instances: vec![nos_proto::BgpInstance {
+                    name: "r1".into(),
+                    rpki_caches: vec![nos_proto::RpkiCache {
+                        tls: Some(nos_proto::RpkiTls {
+                            trust_anchor: anchor.map(Into::into),
+                            fingerprint: None,
+                            server_name: Some(name.into()),
+                        }),
+                        ..Default::default()
+                    }],
                     ..Default::default()
                 }],
                 ..Default::default()
-            }];
+            };
             check_trust_anchors(&c)
         };
         for (anchor, name, ok) in [
