@@ -1463,6 +1463,16 @@ InterfaceL3Urpf,
     SrOnDemandAlgorithm,
     /// `BgpPeerGroup.color_steering`
     BgpPeerGroupColorSteering,
+    /// `RpkiCache.tls`
+    BgpInstanceRpkiCacheTls,
+    /// `RpkiTls.trust_anchor`
+    BgpInstanceRpkiCacheTlsTrustAnchor,
+    /// `RpkiTls.fingerprint`
+    BgpInstanceRpkiCacheTlsFingerprint,
+    /// `RpkiTls.server_name`
+    BgpInstanceRpkiCacheTlsServerName,
+    /// `BgpPeerGroup.aspa_reject_invalid`
+    BgpPeerGroupAspaRejectInvalid,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

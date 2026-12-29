@@ -56,3 +56,49 @@ impl TestPki {
         Identity::anonymous(self.ca.cert_der()).expect("anonymous identity")
     }
 }
+
+/// A TLS server `nos` does not control, with a certificate from a CA of its
+/// own: the far end of `outbound::Connector` in other crates' tests.
+pub struct OutboundServer {
+    /// The CA certificate, as PEM.
+    pub ca_pem: String,
+    /// The accepting side.
+    pub acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl OutboundServer {
+    /// `dns_name` goes into the certificate. Without `post_quantum` the server
+    /// offers classical key exchange groups only.
+    pub fn new(dns_name: &str, post_quantum: bool) -> Self {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+        let ca_key = KeyPair::generate().expect("ca key");
+        let mut ca = CertificateParams::new(vec![]).expect("ca params");
+        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_pem = ca.self_signed(&ca_key).expect("ca cert").pem();
+        let key = KeyPair::generate().expect("leaf key");
+        let leaf = CertificateParams::new(vec![dns_name.to_string()])
+            .expect("leaf params")
+            .signed_by(&key, &Issuer::new(ca, ca_key))
+            .expect("leaf cert");
+        let mut provider = default_provider();
+        provider.kx_groups = if post_quantum {
+            vec![kx_group::X25519MLKEM768]
+        } else {
+            vec![kx_group::X25519, kx_group::SECP256R1]
+        };
+        let cfg = rustls::ServerConfig::builder_with_provider(provider.into())
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("tls 1.3")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .expect("server config");
+        Self {
+            ca_pem,
+            acceptor: tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg)),
+        }
+    }
+}

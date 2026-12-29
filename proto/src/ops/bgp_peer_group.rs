@@ -618,6 +618,15 @@ pub enum BgpPeerGroupOp {
         /// Name of the prefix-list, or `None` to stop sending an ORF.
         prefix_list: Option<String>,
     },
+    /// `aspa_reject_invalid` (#2062) on/off.
+    SetAspaRejectInvalid {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `true` keeps ASPA Invalid routes out of the selection.
+        enabled: bool,
+    },
 }
 
 impl BgpPeerGroupOp {
@@ -721,6 +730,14 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::ClearEvpnExportPolicy { .. }
             | BgpPeerGroupOp::SetEnforceFirstAs { .. }
             | BgpPeerGroupOp::ClearEnforceFirstAs { .. } => self.apply_part3(config),
+            BgpPeerGroupOp::SetAspaRejectInvalid {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.aspa_reject_invalid = *enabled;
+                Ok(())
+            }
             BgpPeerGroupOp::SetOrfReceive {
                 instance,
                 name,
@@ -807,6 +824,7 @@ impl BgpPeerGroupOp {
                         default_originate_ipv6: None,
                         orf_receive: false,
                         orf_send: None,
+                        aspa_reject_invalid: false,
                         add_path: None,
                         add_path_send_count: None,
                         role: None,
@@ -1402,6 +1420,7 @@ mod tests {
             default_originate_ipv6: None,
             orf_receive: false,
             orf_send: None,
+            aspa_reject_invalid: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1466,6 +1485,22 @@ mod tests {
             .apply(&mut cfg)
             .unwrap();
             assert_eq!(cfg.bgp_instances[0].peer_groups[0].color_steering, enabled);
+        }
+    }
+
+    #[test]
+    fn set_aspa_reject_invalid_toggles_the_flag() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        for enabled in [true, false] {
+            BgpPeerGroupOp::SetAspaRejectInvalid {
+                instance: "r1".to_string(),
+                name: "pg1".to_string(),
+                enabled,
+            }
+            .apply(&mut cfg)
+            .unwrap();
+            let g = &cfg.bgp_instances[0].peer_groups[0];
+            assert_eq!(g.aspa_reject_invalid, enabled);
         }
     }
 

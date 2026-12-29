@@ -1377,11 +1377,11 @@ where
 }
 
 /// Everything a commit checks (and a loaded file must pass, #634): garde rules
-/// with the config as the cross-reference context, plus the syslog trust anchors.
+/// with the config as the cross-reference context, plus the TLS trust anchors.
 pub fn validate_config(config: &Config) -> Result<(), ConfigError> {
     config.validate_with(config)?;
     check_timezone(config)?;
-    check_syslog_trust_anchors(config)
+    check_trust_anchors(config)
 }
 
 /// `timezone` must be in jiff's bundled zone database (#1774). Done here,
@@ -1393,18 +1393,34 @@ fn check_timezone(config: &Config) -> Result<(), ConfigError> {
         .map_err(|_| ConfigError::UnknownTimezone(config.timezone.clone()))
 }
 
-/// A syslog server's `trust_anchor` must parse as PEM certificates. Done here,
-/// not in `nos-proto`'s garde rules: proto must not gain an X.509 crate (the
+/// The `trust_anchor` of a syslog server or an RPKI cache must parse as PEM
+/// certificates, and a cache's `server_name` as a DNS name. Done here, not in `nos-proto`'s garde rules: proto must not gain an X.509 crate (the
 /// same split as password hashing).
-fn check_syslog_trust_anchors(config: &Config) -> Result<(), ConfigError> {
+fn check_trust_anchors(config: &Config) -> Result<(), ConfigError> {
     for s in &config.logging.syslog {
         if let Some(pem) = s.tls.as_ref().and_then(|t| t.trust_anchor.as_deref()) {
-            nos_pki::syslog::parse_trust_anchor(pem).map_err(|e| {
+            nos_pki::outbound::parse_trust_anchor(pem).map_err(|e| {
                 ConfigError::SyslogTrustAnchor {
                     server: s.name.clone(),
                     reason: e.to_string(),
                 }
             })?;
+        }
+    }
+    for i in &config.bgp_instances {
+        for c in &i.rpki_caches {
+            let Some(t) = &c.tls else { continue };
+            let bad = |e: std::io::Error| ConfigError::RpkiCacheTls {
+                instance: i.name.clone(),
+                cache: c.address,
+                reason: e.to_string(),
+            };
+            if let Some(pem) = &t.trust_anchor {
+                nos_pki::outbound::parse_trust_anchor(pem).map_err(bad)?;
+            }
+            if let Some(name) = &t.server_name {
+                nos_pki::outbound::check_dns_name(name).map_err(bad)?;
+            }
         }
     }
     Ok(())
@@ -2645,6 +2661,35 @@ mod tests {
             matches!(err, ConfigError::SyslogTrustAnchor { .. }),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rpki_cache_tls_must_parse() {
+        let run = |anchor: Option<&str>, name: &str| {
+            let mut c = Config::default();
+            c.bgp_instances = vec![nos_proto::BgpInstance {
+                name: "r1".into(),
+                rpki_caches: vec![nos_proto::RpkiCache {
+                    tls: Some(nos_proto::RpkiTls {
+                        trust_anchor: anchor.map(Into::into),
+                        fingerprint: None,
+                        server_name: Some(name.into()),
+                    }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }];
+            check_trust_anchors(&c)
+        };
+        for (anchor, name, ok) in [
+            (None, "cache.example", true),
+            (None, "not a name", false),
+            (Some("not a certificate"), "cache.example", false),
+        ] {
+            let r = run(anchor, name);
+            assert_eq!(r.is_ok(), ok, "{anchor:?} {name}");
+            assert!(ok || matches!(r, Err(ConfigError::RpkiCacheTls { .. })));
+        }
     }
 
     #[test]

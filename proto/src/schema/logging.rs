@@ -135,6 +135,27 @@ pub fn parse_fingerprint(s: &str) -> Option<[u8; 32]> {
     parts.next().is_none().then_some(out)
 }
 
+/// The rules an outbound TLS peer's identity settings share: one trust mode,
+/// a well-formed fingerprint, no empty name. `what` starts the message.
+pub(super) fn valid_tls_identity(
+    what: &str,
+    trust_anchor: Option<&str>,
+    fingerprint: Option<&str>,
+    server_name: Option<&str>,
+) -> garde::Result {
+    let err = |m: &str| Err(garde::Error::new(format!("{what}: {m}")));
+    if trust_anchor.is_some() == fingerprint.is_some() {
+        return err("set exactly one of tls trust-anchor and fingerprint");
+    }
+    if fingerprint.is_some_and(|f| parse_fingerprint(f).is_none()) {
+        return err("fingerprint must be SHA-256:XX:XX:... (32 octets)");
+    }
+    if server_name.is_some_and(str::is_empty) {
+        return err("tls server-name is empty");
+    }
+    Ok(())
+}
+
 fn tls_consistent(servers: &[SyslogServer]) -> garde::Result {
     for s in servers {
         let n = &s.name;
@@ -145,21 +166,12 @@ fn tls_consistent(servers: &[SyslogServer]) -> garde::Result {
                 )))
             }
             (SyslogTransport::Tls, Some(t)) => {
-                if t.trust_anchor.is_some() == t.fingerprint.is_some() {
-                    return Err(garde::Error::new(format!(
-                        "syslog server '{n}': set exactly one of tls trust-anchor and fingerprint"
-                    )));
-                }
-                if t.fingerprint.as_deref().is_some_and(|f| parse_fingerprint(f).is_none()) {
-                    return Err(garde::Error::new(format!(
-                        "syslog server '{n}': fingerprint must be SHA-256:XX:XX:... (32 octets)"
-                    )));
-                }
-                if t.server_name.as_deref().is_some_and(str::is_empty) {
-                    return Err(garde::Error::new(format!(
-                        "syslog server '{n}': tls server-name is empty"
-                    )));
-                }
+                valid_tls_identity(
+                    &format!("syslog server '{n}'"),
+                    t.trust_anchor.as_deref(),
+                    t.fingerprint.as_deref(),
+                    t.server_name.as_deref(),
+                )?;
             }
             (_, Some(_)) => {
                 return Err(garde::Error::new(format!(

@@ -865,6 +865,14 @@ pub struct BgpPeerGroup {
     #[garde(custom(|p: &Option<String>, ctx: &Config| orf_list_valid(p.as_ref(), ctx)))]
     #[cli(topic = BgpPeerGroupOrfSend, words = "orf-send")]
     pub orf_send: Option<String>,
+
+    /// Keep out of the best-path selection the IPv4 and IPv6 unicast routes
+    /// of these peers whose `AS_PATH` is ASPA Invalid (#2062): held and shown,
+    /// never used or sent on. Needs `role`. Applied live.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupAspaRejectInvalid, words = "aspa-reject-invalid")]
+    pub aspa_reject_invalid: bool,
 }
 
 fn orf_list_valid(name: Option<&String>, ctx: &Config) -> garde::Result {
@@ -1420,6 +1428,7 @@ mod tests {
             default_originate_ipv6: None,
             orf_receive: false,
             orf_send: None,
+            aspa_reject_invalid: false,
             add_path: None,
             add_path_send_count: None,
             role: None,

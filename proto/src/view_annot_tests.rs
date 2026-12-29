@@ -118,8 +118,10 @@ fn rpki_cache_status() {
             vrp_count: 42,
             last_update_secs: Some(30),
             authenticated: true,
+            aspa_count: 5,
+            transport: "tls".into(),
         },
-        "00c0000201c3020102010101010901642a011e01",
+        "00c0000201c3020102010101010901642a011e010503746c73",
     );
 }
 

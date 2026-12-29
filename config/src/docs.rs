@@ -2267,18 +2267,20 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Take RPKI origin validation data from an RPKI-to-Router cache.",
             concat!(
                 "`rpki-cache <address>`, then `port <n>` / `preference <n>` on it: the instance's nos-bgpd \
-             connects to the cache over RFC 8210 (falling back to version 0) inside the \
+             connects to the cache over RTR version 2 (falling back to 1, then 0) inside the \
              instance's VRF, and validates every received route's origin AS against the VRPs it \
              serves (RFC 6811). Only one cache is used at a time: the lowest preference that \
              answers. Validation changes nothing by itself: an import policy reads \
-             `this.bgp.validation_state` (`rpki.valid`, `rpki.invalid`, `rpki.not_found`).",
+             `this.bgp.validation_state` (`rpki.valid`, `rpki.invalid`, `rpki.not_found`). A \
+             version 2 cache also serves the ASPA records behind `this.bgp.aspa_state` and \
+             `aspa-reject-invalid`.",
                 " ",
                 "Stop using this RPKI cache.",
             ),
         ),
         Topic::BgpInstanceRpkiCachePort => (
             "Set the RPKI cache's TCP port.",
-            "Defaults to 323, the IANA rpki-rtr port.",
+            "Defaults to 323, the IANA rpki-rtr port, or to 324 (rpki-rtr-tls) with `tls`.",
         ),
         Topic::BgpInstanceRpkiCachePreference => (
             "Set the RPKI cache's preference.",
@@ -2303,6 +2305,35 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Adds one RFC 5925 TCP-AO key to the RTR session, identified by its send-id; same \
              key rules as a peer-group's `ao-key` (exactly one current key, unique ids); the \
              master key is the secret of the admin key `<label>`.",
+        ),
+        Topic::BgpInstanceRpkiCacheTls => (
+            "Reach the RPKI cache over TLS and check its certificate.",
+            "Post-quantum TLS 1.3 only (X25519MLKEM768), default port 324. Set exactly one of \
+             `trust-anchor` (with `server-name`) and `fingerprint`. Exclusive with `md5-password` \
+             and `ao-key`. nos presents no client certificate. `delete` goes back to plain TCP.",
+        ),
+        Topic::BgpInstanceRpkiCacheTlsTrustAnchor => (
+            "Trust the RPKI cache's certificate through a CA.",
+            "PEM CA certificate(s) the cache's certificate must chain to. `server-name` is \
+             mandatory with it. Exclusive with `fingerprint`.",
+        ),
+        Topic::BgpInstanceRpkiCacheTlsFingerprint => (
+            "Trust one RPKI cache certificate by its SHA-256 fingerprint.",
+            "`SHA-256:` followed by 32 colon-separated hex octets, the hash of the cache's own \
+             certificate. Exclusive with `trust-anchor`.",
+        ),
+        Topic::BgpInstanceRpkiCacheTlsServerName => (
+            "Set the DNS name the RPKI cache's certificate must carry.",
+            "Checked against the certificate's subjectAltName. Mandatory with `trust-anchor`, \
+             not checked with `fingerprint`.",
+        ),
+        Topic::BgpPeerGroupAspaRejectInvalid => (
+            "Never use the routes of these peers that are ASPA Invalid.",
+            "An IPv4 or IPv6 unicast route whose AS path is a proven route leak or forged path \
+             (`show bgp routes`: aspa invalid) stays in the table but is not selected and not \
+             sent on. It comes back by itself when the ASPA data changes. Needs a `role` and an \
+             RPKI cache that speaks RTR version 2. Off by default, applied without a session \
+             reset.",
         ),
         Topic::BgpInstanceAggregate => (
             "Originate an aggregate route covering more specific BGP routes.",

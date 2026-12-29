@@ -549,9 +549,10 @@ mod tests {
         };
         let cache = |port| RpkiCache {
             address: "192.0.2.9".parse().unwrap(),
-            port,
+            port: Some(port),
             preference: 1,
             auth: None,
+            tls: None,
         };
         for port in [323, 8282] {
             BgpInstanceOp::SetRpkiCache {

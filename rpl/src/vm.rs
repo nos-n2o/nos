@@ -49,6 +49,19 @@ pub enum ValidationState {
     NotFound = 2,
 }
 
+/// ASPA path verification state, `aspa.valid`/`aspa.invalid`/`aspa.unknown`
+/// in a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AspaState {
+    /// Every hop that needs an authorization has one.
+    Valid = 0,
+    /// A hop is proven not authorized.
+    Invalid = 1,
+    /// Neither, or the route was not verified (the default).
+    #[default]
+    Unknown = 2,
+}
+
 /// RFC 9234 §4.1 BGP role, `role.provider`/`role.rs`/`role.rs_client`/
 /// `role.customer`/`role.peer` in a script (same values as the capability).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +392,11 @@ impl CompiledPolicy {
         self.code
             .contains(&Op::LoadField(FieldId::BgpValidationState))
     }
+
+    /// Whether the script reads `this.bgp.aspa_state`: the same for the ASPA set.
+    pub fn reads_aspa_state(&self) -> bool {
+        self.code.contains(&Op::LoadField(FieldId::BgpAspaState))
+    }
 }
 
 /// The route data a policy script can see, adapted from whatever the caller's
@@ -435,6 +453,8 @@ pub struct BgpInput<'a> {
     pub large_communities: &'a [(u32, u32, u32)],
     /// RFC 6811 origin validation state.
     pub validation_state: ValidationState,
+    /// ASPA path verification state.
+    pub aspa_state: AspaState,
     /// The Route Distinguisher of a VPN route (RFC 4364 section 4.2), the 8
     /// octets as a big-endian integer (types 0/1/2 start with a zero octet,
     /// so it is also a non-negative `i64`); `None` for a non-VPN route.
@@ -892,6 +912,7 @@ fn load_field(id: FieldId, input: &Input, origin: Origin, local_pref: u32, tag: 
         FieldId::BgpTag => Value::Int(i64::from(tag)),
         FieldId::BgpLearnedViaIbgp => Value::Bool(input.bgp.learned_via_ibgp),
         FieldId::BgpValidationState => Value::Enum(input.bgp.validation_state as u8),
+        FieldId::BgpAspaState => Value::Enum(input.bgp.aspa_state as u8),
         _ => unreachable!("check.rs rejects LoadField for {id:?}"),
     }
 }

@@ -586,9 +586,10 @@ fn rpki_cache_list() {
         cfg.bgp_instances[0].rpki_caches,
         vec![nos_proto::RpkiCache {
             address: "192.0.2.50".parse().unwrap(),
-            port: 3323,
+            port: Some(3323),
             preference: 1,
             auth: None,
+            tls: None,
         }]
     );
 }

@@ -28,7 +28,10 @@ fn pki(rsa: bool) -> Pki {
         KeyPair::generate().unwrap()
     };
     let mut p = CertificateParams::new(vec![]).unwrap();
-    p.subject_alt_names = vec![SanType::IpAddress(LOOPBACK)];
+    p.subject_alt_names = vec![
+        SanType::IpAddress(LOOPBACK),
+        SanType::DnsName("cache.example".try_into().unwrap()),
+    ];
     let leaf = p.signed_by(&key, &issuer).unwrap();
     Pki {
         ca_pem: ca.pem(),
@@ -62,6 +65,7 @@ fn acceptor(
 async fn dial_as(
     acc: TlsAcceptor,
     trust: Trust<'_>,
+    dns_name: Option<&str>,
     address: IpAddr,
     allow_tls12: bool,
 ) -> io::Result<Negotiated> {
@@ -73,7 +77,7 @@ async fn dial_as(
             let _ = tokio::io::AsyncReadExt::read(&mut s, &mut [0u8; 1]).await;
         }
     });
-    let c = Connector::new(&trust, None, address, allow_tls12)?;
+    let c = Connector::new(&trust, dns_name, address, allow_tls12)?;
     let tcp = TcpStream::connect((LOOPBACK, port)).await?;
     c.connect(tcp).await.map(|(_, n)| n)
 }
@@ -88,6 +92,7 @@ async fn dial(
     dial_as(
         acceptor(pki, provider, versions),
         trust,
+        None,
         LOOPBACK,
         allow_tls12,
     )
@@ -145,11 +150,31 @@ async fn wrong_ca_wrong_fingerprint_and_wrong_san_are_refused() {
     let wrong = dial_as(
         acceptor(&p, pq13(), T13),
         Trust::AnchorPem(&p.ca_pem),
+        None,
         "192.0.2.1".parse().unwrap(),
         false,
     )
     .await;
     assert!(wrong.is_err());
+}
+
+/// The check an RPKI cache session depends on (#2062).
+#[tokio::test]
+async fn a_dns_name_must_be_in_the_certificate() {
+    let p = pki(false);
+    for (name, ok) in [("cache.example", true), ("other.example", false)] {
+        let r = dial_as(
+            acceptor(&p, pq13(), T13),
+            Trust::AnchorPem(&p.ca_pem),
+            Some(name),
+            LOOPBACK,
+            false,
+        )
+        .await;
+        assert_eq!(r.is_ok(), ok, "{name}: {r:?}");
+    }
+    assert!(check_dns_name("cache.example").is_ok());
+    assert!(check_dns_name("not a name").is_err());
 }
 
 #[tokio::test]

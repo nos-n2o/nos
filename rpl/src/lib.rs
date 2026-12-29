@@ -19,7 +19,7 @@ pub mod vm;
 
 pub use symbols::{PrefixListEntry, Symbols};
 pub use vm::{
-    AsPathRegexes, BgpInput, CmpKind, CompiledPolicy, Edits, Input, NextHopSet, Op, Origin,
+    AsPathRegexes, AspaState, BgpInput, CmpKind, CompiledPolicy, Edits, Input, NextHopSet, Op, Origin,
     PrefixSet, Role, SegKind, Segment, ValidationState, Value, Verdict,
 };
 
@@ -374,6 +374,7 @@ mod tests {
                 extended_communities: &[],
                 large_communities: &[],
                 validation_state: ValidationState::default(),
+                aspa_state: AspaState::default(),
                 rd: None,
                 local_role: None,
                 remote_role: None,
@@ -416,6 +417,7 @@ mod tests {
                 extended_communities: &[],
                 large_communities: &[],
                 validation_state: ValidationState::default(),
+                aspa_state: AspaState::default(),
                 rd: None,
                 local_role: None,
                 remote_role: None,

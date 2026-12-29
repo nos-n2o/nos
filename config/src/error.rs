@@ -16,6 +16,12 @@ pub enum ConfigError {
     NoAdminLeft,
     #[error("validation failed: syslog server '{server}': tls trust-anchor is not a PEM certificate: {reason}")]
     SyslogTrustAnchor { server: String, reason: String },
+    #[error("validation failed: bgp-instance '{instance}': rpki cache {cache}: tls: {reason}")]
+    RpkiCacheTls {
+        instance: String,
+        cache: std::net::IpAddr,
+        reason: String,
+    },
     #[error("validation failed: timezone '{0}' is not in the zone database")]
     UnknownTimezone(String),
     #[error(
@@ -118,6 +124,11 @@ mod tests {
             ConfigError::NoAdminLeft,
             ConfigError::SyslogTrustAnchor {
                 server: "s".into(),
+                reason: "r".into(),
+            },
+            ConfigError::RpkiCacheTls {
+                instance: "r1".into(),
+                cache: "192.0.2.1".parse().unwrap(),
                 reason: "r".into(),
             },
             ConfigError::UnknownTimezone("x".into()),

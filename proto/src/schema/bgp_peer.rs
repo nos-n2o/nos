@@ -151,6 +151,7 @@ mod tests {
             default_originate_ipv6: None,
             orf_receive: false,
             orf_send: None,
+            aspa_reject_invalid: false,
             add_path: None,
             add_path_send_count: None,
             role: None,

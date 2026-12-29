@@ -187,6 +187,7 @@ pub fn entry(import: &Import, vrf: &str, route: &BestRoute) -> Option<RibEntry> 
             extended_communities: &[],
             large_communities: &[],
             validation_state: nos_rpl::ValidationState::default(),
+            aspa_state: nos_rpl::AspaState::default(),
             rd: None,
             local_role: None,
             remote_role: None,
