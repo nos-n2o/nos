@@ -51,19 +51,24 @@ impl State {
         }
     }
 
-    fn snapshot(&mut self, all: Vec<LinkDelay>) {
+    fn snapshot(&mut self, all: Vec<LinkDelay>, now: Instant) {
+        // A value whose hold time passed is over: `Pending` must not bring it back.
+        let away = self.away_for(now);
         self.away = None;
         self.delays
-            .retain(|l, _| all.iter().any(|d| d.interface == *l));
+            .retain(|l, m| away < m.hold && all.iter().any(|d| d.interface == *l));
         for d in all {
             self.apply(d);
         }
     }
 
+    fn away_for(&self, now: Instant) -> Duration {
+        self.away
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t))
+    }
+
     fn valid(&self, now: Instant) -> impl Iterator<Item = (&String, (u32, u32))> {
-        let away = self
-            .away
-            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        let away = self.away_for(now);
         self.delays
             .iter()
             .filter(move |(_, m)| away < m.hold)
@@ -103,7 +108,7 @@ impl LinkDelays {
 
     /// Every link that `nos-stampd` knows now; another one is `Lost`.
     pub fn snapshot(&self, all: Vec<LinkDelay>) {
-        self.state().snapshot(all);
+        self.state().snapshot(all, Instant::now());
     }
 
     /// The measured minimum and maximum delay in microseconds of every wanted
@@ -186,15 +191,16 @@ mod tests {
     fn valid_replaces_pending_keeps_and_lost_removes() {
         let now = Instant::now();
         let mut s = State::default();
-        s.snapshot(vec![
+        let all = vec![
             delay("eth1.0", V),
             delay("eth2.0", LinkDelayState::Pending),
             delay("eth3.0", V),
-        ]);
+        ];
+        s.snapshot(all, now);
         assert_eq!(links(&s, now), ["eth1.0", "eth3.0"]);
         assert_eq!(s.valid(now).next().unwrap().1, (5, 9));
         // nos-stampd started again, and the session of eth3 is gone.
-        s.snapshot(vec![delay("eth1.0", LinkDelayState::Pending)]);
+        s.snapshot(vec![delay("eth1.0", LinkDelayState::Pending)], now);
         assert_eq!(links(&s, now), ["eth1.0"]);
         s.apply(delay("eth1.0", LinkDelayState::Lost));
         assert_eq!(links(&s, now), [""; 0]);
@@ -281,12 +287,17 @@ mod tests {
     #[test]
     fn a_value_outlives_the_connection_by_its_hold_time() {
         let now = Instant::now();
-        let mut s = State::default();
-        s.snapshot(vec![delay("eth1.0", V)]);
-        s.away = Some(now);
-        assert_eq!(links(&s, now + Duration::from_secs(119)), ["eth1.0"]);
-        assert_eq!(links(&s, now + Duration::from_secs(120)), [""; 0]);
-        s.snapshot(vec![delay("eth1.0", LinkDelayState::Pending)]);
-        assert_eq!(links(&s, now + Duration::from_secs(500)), ["eth1.0"]);
+        let at = |secs| now + Duration::from_secs(secs);
+        // nos-stampd comes back before and after the hold time: a value that the
+        // IGP stopped to advertise does not come back with `Pending`.
+        for (back, held) in [(119, true), (120, false), (500, false)] {
+            let mut s = State::default();
+            s.snapshot(vec![delay("eth1.0", V)], now);
+            s.away = Some(now);
+            assert_eq!(links(&s, at(119)), ["eth1.0"]);
+            assert_eq!(links(&s, at(120)), [""; 0]);
+            s.snapshot(vec![delay("eth1.0", LinkDelayState::Pending)], at(back));
+            assert_eq!(links(&s, at(1000)).len(), usize::from(held), "{back}");
+        }
     }
 }
