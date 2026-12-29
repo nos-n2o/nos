@@ -5741,7 +5741,285 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
         "a VRP change reset the BGP session"
     );
 
-    rpki_cache_auth(w).await
+    rpki_cache_auth(w).await?;
+    rpki_aspa(w).await
+}
+
+/// Routinator's local exceptions file (SLURM version 2): `ASPA_VALID_ORIGIN`
+/// has ExaBGP as its provider, `ASPA_LEAKED_ORIGIN` has `leaked_providers`.
+fn aspa_slurm(leaked_providers: &[u32]) -> String {
+    serde_json::json!({
+        "slurmVersion": 2,
+        "validationOutputFilters": {
+            "prefixFilters": [], "bgpsecFilters": [], "aspaFilters": []
+        },
+        "locallyAddedAssertions": {
+            "prefixAssertions": [], "bgpsecAssertions": [],
+            "aspaAssertions": [
+                { "customerAsn": ASPA_VALID_ORIGIN, "providerAsns": [ASN_G] },
+                { "customerAsn": ASPA_LEAKED_ORIGIN, "providerAsns": leaked_providers },
+            ]
+        }
+    })
+    .to_string()
+}
+
+/// Routinator reads it within its 10 s refresh.
+async fn put_slurm(w: &World, leaked_providers: &[u32]) -> anyhow::Result<()> {
+    let body = aspa_slurm(leaked_providers);
+    w.dock
+        .upload(ROUTINATOR, "/etc", "slurm.json", body.as_bytes())
+        .await
+}
+
+/// Waits until `GET /v1/bgp/routes` lists `prefix` with this `aspa_state` and
+/// best-path flag, or with `want` `None`, until it does not list it.
+async fn expect_aspa(r: &Router, prefix: &str, want: Option<(&str, bool)>) -> anyhow::Result<()> {
+    r.wait_state("/v1/bgp/routes", 60, |j| {
+        let found = j
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|inst| inst["result"]["items"].as_array())
+            .flatten()
+            .find(|rt| rt["prefix"] == prefix);
+        match (found, want) {
+            (None, None) => true,
+            (Some(rt), Some((state, best))) => rt["aspa_state"] == state && rt["best"] == best,
+            _ => false,
+        }
+    })
+    .await
+    .map(drop)
+}
+
+/// #2062: ASPA records from Routinator over RTR version 2 and TLS. ExaBGP is
+/// router-a's customer (it negotiates no role itself) and router-b hears what
+/// router-a uses.
+///
+/// - a `server-name` the certificate does not carry: the cache is unreachable;
+/// - the right one: version 2 over TLS, two ASPA records;
+/// - valid, leaked, unknown and `AS_SET` paths get their state, and without
+///   the option the leaked route is used;
+/// - `aspa-reject-invalid`: it leaves router-a's table and router-b's, stays
+///   listed, and no session resets;
+/// - the origin's record now names ExaBGP: the one path is verified again and
+///   the route returns without a route refresh;
+/// - a policy rejecting `aspa.invalid` gets the change through a refresh;
+/// - with ExaBGP as router-a's provider the same path is valid.
+async fn rpki_aspa(w: &mut World) -> anyhow::Result<()> {
+    w.dock.ensure_pulled(ROUTINATOR_IMAGE).await?;
+    let certs = super::drivers::ServerCerts::generate(IP_ROUTINATOR.s())?;
+    w.dock
+        .start_third_party(
+            ROUTINATOR,
+            ROUTINATOR_IMAGE,
+            NET,
+            IP_ROUTINATOR.s(),
+            &[
+                "--no-rir-tals",
+                "--exceptions",
+                "/etc/slurm.json",
+                "server",
+                "--rtr-tls",
+                "0.0.0.0:324",
+                "--rtr-tls-cert",
+                "/etc/rtr.crt",
+                "--rtr-tls-key",
+                "/etc/rtr.key",
+                // Reads the SLURM file again this often.
+                "--refresh",
+                "10",
+            ],
+            &[
+                (
+                    "/etc",
+                    "slurm.json",
+                    aspa_slurm(&[ASPA_OTHER_PROVIDER]).as_bytes(),
+                ),
+                ("/etc", "rtr.crt", certs.ecdsa_crt.as_bytes()),
+                ("/etc", "rtr.key", certs.ecdsa_key.as_bytes()),
+            ],
+            &[],
+            None,
+        )
+        .await?;
+    let (a, b) = (w.a()?, w.b()?);
+    let cache = crate::events::split_kv(&format!("cache={IP_ROUTINATOR}:324"));
+
+    log("RTR over TLS: a certificate without the configured server-name is refused");
+    let cur = a.events.cursor();
+    let anchor = std::fs::read_to_string(&certs.ca_file)?;
+    a.edit(|c| {
+        c.bgp_instances[0].rpki_caches = vec![nos_proto::RpkiCache {
+            address: IP_ROUTINATOR.s().parse()?,
+            port: None,
+            preference: 0,
+            auth: None,
+            tls: Some(nos_proto::RpkiTls {
+                trust_anchor: Some(anchor),
+                fingerprint: None,
+                server_name: Some("other.e2e".into()),
+            }),
+        }];
+        Ok(())
+    })
+    .await?;
+    a.wait_ms(
+        cur,
+        "rpki-cache-unreachable",
+        std::slice::from_ref(&cache),
+        90,
+    )
+    .await?;
+
+    log("the right server-name: RTR version 2 over TLS, with ASPA records");
+    let cur = a.events.cursor();
+    let mut flags = A.base_flags();
+    flags.extend(strings(&[
+        "--rpki-cache",
+        &format!("{IP_ROUTINATOR}:324"),
+        "--rpki-cache-tls-anchor-file",
+        certs.ca_file.to_str().context("ca path")?,
+        "--rpki-cache-tls-server-name",
+        super::drivers::SERVER_DNS_NAME,
+    ]));
+    a.provision_flags(&flags).await?;
+    let aspas = |n: u32| crate::events::kv1("aspas", &n.to_string());
+    a.wait_ms(cur, "rpki-end-of-data", &[cache.clone(), aspas(2)], 90)
+        .await?;
+    a.wait_state("/v1/bgp/rpki", 30, |j| {
+        let c = &j[0]["result"][0];
+        c["address"] == IP_ROUTINATOR.s()
+            && c["active"] == true
+            && c["version"] == 2
+            && c["aspa_count"] == 2
+            && c["transport"] == "tls X25519MLKEM768"
+    })
+    .await?;
+
+    log("ExaBGP, a customer: valid, leaked, unknown and AS_SET paths");
+    let role = |role: &str, extra: &[&str]| {
+        let mut f = strings(&[
+            "--address",
+            &format!("{IP_A}/24"),
+            "--asn",
+            &ASN_A.to_string(),
+            "--router-id",
+            RID_A,
+            "--peer-group",
+            "pg-g",
+            "--remote-as",
+            &ASN_G.to_string(),
+            "--peer",
+            IP_G.s(),
+            "--role",
+            role,
+        ]);
+        f.extend(strings(extra));
+        f
+    };
+    a.provision_flags(&role("customer", &[])).await?;
+    let conf = format!(
+        "neighbor {IP_A} {{\n    router-id {RID_G};\n    local-address {IP_G};\n    \
+         local-as {ASN_G};\n    peer-as {ASN_A};\n    family {{ ipv4 unicast; }}\n    \
+         capability {{ route-refresh; }}\n    static {{\n        \
+         route {ASPA_VALID_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_VALID_ORIGIN} ];\n        \
+         route {ASPA_LEAKED_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_LEAKED_ORIGIN} ];\n        \
+         route {ASPA_UNKNOWN_PREFIX} next-hop {IP_G} as-path [ {ASN_G} {ASPA_UNKNOWN_ORIGIN} ];\n        \
+         route {ASPA_SET_PREFIX} next-hop {IP_G} as-path [ {ASN_G} ( {ASPA_VALID_ORIGIN} ) ];\n    }}\n}}\n"
+    );
+    w.dock.container_remove("router-g").await;
+    w.dock
+        .start_plain(
+            "router-g",
+            EXABGP_IMAGE,
+            NET,
+            IP_G.s(),
+            &["/etc/exabgp.conf"],
+            ("/etc", "exabgp.conf", conf.as_bytes()),
+        )
+        .await?;
+    for (prefix, state) in [
+        (ASPA_VALID_PREFIX, "Valid"),
+        (ASPA_LEAKED_PREFIX, "Invalid"),
+        (ASPA_UNKNOWN_PREFIX, "Unknown"),
+        (ASPA_SET_PREFIX, "Invalid"),
+    ] {
+        expect_aspa(a, prefix, Some((state, true))).await?;
+    }
+    let held = |r: &'static str, has: bool| {
+        let r = if r == "a" { a } else { b };
+        async move {
+            let what = format!("{}: {ASPA_LEAKED_PREFIX} from BGP: {has}", r.name());
+            crate::poll::until(60, &what, || async {
+                Ok((r.rt1_has(ASPA_LEAKED_PREFIX, "Bgp").await? == has).then_some(()))
+            })
+            .await
+        }
+    };
+    held("a", true).await?;
+    held("b", true).await?;
+
+    log("aspa-reject-invalid: the leaked route is held, not used, not sent on");
+    let sessions = a.count_established();
+    let cur = a.events.cursor();
+    a.provision_flags(&role("customer", &["--aspa-reject-invalid"]))
+        .await?;
+    held("a", false).await?;
+    held("b", false).await?;
+    expect_aspa(a, ASPA_LEAKED_PREFIX, Some(("Invalid", false))).await?;
+    expect_aspa(a, ASPA_VALID_PREFIX, Some(("Valid", true))).await?;
+
+    log("its origin authorizes ExaBGP: only that path is verified again, and it returns");
+    put_slurm(w, &[ASN_G, ASPA_OTHER_PROVIDER]).await?;
+    let one = [
+        aspas(2),
+        crate::events::kv1("verified", "1"),
+        crate::events::kv1("revalidated", "1"),
+    ];
+    a.wait_ms(cur, "rpki-data-applied", &one, 90).await?;
+    expect_aspa(a, ASPA_LEAKED_PREFIX, Some(("Valid", true))).await?;
+    held("a", true).await?;
+    held("b", true).await?;
+
+    log("a policy rejecting aspa.invalid: the change arrives through a route refresh");
+    let policy = policy_file(
+        "aspa-reject",
+        "if this.bgp.aspa_state == aspa.invalid:\n    reject\naccept\n",
+    )?;
+    a.provision_flags(&role(
+        "customer",
+        &[
+            "--policy-name",
+            "aspa-reject",
+            "--policy-source-file",
+            &policy,
+            "--import-policy",
+            "aspa-reject",
+        ],
+    ))
+    .await?;
+    // The AS_SET route was listed as held: rejected now, no longer.
+    expect_aspa(a, ASPA_SET_PREFIX, None).await?;
+    let refresh = pat(
+        "rpki-change-requesting-route-refresh",
+        &[kv("peer", IP_G.s())],
+    );
+    a.assert_no_pat(cur, refresh.clone())?;
+    let cur = a.events.cursor();
+    put_slurm(w, &[ASPA_OTHER_PROVIDER]).await?;
+    a.wait_pat(cur, refresh, 90).await?;
+    expect_aspa(a, ASPA_LEAKED_PREFIX, None).await?;
+    held("a", false).await?;
+    anyhow::ensure!(
+        a.count_established() == sessions,
+        "an ASPA change reset a BGP session"
+    );
+
+    log("from a provider the same path is valid: its record is on the way down");
+    a.provision_flags(&role("provider", &[])).await?;
+    expect_aspa(a, ASPA_LEAKED_PREFIX, Some(("Valid", true))).await
 }
 
 /// #498, RFC 8210 §9: the RTR session to a cache that requires TCP-MD5
@@ -5749,7 +6027,7 @@ pub async fn rpki(w: &mut World) -> anyhow::Result<()> {
 ///
 /// - router-a is configured with the wrong key: the kernel drops the unsigned
 ///   SYN-ACK, the cache is unreachable and the stub accepts nothing;
-/// - with the right key the session comes up (RTR v1, one VRP) and
+/// - with the right key the session comes up (RTR v2, one VRP) and
 ///   `GET /v1/bgp/rpki` reports it active and `authenticated`.
 async fn rpki_cache_auth(w: &mut World) -> anyhow::Result<()> {
     // start-ok: the cache events of this phase are the only ones for this stub address
@@ -5805,7 +6083,7 @@ async fn rpki_cache_auth(w: &mut World) -> anyhow::Result<()> {
         "rpki-cache-connected",
         &[
             crate::events::split_kv(&cache),
-            ("version".to_string(), "1".to_string()),
+            ("version".to_string(), "2".to_string()),
         ],
         90,
     )

@@ -3265,6 +3265,7 @@ async fn bgp_routes_are_paged_per_instance_with_an_opaque_cursor() {
                             value: "deadbeef".into(),
                         }],
                         tag: None,
+                        aspa_state: Some(nos_proto::AspaState::Unknown),
                     })
                     .collect(),
                 next: (take.len() < rest.len()).then(|| key(*take.last().unwrap())),

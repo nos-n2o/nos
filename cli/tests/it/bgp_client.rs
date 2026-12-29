@@ -27,6 +27,7 @@ fn page(n: u8, next: Option<u8>) -> BgpEvent {
             validation_state: RpkiValidationState::NotFound,
             unknown_attributes: vec![],
             tag: None,
+            aspa_state: None,
         }],
         next: next.map(cursor),
     }

@@ -524,6 +524,10 @@ module nos-config {
         type string;
         description "Send this prefix list to the peers as their outbound route filter (RFC 5291/5292).";
       }
+      leaf aspa_reject_invalid {
+        type boolean;
+        description "Never use the routes of these peers that are ASPA Invalid.";
+      }
     }
     list peers {
       key "remote_address";
@@ -669,6 +673,21 @@ module nos-config {
               }
             }
           }
+        }
+      }
+      container tls {
+        description "Reach the RPKI cache over TLS and check its certificate.";
+        leaf trust_anchor {
+          type string;
+          description "Trust the RPKI cache's certificate through a CA.";
+        }
+        leaf fingerprint {
+          type string;
+          description "Trust one RPKI cache certificate by its SHA-256 fingerprint.";
+        }
+        leaf server_name {
+          type string;
+          description "Set the DNS name the RPKI cache's certificate must carry.";
         }
       }
     }

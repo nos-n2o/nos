@@ -1862,11 +1862,12 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         |table| Command::ShowBgpFlowspec { family: None, vrf: Some(table.to_string()) }),
     cmd!(["show" "bgp" "rpki"],
         Doc::Local {
-            summary: "Show every BGP instance's RPKI cache sessions (RFC 8210).",
+            summary: "Show every BGP instance's RPKI cache sessions (RPKI-to-Router protocol).",
             detail: "Queries every configured BGP instance's nos-bgpd (each resolved via \
                      nos-watchdogd) for its rpki-cache sessions: state, whether the cache's \
-                     VRPs are the ones in use, RTR version, session id, serial, VRP count and \
-                     the time since its last End of Data. An instance whose nos-bgpd isn't \
+                     data is the one in use, transport (tcp, or tls with its key exchange), RTR \
+                     version, session id, serial, VRP count, ASPA record count and the time \
+                     since its last End of Data. An instance whose nos-bgpd isn't \
                      running is reported individually rather than aborting the whole command.",
         },
         Always,
@@ -1885,12 +1886,14 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         Command::ShowBgpBmp),
     cmd!(["show" "bgp" "routes"],
         Doc::Local {
-            summary: "Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI validation state.",
+            summary: "Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI and ASPA states.",
             detail: "Queries every configured BGP instance's nos-bgpd (each resolved via \
                      nos-watchdogd) for the routes it holds: prefix, advertising peer (or \
                      `local` for a redistributed route), next-hop, AS path, origin AS, \
                      LOCAL_PREF and the RFC 6811 origin validation state (valid, invalid, \
-                     not-found). `>` marks the best path. A route an import policy rejected, \
+                     not-found), then `aspa` with the path verification state (valid, invalid, \
+                     unknown) where it was evaluated. `>` marks the best path; an ASPA \
+                     invalid route kept from use by `aspa-reject-invalid` is shown without it. A route an import policy rejected, \
                      including via `rpki-reject-invalid`, is not held and not shown. An \
                      instance whose nos-bgpd isn't running is reported individually rather \
                      than aborting the whole command.",

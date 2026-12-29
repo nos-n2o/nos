@@ -2332,7 +2332,12 @@ fn render_bgp_route_lines_raw(routes: &[nos_proto::BgpRouteSummary]) -> String {
                 opt(r.origin_as.map(|a| a.to_string())),
                 r.local_pref,
                 state
-            ) + &r.tag.map_or_else(String::new, |t| format!(" tag {t}"));
+            ) + match r.aspa_state {
+                None => "",
+                Some(nos_proto::AspaState::Valid) => " aspa valid",
+                Some(nos_proto::AspaState::Invalid) => " aspa invalid",
+                Some(nos_proto::AspaState::Unknown) => " aspa unknown",
+            } + &r.tag.map_or_else(String::new, |t| format!(" tag {t}"));
             let attrs = r.unknown_attributes.iter().map(|a| {
                 format!(
                     "      attr {} flags=0x{:02x} len={} {}",
@@ -4111,6 +4116,7 @@ mod tests {
             validation_state: state,
             unknown_attributes: vec![],
             tag: None,
+            aspa_state: None,
         };
         let local = BgpRouteSummary {
             as_path: String::new(),
@@ -4143,10 +4149,19 @@ mod tests {
             validation_state: nos_proto::RpkiValidationState::Valid,
             unknown_attributes: vec![],
             tag: None,
+            aspa_state: None,
         };
         assert!(!render_bgp_route_lines(&[r.clone()]).contains("tag"));
         r.tag = Some(7);
-        assert!(render_bgp_route_lines(&[r]).ends_with("valid tag 7"));
+        assert!(render_bgp_route_lines(&[r.clone()]).ends_with("valid tag 7"));
+        for (state, end) in [
+            (nos_proto::AspaState::Valid, "valid aspa valid tag 7"),
+            (nos_proto::AspaState::Invalid, "valid aspa invalid tag 7"),
+            (nos_proto::AspaState::Unknown, "valid aspa unknown tag 7"),
+        ] {
+            r.aspa_state = Some(state);
+            assert!(render_bgp_route_lines(&[r.clone()]).ends_with(end));
+        }
     }
 
     #[test]
@@ -4163,6 +4178,7 @@ mod tests {
             validation_state: S::Valid,
             unknown_attributes,
             tag: None,
+            aspa_state: None,
         };
         let u = |attr_type, flags, value: &str| U {
             attr_type,

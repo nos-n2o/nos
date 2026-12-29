@@ -186,6 +186,23 @@ pub const TACACS_KEY: &str = "tacacs-sh4red";
 pub const RPKI_INVALID_PREFIX: &str = "203.0.120.0/24";
 pub const RPKI_TAGGED_PREFIX: &str = "203.0.121.0/24";
 pub const STAYRTR_IMAGE: &str = "rpki/stayrtr:v0.6.4";
+/// `rpki`, ASPA (#2062): a cache speaking RTR version 2 over TLS. No version of
+/// `StayRTR` does either. Its data is one SLURM file, no trust anchor.
+pub const ROUTINATOR: &str = "routinator";
+pub const IP_ROUTINATOR: Addr = Addr("10.50.0.41");
+pub const ROUTINATOR_IMAGE: &str =
+    "nlnetlabs/routinator@sha256:425f5a6fce8e57960b89d28b7a8387b0677f789823922687686042f7ae369961";
+/// ExaBGP's four ASPA routes to its provider router-a. The origin's record
+/// names ExaBGP; another provider; there is none; and an `AS_SET`.
+pub const ASPA_VALID_PREFIX: &str = "203.0.126.0/24";
+pub const ASPA_LEAKED_PREFIX: &str = "203.0.127.0/24";
+pub const ASPA_UNKNOWN_PREFIX: &str = "203.0.128.0/24";
+pub const ASPA_SET_PREFIX: &str = "203.0.129.0/24";
+pub const ASPA_VALID_ORIGIN: u32 = 65201;
+pub const ASPA_LEAKED_ORIGIN: u32 = 65202;
+pub const ASPA_UNKNOWN_ORIGIN: u32 = 65203;
+/// The only provider of `ASPA_LEAKED_ORIGIN` at first.
+pub const ASPA_OTHER_PROVIDER: u32 = 65209;
 /// `bmp` (#878): the GoBMP collector, pinned by digest (its last tagged
 /// release is from 2022; `:latest` moves), dumping to the console. 10.50.0.40
 /// is free in the lab network. `FROM scratch`: no shell, no healthcheck.
