@@ -22,8 +22,8 @@ use nos_proto::{
     Ospfv3LsaSummary, Ospfv3NeighborSummary, Ospfv3Request, PeerSummary, PortAggregateLacpSummary,
     PortAggregateStatus, PrefixRoutes, RadvEvent, RadvLinkAdvertisement, RadvLinkStats,
     RadvRequest, ReflectorView, RibEvent, RibRequest, RibSummary, RouteFilter, RouteSourceKind,
-    ServiceRef, StormStatus, StpEvent, StpInstance, StpMst, StpPortCounters, StpRequest,
-    StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
+    ServiceRef, SrPolicies, StormStatus, StpEvent, StpInstance, StpMst, StpPortCounters,
+    StpRequest, StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
 use nos_proto::{
     MacsecEvent, MacsecRequest, MacsecStatus, NeighbourFamily, NeighbourTable, QosEvent,
@@ -231,6 +231,50 @@ pub async fn route_tables(State(d): State<Daemons>) -> ApiResult<Json<Vec<RouteT
         })
         .collect::<ApiResult<Vec<_>>>()
         .map(Json)
+}
+
+/// One routing table of `GET /v1/segment-routing/policies`.
+#[derive(Serialize, ToSchema)]
+pub struct SrPolicyTable {
+    /// The table's name.
+    table: String,
+    /// Its SR policies and on-demand colours; `null` while its `nos-ribd`
+    /// is not running.
+    state: Option<SrPolicies>,
+}
+
+/// The query of `GET /v1/segment-routing/policies`.
+#[derive(Deserialize)]
+pub struct TableQuery {
+    table: Option<String>,
+}
+
+#[utoipa::path(get, path = "/v1/segment-routing/policies", tag = "show", summary = "Segment routing policies per routing table: state, candidate paths, segment lists, on-demand colours", params(("table" = Option<String>, Query, description = "only this routing table")), responses((status = 200, body = Vec<SrPolicyTable>), (status = 404, body = ErrorBody, description = "no such routing table"), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn sr_policies(
+    State(d): State<Daemons>,
+    Query(q): Query<TableQuery>,
+) -> ApiResult<Json<Vec<SrPolicyTable>>> {
+    let mut out = Vec::new();
+    for t in d.running_config().await?.routing_tables {
+        if q.table.as_ref().is_some_and(|want| *want != t.name) {
+            continue;
+        }
+        let service = ServiceRef::RibTable(t.name.clone());
+        let state = match d.service(service, RibRequest::GetSrPolicies).await {
+            Ok(RibEvent::SrPolicies(p)) => Some(p),
+            Ok(other) => return Err(unexpected("nos-ribd", &other)),
+            Err(ApiError::Unavailable(_)) => None,
+            Err(e) => return Err(e),
+        };
+        out.push(SrPolicyTable {
+            table: t.name,
+            state,
+        });
+    }
+    match q.table {
+        Some(t) if out.is_empty() => Err(ApiError::NotFound(format!("no routing table '{t}'"))),
+        _ => Ok(Json(out)),
+    }
 }
 
 #[utoipa::path(get, path = "/v1/routes/{table}/summary", tag = "show", summary = "A routing table's prefix counts per family and candidates per source", params(("table" = String, Path, description = "routing table name")), responses((status = 200, body = RibSummary), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]

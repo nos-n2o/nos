@@ -9,7 +9,9 @@
 use anyhow::{ensure, Context as _};
 use nos_proto::schema::{
     Config, FlexAlgorithm, Interface, InterfaceAddress, IsisInstance, IsisNetworkType, IsisProfile,
-    IsisType, NetworkType, Ospfv3Area, Ospfv3Instance, Ospfv3Profile, Subinterface,
+    IsisType, NetworkType, Ospfv3Area, Ospfv3Instance, Ospfv3Profile, PolicyDefinition,
+    SrCandidatePath, SrPolicy, SrSegment, SrSegmentList, SrWeightedList, Subinterface,
+    TableSegmentRouting,
 };
 use nos_proto::{Srv6EndX, Srv6Locator, Srv6LocatorBehavior};
 use serde_json::Value;
@@ -263,6 +265,208 @@ async fn ping_seen(w: &World, at: &Router, iface: &str, dst: &str) -> anyhow::Re
     Ok(())
 }
 
+/// As [`ping_seen`], for a packet with a segment routing header (`encap.red`):
+/// `dst`, then `next` as the only segment of the header, one segment left.
+async fn ping_seen_srh(
+    w: &World,
+    at: &Router,
+    iface: &str,
+    dst: &str,
+    next: &str,
+) -> anyhow::Result<()> {
+    log(format!(
+        "a CE ping crosses {} {iface} to {dst}, then {next}",
+        at.name()
+    ));
+    let client = at.rest.stream_client().await?;
+    let query = [("interface", iface), ("filter", "proto 43"), ("count", "1")];
+    let resp = open(at, &client, &query)
+        .await?
+        .map_err(|s| anyhow::anyhow!("capture refused: {s}"))?;
+    ping_until(w, CE_HOST, L3_HOST_IP_B.s(), 30).await?;
+    let (_, pkts) = parse_pcapng(&resp.bytes().await?)?;
+    let first = pkts.first().context("no frame with a routing header")?;
+    let addr = |s: &str| s.parse::<std::net::Ipv6Addr>().map(|a| a.octets());
+    let (want_dst, want_next) = (addr(dst)?, addr(next)?);
+    // Ethernet 14, IPv6 40 (destination at 24), then the header: next header
+    // 4 (IPv4), 2 eight-byte units, type 4, segments left; the segment at 8.
+    ensure!(
+        first.data.get(38..54) == Some(&want_dst[..])
+            && first.data.get(54..58) == Some(&[4, 2, 4, 1])
+            && first.data.get(62..78) == Some(&want_next[..]),
+        "{} {iface}: not {dst} then {next}: {:02x?}",
+        at.name(),
+        first.data.get(14..78)
+    );
+    Ok(())
+}
+
+/// One policy, colour 100 to router-b's locator, on one list of `segments`:
+/// `usid` addresses, or `sid` ones.
+fn one_list(usid: bool, segments: &[&str]) -> anyhow::Result<TableSegmentRouting> {
+    let segments = segments
+        .iter()
+        .zip(1..)
+        .map(|(s, seq)| {
+            let a = Some(s.parse()?);
+            Ok(SrSegment {
+                seq,
+                usid: a.filter(|_| usid),
+                sid: a.filter(|_| !usid),
+                ..SrSegment::default()
+            })
+        })
+        .collect::<anyhow::Result<_>>()?;
+    Ok(TableSegmentRouting {
+        segment_lists: vec![SrSegmentList {
+            name: "L".into(),
+            segments,
+            ..SrSegmentList::default()
+        }],
+        policies: vec![SrPolicy {
+            name: "GOLD".into(),
+            color: 100,
+            endpoint: Some("fc00:0:b::".parse()?),
+            candidate_paths: vec![SrCandidatePath {
+                preference: 100,
+                segment_lists: vec![SrWeightedList {
+                    name: "L".into(),
+                    weight: 1,
+                }],
+                algorithm: None,
+            }],
+            ..SrPolicy::default()
+        }],
+        on_demand: vec![],
+    })
+}
+
+/// Puts `sr` in router-a's underlay table and waits until the kernel sends the
+/// VPN route by `segs`.
+async fn use_list(
+    w: &World,
+    a: &Router,
+    sr: TableSegmentRouting,
+    segs: &str,
+) -> anyhow::Result<()> {
+    a.edit(|c| {
+        c.routing_tables
+            .iter_mut()
+            .find(|t| !t.srv6_locators.is_empty())
+            .context("no table with a locator")?
+            .segment_routing = sr;
+        Ok(())
+    })
+    .await?;
+    policy_up(a, true).await?;
+    kernel_segs(w, segs).await
+}
+
+/// Router-a's first kernel route to router-b's CE subnet has the segments `segs`.
+async fn kernel_segs(w: &World, segs: &str) -> anyhow::Result<()> {
+    let want = format!("[ {segs} ]");
+    crate::poll::until(60, &format!("router-a's route by {want}"), || async {
+        let out = ip6_routes(w, "router-a").await?;
+        let mut lines = out.lines().filter(|l| l.starts_with(L3_SUBNET_B.s()));
+        Ok(lines
+            .next()
+            .is_some_and(|l| l.contains(&want))
+            .then_some(()))
+    })
+    .await
+}
+
+async fn policy_up(a: &Router, up: bool) -> anyhow::Result<()> {
+    let v = a
+        .wait_state("/v1/segment-routing/policies", 90, |v| {
+            v.as_array().into_iter().flatten().any(|t| {
+                let p = &t["state"]["policies"][0];
+                p["name"] == "GOLD" && p["up"] == up
+            })
+        })
+        .await?;
+    log(format!("router-a: {v}"));
+    Ok(())
+}
+
+/// SR policies over `SRv6` (#2059): router-b colours its VPN routes, router-a
+/// steers them on lists through router-c.
+async fn usid_policy(w: &World) -> anyhow::Result<()> {
+    log("SR policy: router-b colours its VPN routes with 100");
+    let (a, b, c) = (w.a()?, w.b()?, w.c()?);
+    b.edit(|c| {
+        c.policy_definitions.push(PolicyDefinition {
+            name: "GOLD".into(),
+            source: "this.bgp.extended_communities.add(color(100))\naccept\n".into(),
+        });
+        for g in c.bgp_instances.iter_mut().flat_map(|i| &mut i.peer_groups) {
+            g.export_policy = Some("GOLD".into());
+        }
+        Ok(())
+    })
+    .await?;
+    // The session is eBGP: the colour of the peer counts only when asked for.
+    a.edit(|c| {
+        for g in c.bgp_instances.iter_mut().flat_map(|i| &mut i.peer_groups) {
+            g.color_steering = true;
+        }
+        Ok(())
+    })
+    .await?;
+    let sid = steered_under(a, "fc00:0:b:e0").await?;
+    let tail = sid.strip_prefix("fc00:0:").context("block")?;
+
+    // Router-b's uN stands before its uN and function in the service SID: it
+    // shifts twice.
+    let carrier = format!("fc00:0:c:b:{tail}");
+    let two = ["fc00:0:c::", "fc00:0:b::"];
+    use_list(w, a, one_list(true, &two)?, &carrier).await?;
+    ping_seen(w, c, "eth1", &carrier).await?;
+    ping_seen(w, c, "eth2", &format!("fc00:0:b:{tail}")).await?;
+
+    log("eight uSIDs: six in the first carrier, two and the service SID in the second");
+    let first = "fc00:0:c:b:c:b:c:b";
+    let segs = format!("{first} {carrier}");
+    use_list(w, a, one_list(true, &two.repeat(4))?, &segs).await?;
+    ping_seen_srh(w, c, "eth1", first, &carrier).await?;
+
+    log("a `sid` entry is a segment of its own");
+    let by_sid = format!("fc00:0:c:: {sid}");
+    use_list(w, a, one_list(false, &two[..1])?, &by_sid).await?;
+    ping_seen_srh(w, c, "eth1", "fc00:0:c::", &sid).await?;
+
+    log("router-c loses the locator of the first segment: the IGP path, then back");
+    let set_locators = |l: Vec<Srv6Locator>| async move {
+        c.edit(|cfg| {
+            cfg.routing_tables
+                .iter_mut()
+                .find(|t| !t.srv6_locators.is_empty())
+                .context("no table with a locator")?
+                .srv6_locators = l;
+            Ok(())
+        })
+        .await
+    };
+    let mut without = locators(3);
+    without.retain(|l| l.name != LOC);
+    set_locators(without).await?;
+    policy_up(a, false).await?;
+    kernel_segs(w, &sid).await?;
+    ping_seen(w, a, "eth2", &sid).await?;
+    set_locators(locators(3)).await?;
+    policy_up(a, true).await?;
+    kernel_segs(w, &by_sid).await?;
+    ping_seen_srh(w, c, "eth1", "fc00:0:c::", &sid).await?;
+    a.edit(|c| {
+        for t in &mut c.routing_tables {
+            t.segment_routing = TableSegmentRouting::default();
+        }
+        Ok(())
+    })
+    .await
+    .map(drop)
+}
+
 /// Router-a steers router-b's CE subnet to a SID under `prefix`.
 async fn steered_under(a: &Router, prefix: &str) -> anyhow::Result<String> {
     crate::poll::until(120, &format!("a SID under {prefix}"), || async {
@@ -383,7 +587,10 @@ async fn usid_under(w: &World, underlay: Underlay) -> anyhow::Result<()> {
 /// IS-IS. Checks the capability, uN and uA with their structures in each
 /// protocol, the three kernel routes, the CE ping over uDT46, a carrier through
 /// router-c's uN and uA (the shifted address on the wire, no SRH), and a VRF
-/// on an algorithm 128 locator, which avoids the a-b link.
+/// on an algorithm 128 locator, which avoids the a-b link. Then SR policies
+/// (#2059): a list of two uSIDs in one carrier, one of eight in two carriers
+/// with a segment routing header, a `sid` entry, and the fallback when the
+/// first segment goes.
 pub async fn srv6_usid(w: &mut World) -> anyhow::Result<()> {
     vpn_dp_setup_with(w, false, Some(Underlay::Ospfv3)).await?;
     w.start_many(vec![(C, None, &[])]).await?;
@@ -406,7 +613,8 @@ pub async fn srv6_usid(w: &mut World) -> anyhow::Result<()> {
     w.c()?.provision(&c).await?;
     let steps = async {
         usid_under(w, Underlay::Ospfv3).await?;
-        usid_under(w, Underlay::Isis).await
+        usid_under(w, Underlay::Isis).await?;
+        usid_policy(w).await
     }
     .await;
     if let Err(e) = steps {

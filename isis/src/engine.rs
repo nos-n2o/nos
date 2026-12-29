@@ -2370,6 +2370,7 @@ mod tests {
             synthetic: false,
             labels: BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
             backup: Some(b),
         };
         e.merged = vec![

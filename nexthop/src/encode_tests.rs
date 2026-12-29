@@ -88,6 +88,44 @@ fn an_mpls_stack_is_a_nested_encap_with_the_bottom_bit_on_the_last() {
 }
 
 #[test]
+fn srv6_segments_are_a_nested_encap_red() {
+    let s: Vec<std::net::Ipv6Addr> = ["fc00:0:2::", "fc00:0:4:7::"]
+        .map(|s| s.parse().unwrap())
+        .to_vec();
+    let g = Gateway {
+        segments: s.clone(),
+        ..plain(3)
+    };
+    let m = encode(&Nexthop::Gateway(g.clone()), 1).unwrap();
+    assert_eq!((u16_at(&m, 40), u16_at(&m, 42)), (6, NHA_ENCAP_TYPE));
+    assert_eq!(u16_at(&m, 44), LWTUNNEL_ENCAP_SEG6);
+    let srh = 4 + 4 + 8 + 32;
+    assert_eq!(
+        (u16_at(&m, 48), u16_at(&m, 50)),
+        (4 + srh, NHA_ENCAP | NLA_F_NESTED)
+    );
+    assert_eq!((u16_at(&m, 52), u16_at(&m, 54)), (srh, SEG6_IPTUNNEL_SRH));
+    assert_eq!(m[56..], encap_red(&s));
+    // One encap only, never on an fdb nexthop, at most 30.
+    for bad in [
+        Gateway {
+            labels: vec![100],
+            ..g.clone()
+        },
+        Gateway {
+            fdb: true,
+            ..g.clone()
+        },
+        Gateway {
+            segments: vec![s[0]; MAX_LABELS + 1],
+            ..g
+        },
+    ] {
+        assert!(encode(&Nexthop::Gateway(bad), 1).is_err());
+    }
+}
+
+#[test]
 fn a_group_lists_its_members_with_weights_minus_one() {
     let m = encode(
         &Nexthop::Group(Group {

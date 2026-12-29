@@ -269,7 +269,7 @@ async fn wait_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>)
 
 fn to_route(
     prefix: IpNet,
-    (next_hops, backup_next_hop, discard, metric, ibgp, tag, labels, weights): &crate::rib::Hops,
+    (next_hops, backup_next_hop, discard, metric, ibgp, tag, labels, weights, colors): &crate::rib::Hops,
     ifaces: &Ifaces,
 ) -> BgpRoute {
     BgpRoute {
@@ -295,6 +295,8 @@ fn to_route(
         },
         // #1783: UCMP weights of `next_hops`, empty for equal cost.
         next_hop_weights: weights.clone(),
+        // #2059: the colours that steer each of `next_hops`.
+        next_hop_colors: colors.clone(),
     }
 }
 
@@ -333,6 +335,7 @@ mod tests {
             None,
             false,
             None,
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         );
@@ -423,6 +426,7 @@ mod tests {
                         None,
                         Vec::new(),
                         Vec::new(),
+                        Vec::new(),
                     ),
                 )
             })
@@ -432,6 +436,7 @@ mod tests {
     fn route(prefix: &str, gws: &[&str], backup: Option<&str>) -> BgpRoute {
         BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -562,6 +567,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -575,10 +581,12 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ),
         )]);
         let want = BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -610,6 +618,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -621,6 +630,7 @@ mod tests {
                 None,
                 true,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ),
@@ -650,6 +660,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -661,6 +672,7 @@ mod tests {
                 None,
                 false,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ),
@@ -691,6 +703,7 @@ mod tests {
                 None,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -702,6 +715,7 @@ mod tests {
                 None,
                 false,
                 None,
+                Vec::new(),
                 Vec::new(),
                 Vec::new(),
             ),

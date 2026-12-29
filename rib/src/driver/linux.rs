@@ -29,12 +29,12 @@ use rtnetlink::{
 use tracing::{debug, error, info, trace, warn};
 
 use super::mpls::{self, Mpls, Sysctl};
-use super::nexthop_groups::{GroupKey, Members, NexthopTable};
+use super::nexthop_groups::{encap_labels, GroupKey, HopKey, Members, NexthopTable};
 use super::route_channel::RouteChannel;
 use super::srv6;
 use super::{table_registry, DriverError, RibDriver};
 use crate::evpn::{L3Vni, Mac};
-use crate::rib::{RibEntry, RouteSource};
+use crate::rib::{RibEntry, RouteSource, Via};
 
 /// errno(3) `ENODEV` — the kernel's reply to a targeted `RTM_GETLINK`
 /// lookup (`match_name`/`match_index`) for a link that doesn't exist.
@@ -232,7 +232,7 @@ fn slots(prefix: IpNet, entry: &RibEntry) -> Vec<(Slot, Hops)> {
 
 /// The BGP gateway set a slot's group is keyed by (#2071): the entry's
 /// `via` for its primary, none for a backup.
-fn slot_via(slot: Slot, best_routes: &HashMap<IpNet, RibEntry>) -> &[IpAddr] {
+fn slot_via(slot: Slot, best_routes: &HashMap<IpNet, RibEntry>) -> &[Via] {
     match best_routes.get(&slot.0) {
         Some(e) if !slot.1 => &e.via,
         _ => &[],
@@ -364,7 +364,7 @@ fn form(
         || disabled
         || hops.is_empty()
         || (hops.len() < 2 && !via)
-        || hops.iter().any(|h| h.srv6_sid().is_some())
+        || (!via && hops.iter().any(|h| h.srv6_sid().is_some()))
     {
         return Form::Inline;
     }
@@ -500,7 +500,7 @@ impl LinuxRibDriver {
 
     /// How `hops` at a slot want to be installed: a group for a primary
     /// multipath route unless groups are off or this hop set was refused.
-    fn form_for(&self, hops: &[NextHop], backup: bool, via: &[IpAddr]) -> Form {
+    fn form_for(&self, hops: &[NextHop], backup: bool, via: &[Via]) -> Form {
         let disabled = self.groups_disabled.load(Ordering::SeqCst);
         form(
             disabled,
@@ -860,7 +860,7 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         source: Option<RouteSource>,
-        (backup, tunnel, via): (bool, bool, &[IpAddr]),
+        (backup, tunnel, via): (bool, bool, &[Via]),
         old: Option<&RouteMessage>,
     ) -> Result<Placed, DriverError> {
         let replace = old.is_some();
@@ -986,7 +986,7 @@ impl LinuxRibDriver {
         if labelled {
             for h in &hops {
                 if let Some(sid) = h.srv6_sid() {
-                    self.reach_sid(sid, h).await;
+                    self.reach_sid(sid, h.gateway, h.interface_id).await;
                 }
             }
             if hops.iter().any(|h| h.srv6_sid().is_some()) {
@@ -1224,7 +1224,7 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         old: Option<(&Hops, Option<u32>)>,
-        (source, backup, tunnel, via): (Option<RouteSource>, bool, bool, &[IpAddr]),
+        (source, backup, tunnel, via): (Option<RouteSource>, bool, bool, &[Via]),
     ) -> Result<Placed, DriverError> {
         let old_msg = old.and_then(|(h, g)| del_message(prefix, h, table_id, backup, g));
         let placed = self
@@ -1255,7 +1255,7 @@ impl LinuxRibDriver {
     ) -> Result<(), DriverError> {
         type Slots = HashMap<Slot, Hops>;
         type Olds = HashMap<Slot, (Hops, Option<u32>)>;
-        type Item = (IpNet, Olds, Slots, Option<RouteSource>, (bool, Vec<IpAddr>));
+        type Item = (IpNet, Olds, Slots, Option<RouteSource>, (bool, Vec<Via>));
         self.ensure_nh_table(table_id).await;
         let mut items: Vec<Item> = {
             let installed = self.installed.lock().unwrap();
@@ -1440,7 +1440,7 @@ impl LinuxRibDriver {
         slot: Slot,
         hops: Option<&Hops>,
         source: Option<RouteSource>,
-        via: &[IpAddr],
+        via: &[Via],
     ) -> Option<GroupKey> {
         let h = hops?;
         let tagged = !via.is_empty() && !slot.1;
@@ -1461,7 +1461,7 @@ impl LinuxRibDriver {
     /// set (`NexthopTable::plan_repoints`, #1588): one nexthop replace
     /// instead of a route replace per prefix, make-before-break. Returns each
     /// replaced group; a failed replace leaves its routes to the per-slot path.
-    // ponytail: plain (unlabelled, non-EVPN) primaries only.
+    // ponytail: not for EVPN, nor for labelled routes without `via`.
     async fn replace_groups(
         &self,
         table_id: u32,
@@ -1483,17 +1483,9 @@ impl LinuxRibDriver {
             let Some(plan) = plan else { continue };
             let mut created = Vec::new();
             let mut result = Ok(());
-            for (id, (gateway, oif, onlink, labels)) in &plan.new_hops {
-                let nh = Nexthop::Gateway(Gateway {
-                    id: *id,
-                    gateway: *gateway,
-                    oif: *oif,
-                    onlink: *onlink,
-                    labels: labels.clone(),
-                    fdb: false,
-                    replace: true,
-                });
-                result = nh_send(nh, 0).await;
+            self.reach_members(&key).await;
+            for (id, hop) in &plan.new_hops {
+                result = nh_send(hop_nexthop(*id, hop), 0).await;
                 if result.is_err() {
                     break;
                 }
@@ -2317,8 +2309,8 @@ impl LinuxRibDriver {
     /// in the main table, whatever the VRF of the route: a route to the SID
     /// `via` the hop is installed there (protocol 201, like the local SIDs).
     // ponytail: removed at the next `sync_srv6` once no hop uses the SID.
-    async fn reach_sid(&self, sid: Ipv6Addr, hop: &NextHop) {
-        let (IpAddr::V6(gw), Some(oif)) = (hop.gateway, hop.interface_id) else {
+    async fn reach_sid(&self, sid: Ipv6Addr, gateway: IpAddr, oif: Option<u32>) {
+        let (IpAddr::V6(gw), Some(oif)) = (gateway, oif) else {
             return;
         };
         if self.srv6_main.lock().unwrap().get(&sid) == Some(&(gw, oif)) {
@@ -2330,6 +2322,15 @@ impl LinuxRibDriver {
                 self.srv6_main.lock().unwrap().insert(sid, (gw, oif));
             }
             Err(e) => warn!(%sid, error = %e, "failed to install the route to a remote srv6 sid"),
+        }
+    }
+
+    /// `reach_sid` for the members of a group, before it is replaced.
+    async fn reach_members(&self, key: &GroupKey) {
+        for ((gateway, oif, _, labels), _) in &key.1 {
+            if let Some(sid) = nos_proto::srv6_sid_of(labels) {
+                self.reach_sid(sid, *gateway, *oif).await;
+            }
         }
     }
 
@@ -2467,6 +2468,7 @@ impl LinuxRibDriver {
                 &IlmRoute {
                     label,
                     hops: hops.clone(),
+                    sid: None,
                 },
                 vrf,
             );
@@ -2553,7 +2555,7 @@ fn group_keys(records: &[NexthopRecord]) -> HashMap<u32, Key> {
                 .map(|(id, w)| {
                     let h = hops.get(id)?;
                     let gw = unmap(h.gateway?);
-                    Some((gw, key_ifindex(gw, h.oif), h.labels.clone(), u32::from(*w)))
+                    Some((gw, key_ifindex(gw, h.oif), encap_labels(h), u32::from(*w)))
                 })
                 .collect::<Option<_>>()?;
             k.sort_unstable();
@@ -2568,6 +2570,25 @@ fn unmap(ip: IpAddr) -> IpAddr {
         IpAddr::V6(a) => a.to_ipv4_mapped().map_or(ip, IpAddr::V4),
         IpAddr::V4(_) => ip,
     }
+}
+
+/// The nexthop object of one group member.
+fn hop_nexthop(id: u32, (gateway, oif, onlink, labels): &HopKey) -> Nexthop {
+    let segments = nos_proto::srv6_segments_of(labels).unwrap_or_default();
+    Nexthop::Gateway(Gateway {
+        id,
+        gateway: *gateway,
+        oif: *oif,
+        onlink: *onlink,
+        labels: if segments.is_empty() {
+            labels.clone()
+        } else {
+            Vec::new()
+        },
+        segments,
+        fdb: false,
+        replace: true,
+    })
 }
 
 /// `prefix via nexthop <gid>`: no gateway, oif, multipath or encap of its own.
@@ -2628,7 +2649,7 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         onlink: bool,
-        via: &[IpAddr],
+        via: &[Via],
     ) -> Option<GroupKey> {
         let mapped = map_hops(prefix.addr().is_ipv4(), hops);
         let mut members: Members = Vec::with_capacity(hops.len());
@@ -2659,7 +2680,7 @@ impl LinuxRibDriver {
         prefix: IpNet,
         hops: &[NextHop],
         onlink: bool,
-        via: &[IpAddr],
+        via: &[Via],
     ) -> Result<Option<u32>, DriverError> {
         let Some(members) = self.member_key(table_id, prefix, hops, onlink, via).await else {
             return Ok(None);
@@ -2676,17 +2697,8 @@ impl LinuxRibDriver {
         };
         let mut created = Vec::new();
         let mut result = Ok(());
-        for (id, (gateway, oif, onlink, labels)) in &plan.new_hops {
-            let nh = Nexthop::Gateway(Gateway {
-                id: *id,
-                gateway: *gateway,
-                oif: *oif,
-                onlink: *onlink,
-                labels: labels.clone(),
-                fdb: false,
-                replace: true,
-            });
-            result = nh_send(nh, 0).await;
+        for (id, hop) in &plan.new_hops {
+            result = nh_send(hop_nexthop(*id, hop), 0).await;
             if result.is_err() {
                 break;
             }
@@ -3136,7 +3148,7 @@ fn log_removed(prefix: IpNet, key: &Key, table_id: u32, backup: bool) {
         );
     } else {
         let labels: Vec<_> = key.iter().map(|(_, _, l, _)| l).collect();
-        info!(%prefix, labels = ?labels, %gateway, table_id, evt = "removed-labelled-route", "removed labelled route");
+        info!(%prefix, labels = ?labels, %gateway, table_id, backup, evt = "removed-labelled-route", "removed labelled route");
         if key
             .iter()
             .any(|(_, _, l, _)| nos_proto::srv6_sid_of(l).is_some())
@@ -3252,12 +3264,10 @@ fn build_route(
         });
     }
     let mut route = builder.build();
-    if let Some(sid) = hops
-        .first()
-        .filter(|_| hops.len() == 1)
-        .and_then(NextHop::srv6_sid)
+    if let [hop] = hops
+        && let Some(segments) = nos_proto::srv6_segments_of(&hop.labels)
     {
-        route.attributes.extend(mpls::seg6_encap(sid));
+        route.attributes.extend(mpls::seg6_encap(segments));
     }
     if onlink && hops.len() == 1 {
         route.header.flags.insert(RouteFlags::Onlink);
@@ -3339,6 +3349,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
@@ -3366,6 +3377,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: [(addr("fe80::1"), "eth1".to_string())].into(),
@@ -3390,6 +3402,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: [
@@ -3424,6 +3437,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3741,6 +3755,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -3773,6 +3788,7 @@ mod tests {
             interfaces: BTreeMap::new(),
             class: None,
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
         };
         let backup = hop("10.0.0.3", Some(7), &[16004, 16009]);
         assert_eq!(slots(p, &entry)[1], ((p, true), vec![backup.clone()]));
@@ -4086,6 +4102,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: BTreeMap::new(),
@@ -4323,6 +4340,52 @@ mod tests {
         assert_eq!(form(false, &none, &two[..1], false, true), Form::Group);
         assert_eq!(form(false, &none, &two[..1], true, true), Form::Inline);
         assert_eq!(form(false, &none, &[], false, true), Form::Inline);
+        // An SRv6 hop is grouped only for a resolved BGP gateway set (#2059).
+        let sid = nos_proto::srv6_labels(&["fc00:0:3:4::".parse().unwrap()]);
+        let srv6 = [hop2("fe80::1", Some(2), &sid)];
+        assert_eq!(form(false, &none, &srv6, false, true), Form::Group);
+        assert_eq!(form(false, &none, &srv6, true, false), Form::Inline);
+        let two = [srv6[0].clone(), hop2("fe80::2", Some(3), &sid)];
+        assert_eq!(form(false, &none, &two, false, false), Form::Inline);
+    }
+
+    /// #2059: a hop over two `SRv6` segments is one `encap.red`, inline, in a
+    /// multipath route and as a nexthop object, and reads back the same.
+    #[test]
+    fn srv6_segments_round_trip_inline_multipath_and_as_a_nexthop() {
+        let segments: Vec<Ipv6Addr> = ["fc00:0:1:2:3:4:5:6", "fc00:0:7:e064::"]
+            .map(|s| s.parse().unwrap())
+            .to_vec();
+        let labels = nos_proto::srv6_labels(&segments);
+        let hops = [
+            hop2("fe80::1", Some(2), &labels),
+            hop2("fe80::2", Some(3), &nos_proto::srv6_labels(&segments[1..])),
+        ];
+        for p in [net("10.2.0.0/24"), net("2001:db8::/32")] {
+            for n in [1, 2] {
+                let route = build_route(p, &hops[..n], 100, false, true).unwrap();
+                let want = Some(((p, false), key(&hops[..n])));
+                assert_eq!(extract_route(&route), want);
+                assert_eq!(extract_route(&wire(&route)), want);
+            }
+        }
+        let Nexthop::Gateway(g) = hop_nexthop(7, &(addr("fe80::1"), Some(2), true, labels.clone()))
+        else {
+            panic!("not a gateway");
+        };
+        assert_eq!((g.labels.len(), &g.segments), (0, &segments));
+        let record = NexthopRecord {
+            segments,
+            ..rec(7, "fe80::1", 2, &[])
+        };
+        assert_eq!(encap_labels(&record), labels);
+        let keys = group_keys(&[record, grp(8, &[7])]);
+        assert_eq!(keys.get(&8), Some(&key(&hops[..1])));
+        let Nexthop::Gateway(g) = hop_nexthop(7, &(addr("10.0.0.1"), Some(2), true, vec![16004]))
+        else {
+            panic!("not a gateway");
+        };
+        assert_eq!((g.labels, g.segments.len()), (vec![16004], 0));
     }
 
     #[test]

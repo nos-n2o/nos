@@ -60,6 +60,20 @@ There is an external query API: `server.rs` serves `nos_proto::rib::{RibRequest,
 - Kernel form (owner Q1): a resolved entry carries `via` (its sorted BGP gateways). The driver gives each `(via, members)` its own nexthop group, also for one hop (the kernel cannot replace a plain nexthop by a group; netns probe on Linux 7.3: one-member groups, member count changes, IPv4 routes over IPv6 members and `encap mpls` members all replace in place). An IGP move of a gateway is then one group replace for all its prefixes (`replaced nexthop group`, #1588), a vanished cover one group delete that takes the routes with it (`removed nexthop group with its routes`). Per-prefix routes stay for what the kernel refuses: an IPv6 route over an IPv4 gateway, SRv6 hops, backups.
 - `ponytail:` the kernel keeps no `via`, so a group a restarted `nos-ribd` adopts is content-addressed until its first repoint.
 
+## SR policies and colour steering (#2059)
+
+- `sr_policy.rs` is pure. `Policies::build` evaluates the `segment-routing` section over the ILM set and the routes; `steer(endpoints, colours)` gives the steering of one next hop. `Rib.sr` is rebuilt after each ILM, IGP, static, connected or configuration change: the cost follows the number of policies, not of prefixes.
+- The key of a BGP next hop (`Via`) is the gateway and its colours: `gw_index`, `gw_cover` and the nexthop groups of #2071 use it. A policy change gives deltas only for the prefixes behind the keys that moved. An on-link gateway without a colour is not a key and stays on the old path.
+- `Rib::kernel_entry` resolves a coloured hop to the members of the active path (gateway, stack, weight), and sets the backup to the next candidate path, else the IGP path, over another link when there is one.
+- `Rib::resolve` answers `ResolveNextHop` for L3VPN with the same rules: transport stack, backup, `discard`, policy name. `nos-bgpd` appends the received labels and asks again after a `SubscribeRouteChanges` change that covers a PE.
+- Weights: the weight of a list is shared between the ECMP hops of its first segment, reduced by the common divisor, at most 256 (`nos_proto::share_weights`). A binding SID repeats each hop instead, because `AF_MPLS` refuses weights.
+- IPv6 without a label over an IPv4 hop gets explicit null (label 2) at the bottom. The kernel refuses a nexthop group there: those routes stay inline, one replace per route.
+- `drop-upon-invalid`: a blackhole for the routes; no ILM entry for the binding SID, which drops too. During the startup hold (`sr_hold`) nothing is installed for it.
+- Order in one gate hold: the route deltas, then the ILM set, so a binding SID never goes before the routes that replace it.
+- A local link that goes down makes the kernel flush the nexthops and groups over it with their routes. The backup slot is a route of its own and carries the traffic; the routes are then installed one by one, not by a group replace.
+- `SrPolicyChanged` (event) and `sr policy changed` (log) on each change of the active path.
+- `ponytail:` an SRv6 list uses the first hop of the route to its first segment only (no ECMP).
+
 ## L3VPN VRF export (#580)
 
 - Config (`vpn::resolve`, from `reconcile::vpn_export` each resync): RD, export RTs and `vpn.bgp_instance` (never `table.bgp_instance`); idle without RD and instance.

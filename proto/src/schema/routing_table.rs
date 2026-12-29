@@ -698,6 +698,12 @@ pub struct RoutingTable {
     #[garde(custom(|r: &Option<GnmiApi>, _ctx: &Config| gnmi_api_valid(r.as_ref())))]
     #[cli(topic = RoutingTableGnmiApi, words = "gnmi")]
     pub gnmi_api: Option<GnmiApi>,
+    /// SR policies of this table (#2059); checked by
+    /// `sr_policy::valid_table_segment_routing`.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = RoutingTableSegmentRouting)]
+    pub segment_routing: crate::schema::TableSegmentRouting,
 }
 
 /// If set, `bgp_instance` must name an existing `BgpInstance` (cf.
@@ -850,7 +856,7 @@ pub(crate) fn valid_redistribute_rules(tables: &[RoutingTable], ctx: &Config) ->
         valid_table_vpn(table, ctx)?;
         valid_route_imports(table, tables, ctx)?;
     }
-    Ok(())
+    super::sr_policy::valid_table_segment_routing(ctx)
 }
 
 /// `import routing-table` (#1762): the source exists, is not the table
@@ -1304,6 +1310,7 @@ mod tests {
 
     fn table(name: &str, bgp_instance: Option<&str>, sri: Option<&str>) -> RoutingTable {
         RoutingTable {
+            segment_routing: crate::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),

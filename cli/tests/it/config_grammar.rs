@@ -168,6 +168,43 @@ fn positions(doc: &Value) -> Vec<Vec<String>> {
     out
 }
 
+/// The example of docs/protocols/segment-routing.md (#2059).
+#[test]
+fn the_segment_routing_example_builds_its_config() {
+    let mut doc = serde_json::to_value(Config::default()).unwrap();
+    for line in [
+        "segment-list VIA-C segment 10 prefix 10.255.0.3",
+        "segment-list VIA-C segment 20 prefix 10.255.0.4",
+        "segment-list VIA-C segment 20 algorithm 128",
+        "segment-list VIA-C segment 30 label 24001",
+        "segment-list V6 usid-block-length 48",
+        "segment-list V6 segment 10 usid fc00:0:3::",
+        "segment-list V6 segment 20 sid fc00:0:4:e064::",
+        "policy GOLD color 100",
+        "policy GOLD endpoint 10.255.0.4",
+        "policy GOLD binding-sid 15100",
+        "policy GOLD candidate-path 200 segment-list VIA-C weight 3",
+        "policy GOLD candidate-path 100 algorithm 128",
+        "on-demand 200 algorithm 128",
+    ] {
+        let line = format!("set routing-table rt1 segment-routing {line}");
+        let edit = config_grammar::parse(&line, &[], &doc).unwrap_or_else(|| panic!("{line}"));
+        for (path, value) in edit.writes {
+            config_path::set(&mut doc, &path, value).unwrap();
+        }
+    }
+    let cfg: Config = serde_json::from_value(doc).unwrap();
+    let sr = &cfg.routing_tables[0].segment_routing;
+    assert_eq!(sr.segment_lists[0].segments.len(), 3);
+    assert_eq!(sr.segment_lists[0].segments[1].algorithm, Some(128));
+    assert_eq!(sr.segment_lists[1].usid_block_length, Some(48));
+    assert_eq!(sr.segment_lists[1].segments.len(), 2);
+    let gold = &sr.policies[0];
+    assert_eq!((gold.color, gold.binding_sid), (100, Some(15100)));
+    assert_eq!(gold.candidate_paths.len(), 2);
+    assert_eq!(sr.on_demand[0].algorithm, 128);
+}
+
 #[test]
 fn every_corpus_line_makes_its_recorded_edit() {
     let populated = serde_json::to_value(populated()).unwrap();

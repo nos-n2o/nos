@@ -12,6 +12,7 @@ fn sample_prefix_routes() -> PrefixRoutes {
         prefix: "10.0.0.0/24".parse().unwrap(),
         candidates: vec![RouteEntry {
             leaked_from: None,
+            sr_policy: Vec::new(),
             weights: Vec::new(),
             gateways: vec!["10.0.0.1".parse().unwrap()],
             source: RouteSourceKind::Static,

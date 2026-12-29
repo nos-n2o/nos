@@ -57,6 +57,7 @@ pub mod rib;
 /// The configuration schema: every object an operator can configure.
 pub mod schema;
 pub mod sflow;
+pub mod sr_policy;
 pub mod srv6;
 pub mod stp;
 pub mod udld;
@@ -175,10 +176,11 @@ pub use radv::{
 };
 pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
-    srv6_labels, srv6_sid_of, BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo, IlmRoute,
-    IsisRoute, IsisRouteUpdate, NextHop, OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop,
-    RibEvent, RibRequest, RibSummary, RouteEntry, RouteFilter, RouteSourceKind, SourceCount,
-    VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX, SRV6_LABEL_MARK,
+    srv6_labels, srv6_segments_of, srv6_sid_of, BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo,
+    IlmRoute, IlmSid, IsisRoute, IsisRouteUpdate, NextHop, NextHopQuery, OspfRoute,
+    OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary, RouteEntry,
+    RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate,
+    ROUTES_PAGE_MAX, SRV6_LABEL_MARK,
 };
 pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,
@@ -220,6 +222,9 @@ pub use schema::{
 pub use sflow::{
     SflowCollectorStatus, SflowEvent, SflowInterfaceStatus, SflowRequest, SflowStatus,
     SFLOW_PSAMPLE_GROUP,
+};
+pub use sr_policy::{
+    share_weights, SrColor, SrListState, SrOnDemandState, SrPathState, SrPolicies, SrPolicyState,
 };
 pub use srv6::{
     LocatorSid, Srv6LocatorSummary, Srv6RouterSummary, Srv6Sid, Srv6SidSummary, Srv6Summary,

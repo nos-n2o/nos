@@ -992,6 +992,7 @@ async fn show_routes_via_the_broker_and_missing_daemons_are_503() {
                     prefix: "10.0.0.0/8".parse().unwrap(),
                     candidates: vec![RouteEntry {
                         leaked_from: None,
+                        sr_policy: Vec::new(),
                         weights: Vec::new(),
                         gateways: vec!["192.0.2.1".parse().unwrap()],
                         source: RouteSourceKind::Static,
@@ -3997,6 +3998,14 @@ async fn route_filter_summary_and_table_list() {
             }
         }
         RibRequest::GetSummary => RibEvent::Summary(summary("rt1")),
+        RibRequest::GetSrPolicies => RibEvent::SrPolicies(nos_proto::SrPolicies {
+            policies: vec![],
+            on_demand: vec![nos_proto::SrOnDemandState {
+                color: 200,
+                algorithm: 128,
+                next_hops: vec![],
+            }],
+        }),
         _ => RibEvent::Error("unsupported".into()),
     });
     let f = fixture(vec![(ServiceRef::RibTable("rt1".into()), rib)]).await;
@@ -4023,4 +4032,15 @@ async fn route_filter_summary_and_table_list() {
     assert_eq!(v[1]["table"], "rt2");
     assert_eq!(v[1]["running"], false);
     assert!(v[1]["summary"].is_null());
+
+    // #2059: the SR policies, of every table or of one.
+    let path = "/v1/segment-routing/policies";
+    let (s, v) = send(&f.app, Method::GET, path, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v[0]["state"]["on_demand"][0]["algorithm"], 128);
+    assert!(v[1]["state"].is_null());
+    let (s, v) = send(&f.app, Method::GET, &format!("{path}?table=rt2"), None).await;
+    assert_eq!((s, v[0]["table"].clone()), (StatusCode::OK, "rt2".into()));
+    let (s, _) = send(&f.app, Method::GET, &format!("{path}?table=nope"), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }

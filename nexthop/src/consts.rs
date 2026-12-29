@@ -25,6 +25,9 @@ pub const NHA_FDB: u16 = 11;
 
 pub const LWTUNNEL_ENCAP_MPLS: u16 = 1;
 pub const MPLS_IPTUNNEL_DST: u16 = 1;
+pub const LWTUNNEL_ENCAP_SEG6: u16 = 5;
+/// `linux/seg6_iptunnel.h`.
+pub const SEG6_IPTUNNEL_SRH: u16 = 1;
 
 /// `nhmsg.nh_flags`: the gateway need not be on-link.
 pub const RTNH_F_ONLINK: u32 = 4;

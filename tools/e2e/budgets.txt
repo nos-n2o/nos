@@ -105,6 +105,7 @@ ospf-remote-lfa 160
 ospf-ti-lfa 110
 ospfv3-ti-lfa 150
 ospf-flex-algo 100
+sr-policy 360
 ospfv3-sr 100
 pki 110
 pki-rotation 80

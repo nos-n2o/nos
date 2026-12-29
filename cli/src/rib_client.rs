@@ -100,6 +100,17 @@ pub async fn get_summary(rib_socket: &Path) -> Result<RibSummary, RibClientError
     }
 }
 
+/// The table's SR policies (`GetSrPolicies`, #2059).
+pub async fn get_sr_policies(rib_socket: &Path) -> Result<nos_proto::SrPolicies, RibClientError> {
+    match ask(rib_socket, RibRequest::GetSrPolicies).await? {
+        RibEvent::SrPolicies(p) => Ok(p),
+        RibEvent::Error(msg) => Err(RibClientError::Daemon(msg)),
+        _ => Err(RibClientError::Daemon(
+            "unexpected event in reply to GetSrPolicies".to_string(),
+        )),
+    }
+}
+
 /// The table's VPN label (`None` without `vpn`, or from an older daemon
 /// that does not know the request).
 pub async fn get_vpn_label(rib_socket: &Path) -> Option<u32> {

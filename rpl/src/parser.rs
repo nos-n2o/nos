@@ -379,10 +379,22 @@ impl Parser<'_> {
     }
 
     /// `rt(`/`soo(`/`rd(` already consumed up to the `(`: `asn:nn` or
-    /// `a.b.c.d:nn`, then `)`.
+    /// `a.b.c.d:nn`, then `)`; `color(` takes `n` or `n:<Color-Only type>`.
     fn parse_ext_lit(&mut self, name: &str, line: usize) -> Result<ExprKind, CompileError> {
         self.expect(&Token::LParen)?;
         let admin = self.advance();
+        let range = || CompileError::new(line, format!("{name}() value out of range"));
+        if name == "color" {
+            let co = if matches!(self.peek(), Token::Colon) {
+                self.advance();
+                self.advance()
+            } else {
+                Token::Int(0)
+            };
+            self.expect(&Token::RParen)?;
+            let value = encode_color(&admin, &co).ok_or_else(range)?;
+            return Ok(ExprKind::ExtLit(ExtKind::Color, value));
+        }
         self.expect(&Token::Colon)?;
         let Token::Int(nn) = self.advance() else {
             return Err(CompileError::new(
@@ -396,8 +408,7 @@ impl Parser<'_> {
             "soo" => ExtKind::Soo,
             _ => ExtKind::Rd,
         };
-        let value = encode_ext(kind, &admin, nn)
-            .ok_or_else(|| CompileError::new(line, format!("{name}() value out of range")))?;
+        let value = encode_ext(kind, &admin, nn).ok_or_else(range)?;
         Ok(ExprKind::ExtLit(kind, value))
     }
 
@@ -451,7 +462,7 @@ impl Parser<'_> {
             }
             Token::Ident(name) if name == "this" => ExprKind::This(Vec::new()),
             Token::Ident(name)
-                if matches!(name.as_str(), "rt" | "soo" | "rd")
+                if matches!(name.as_str(), "rt" | "soo" | "rd" | "color")
                     && matches!(self.peek(), Token::LParen) =>
             {
                 self.parse_ext_lit(&name, line)?
@@ -503,6 +514,7 @@ fn encode_ext(kind: ExtKind, admin: &Token, nn: i64) -> Option<u64> {
         ExtKind::Rt => (ty, 0x02),
         ExtKind::Soo => (ty, 0x03),
         ExtKind::Rd => (0, ty),
+        ExtKind::Color => return None, // `encode_color`
     };
     // Two-octet admin: 16 bits then 32; otherwise 32 bits then 16.
     let body = if nn_bits == 32 {
@@ -511,6 +523,16 @@ fn encode_ext(kind: ExtKind, admin: &Token, nn: i64) -> Option<u64> {
         (admin << 16) | nn
     };
     Some((first << 56) | (sub << 48) | body)
+}
+
+/// The Color extended community (type 3, subtype 0x0b) of `color` with the
+/// Color-Only type `co` in the two high flag bits (RFC 9256 section 8.8.1).
+fn encode_color(color: &Token, co: &Token) -> Option<u64> {
+    let (Token::Int(color), Token::Int(co @ 0..=3)) = (color, co) else {
+        return None;
+    };
+    let color = u32::try_from(*color).ok().filter(|c| *c != 0)?;
+    Some(0x030b << 48 | u64::try_from(*co).ok()? << 46 | u64::from(color))
 }
 
 #[cfg(test)]

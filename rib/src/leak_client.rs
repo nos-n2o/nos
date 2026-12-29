@@ -215,6 +215,7 @@ pub fn entry(import: &Import, vrf: &str, route: &BestRoute) -> Option<RibEntry> 
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: Some(import.rule.distance.unwrap_or(LEAK_DISTANCE)),
         tag: import.rule.tag.or((tag != 0).then_some(tag)),
         interfaces: BTreeMap::from([(device, vrf.to_string())]),

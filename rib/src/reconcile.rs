@@ -269,6 +269,14 @@ impl KernelGate {
         }
     }
 
+    /// A startup hold runs, or may still be armed.
+    fn holding(&self) -> bool {
+        matches!(
+            &*self.hold.lock().unwrap(),
+            HoldState::Undecided { .. } | HoldState::Holding(_)
+        )
+    }
+
     /// When the running startup hold ends, if one runs.
     fn hold_deadline(&self) -> Option<Instant> {
         match &*self.hold.lock().unwrap() {
@@ -301,6 +309,7 @@ impl KernelGate {
             *h = HoldState::Done;
         }
         driver.keep_stale(false);
+        rib.write().await.sr_hold = false;
         info!(table = %table, reason, evt = "startup-hold-released", "startup hold released");
         apply_to_kernel(table, rib, self, gate, driver).await;
     }
@@ -561,6 +570,13 @@ async fn resync(
             for owner in guard.retain_igp_owners(&keep) {
                 info!(table = %table, instance = %owner.name, family = ?owner.family, "igp owner withdrawn");
             }
+            guard.sr_hold = kernel.holding();
+            guard.set_sr_config(
+                &cfg.routing_tables
+                    .iter()
+                    .find(|t| t.name == table)
+                    .map_or_default(|t| t.segment_routing.clone()),
+            );
             let routes = guard.best_routes_for_kernel();
             // Redistribution sees the connected winners too (#1529).
             let mut redistributable = routes.clone();
@@ -679,7 +695,41 @@ pub(crate) async fn apply_to_kernel(
         format!("table={table} routes={}", routes.len()),
     );
     kernel.changed(Vec::new());
-    sync_ilm(table, rib, kernel, gate, driver).await;
+    sr_changed(table, rib, kernel, gate, driver, true).await;
+}
+
+/// Reports the SR policies that changed (#2059) and converges the ILM
+/// entries when one did (its binding SID may have moved) or with `ilm`.
+/// Called after the routes went to the kernel, so a binding SID is never
+/// removed before them. The caller holds the gate.
+pub(crate) async fn sr_changed(
+    table: &str,
+    rib: &RwLock<Rib>,
+    kernel: &KernelGate,
+    gate: &GateGuard<'_>,
+    driver: &dyn RibDriver,
+    ilm: bool,
+) {
+    let changed = rib.write().await.take_sr_change();
+    let moved = changed.is_some();
+    for c in changed.unwrap_or_default() {
+        if let Some(label) = c.clash {
+            warn!(table = %table, policy = %c.policy, label, evt = "sr-binding-sid-conflict", "binding sid is another source's label, not installed");
+        }
+        info!(table = %table, policy = %c.policy, active_preference = ?c.active, "sr policy changed");
+        nos_log_client::emit(nos_proto::EventKind::SrPolicyChanged {
+            table: table.to_string(),
+            policy: c.policy,
+            active_preference: c.active,
+        });
+    }
+    if moved || ilm {
+        sync_ilm(table, rib, kernel, gate, driver).await;
+    }
+    if moved {
+        // `nos-bgpd` resolves its VPN next hops again.
+        kernel.changed(Vec::new());
+    }
 }
 
 /// Converges the kernel's ILM entries to the table's merged set (#1165). The
@@ -1045,6 +1095,7 @@ fn connected_entries(
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1372,6 +1423,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1652,6 +1704,7 @@ mod tests {
     #[test]
     fn no_redistribute_rule_publishes_bgp_instance_with_empty_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1683,6 +1736,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1727,6 +1781,7 @@ mod tests {
     #[test]
     fn active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1767,6 +1822,7 @@ mod tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1781,6 +1837,7 @@ mod tests {
     #[test]
     fn active_rule_redistributes_static_ipv6_routes_too() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1818,6 +1875,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1877,6 +1935,7 @@ mod tests {
     #[test]
     fn ospf_no_redistribute_rule_publishes_ospf_instance_with_empty_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1909,6 +1968,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_redistributes_static_ipv4_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -1959,6 +2019,7 @@ mod tests {
             metric_type: None,
         };
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -2005,6 +2066,7 @@ mod tests {
     #[test]
     fn ospf_active_rule_skips_bgp_sourced_routes() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -2045,6 +2107,7 @@ mod tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2266,6 +2329,7 @@ mod tests {
     #[test]
     fn ospfv3_rule_redistributes_static_ipv6_routes_only() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),
@@ -2314,6 +2378,7 @@ mod tests {
     #[test]
     fn ospf_rule_does_not_redistribute_when_target_is_bgp() {
         let table = RoutingTable {
+            segment_routing: nos_proto::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: nos_proto::MulticastRouting::default(),

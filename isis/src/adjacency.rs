@@ -1185,11 +1185,7 @@ impl Adjacencies {
                 n.ext_circuit_id.map(|c| (n.system_id, c)),
             ),
         };
-        let hold_level = if self.cfg.circuit_type.has_l1() {
-            IsisLevel::L1
-        } else {
-            IsisLevel::L2
-        };
+        let hold_level = p2p_hello_level(self.cfg.circuit_type);
         let level = self
             .p2p
             .as_ref()
@@ -1209,6 +1205,18 @@ impl Adjacencies {
             local_circuit_id: self.cfg.circuit_id,
             tlvs,
         })
+    }
+}
+
+/// The level whose hello interval a point-to-point circuit uses: one IIH
+/// serves both levels, so its send interval and holding time take level 1 of
+/// a circuit that has it, else level 2.
+#[must_use]
+pub fn p2p_hello_level(circuit_type: IsisType) -> IsisLevel {
+    if circuit_type.has_l1() {
+        IsisLevel::L1
+    } else {
+        IsisLevel::L2
     }
 }
 

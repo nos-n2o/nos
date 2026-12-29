@@ -291,6 +291,7 @@ mod tests {
         let ilm = vec![IlmRoute {
             label: 16001,
             hops: vec![],
+            sid: None,
         }];
         let with = RibState {
             routes: vec![route("10.0.0.0/24", 5)],

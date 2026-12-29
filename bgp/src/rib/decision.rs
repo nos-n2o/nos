@@ -27,6 +27,7 @@ pub(super) fn redistributed_route() -> RibRoute {
         aggregator: None,
         otc: None,
         unknown: std::sync::Arc::default(),
+        ignored_colors: None,
         cluster_list: Vec::new().into(),
         communities: Vec::new(),
         extended_communities: Vec::new(),
@@ -82,7 +83,8 @@ pub(super) fn peer_rank(route: &RibRoute) -> u8 {
 /// best path's local route tag (#1561, never on the wire), which `nos-ribd`'s
 /// loop filter reads; then the labels to push toward the (single) next hop
 /// of a labeled-unicast winner (#1819), empty otherwise; last the UCMP
-/// weight of each next hop (#1783), empty for equal cost.
+/// weight of each next hop (#1783), empty for equal cost, and the steering
+/// colours of each next hop (#2059), empty when none has one.
 pub type Hops = (
     Vec<IpAddr>,
     Option<IpAddr>,
@@ -92,7 +94,23 @@ pub type Hops = (
     Option<u32>,
     Vec<u32>,
     Vec<u32>,
+    Vec<Vec<nos_proto::SrColor>>,
 );
+
+/// A multipath set: next hops, weights and colours, as in [`Hops`].
+pub(super) type Multipath = (Vec<IpAddr>, Vec<u32>, Vec<Vec<nos_proto::SrColor>>);
+
+/// The steering colours of each of `routes`, empty when none has one.
+pub(super) fn hop_colors<'a>(
+    routes: impl IntoIterator<Item = &'a RibRoute>,
+) -> Vec<Vec<nos_proto::SrColor>> {
+    let c: Vec<_> = routes.into_iter().map(RibRoute::steering_colors).collect();
+    if c.iter().all(Vec::is_empty) {
+        Vec::new()
+    } else {
+        c
+    }
+}
 
 /// The next hop of the best candidate whose real next hop is none of
 /// `primary` (the winner's multipath set) — the backup path. `None` when
@@ -338,6 +356,21 @@ pub(super) fn multipath_weights(
         })
         .collect();
     bandwidths.map_or_else(Vec::new, |b| ucmp_weights(&b))
+}
+
+/// The steering colours of each of `hops` (the multipath set): those of the
+/// best tie using it, like [`multipath_weights`].
+pub(super) fn multipath_colors(
+    candidates: &[Candidate],
+    best: &RibRoute,
+    igp: &HashMap<IpNet, u32>,
+    hops: &[IpAddr],
+) -> Vec<Vec<nos_proto::SrColor>> {
+    let ties = multipath_ties(candidates, best, igp, usize::MAX);
+    hop_colors(
+        hops.iter()
+            .filter_map(|h| ties.iter().find(|r| r.next_hop == Some(*h)).copied()),
+    )
 }
 
 /// Bandwidths (all positive) to kernel weights: divided by their greatest

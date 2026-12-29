@@ -73,7 +73,10 @@ pub fn resolve<E>(
         let reserved = cfg
             .routing_tables
             .iter()
-            .filter_map(|t| t.vpn.label)
+            .flat_map(|t| {
+                let binding = t.segment_routing.policies.iter().map(|p| p.binding_sid);
+                binding.chain([t.vpn.label]).flatten()
+            })
             .collect();
         allocate(&reserved)?
     };
@@ -160,6 +163,13 @@ mod tests {
                 },
                 RoutingTable {
                     name: "blue".into(),
+                    segment_routing: nos_proto::schema::TableSegmentRouting {
+                        policies: vec![nos_proto::schema::SrPolicy {
+                            binding_sid: Some(1001),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
                     vpn: RoutingTableVpn {
                         label: Some(1000),
                         ..RoutingTableVpn::default()
@@ -189,11 +199,11 @@ mod tests {
         assert_eq!(got.bgp_instance, "core");
         assert_eq!(got.underlay, None, "no such instance in the config");
         let clear = |reserved: &HashSet<u32>| {
-            assert!(reserved.contains(&1000));
-            Ok(1001)
+            assert_eq!(*reserved, HashSet::from([1000, 1001]));
+            Ok(1002)
         };
         let got: R = resolve(&cfg(None, Some("65000:1")), "red", clear, || panic!());
-        assert_eq!(got.unwrap().unwrap().label, 1001);
+        assert_eq!(got.unwrap().unwrap().label, 1002);
         assert_eq!(
             resolve(&cfg(None, Some("65000:1")), "red", |_| Err(()), || panic!()),
             Err(())
@@ -230,6 +240,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -287,6 +298,7 @@ mod tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),

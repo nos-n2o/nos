@@ -2065,8 +2065,14 @@ fn render_prefix_routes_raw(entries: &[PrefixRoutes]) -> String {
                 };
                 format!(" backup {tunnel}{b}{labels}")
             });
+            // #2059: the policies its next hops are steered onto.
+            let policy = if candidate.sr_policy.is_empty() {
+                String::new()
+            } else {
+                format!(" sr-policy {}", candidate.sr_policy.join(","))
+            };
             lines.push(format!(
-                "  {selected}{fib} {} [{}/{}]{metric}, {}{backup}",
+                "  {selected}{fib} {} [{}/{}]{metric}, {}{backup}{policy}",
                 render_route_via(candidate),
                 render_route_source(candidate.source),
                 candidate.preference,
@@ -2751,6 +2757,74 @@ pub fn render_isis_segment_routing(instance: &str, sr: &nos_proto::IsisSrSummary
     sanitize(&lines.join("\n")).into_owned()
 }
 
+/// `show segment-routing policy` (#2059): one line per policy, then one per
+/// candidate path with its next hops or its reason, and per segment list.
+pub fn render_sr_policies(table: &str, p: &nos_proto::SrPolicies) -> String {
+    let because = |r: &Option<String>| r.as_ref().map_or_default(|r| format!(": {r}"));
+    let mut lines = vec![format!("routing-table {table}:")];
+    for s in &p.policies {
+        let state = match (s.up, s.drop_upon_invalid) {
+            (true, _) => "up",
+            (false, true) => "down, drops",
+            (false, false) => "down",
+        };
+        let sid = s.binding_sid.map_or_default(|b| {
+            let clash = if s.binding_sid_conflict {
+                " (conflict, not installed)"
+            } else {
+                ""
+            };
+            format!(" binding-sid {b}{clash}")
+        });
+        lines.push(format!(
+            "  policy {} color {} endpoint {}{sid}: {state}",
+            s.name, s.color, s.endpoint
+        ));
+        for c in &s.candidate_paths {
+            let kind = c.algorithm.map_or_default(|a| format!(" algorithm {a}"));
+            let state = match (c.active, c.valid) {
+                (true, _) => "active",
+                (false, true) => "valid",
+                (false, false) => "invalid",
+            };
+            lines.push(format!(
+                "    candidate-path {}{kind}: {state}{}",
+                c.preference,
+                because(&c.reason)
+            ));
+            lines.extend(c.next_hops.iter().map(|h| format!("      via {h}")));
+            for l in &c.segment_lists {
+                let state = if l.valid { "valid" } else { "invalid" };
+                lines.push(format!(
+                    "      segment-list {} weight {}: {state}{}",
+                    l.name,
+                    l.weight,
+                    because(&l.reason)
+                ));
+            }
+        }
+    }
+    for o in &p.on_demand {
+        let hops: Vec<String> = o.next_hops.iter().map(ToString::to_string).collect();
+        let hops = if hops.is_empty() {
+            "none".to_string()
+        } else {
+            hops.join(" ")
+        };
+        lines.push(format!(
+            "  on-demand color {} algorithm {}: next hops {hops}",
+            o.color, o.algorithm
+        ));
+    }
+    if lines.len() == 1 {
+        lines[0] = none(
+            Some(&format!("routing-table {table}")),
+            "segment routing policies",
+        );
+    }
+    sanitize(&lines.join("\n")).into_owned()
+}
+
 /// `show ospf segment-routing` (#1382): one line per SRGB, Prefix-SID and
 /// Adj-SID.
 pub fn render_ospf_segment_routing(instance: &str, sr: &nos_proto::SrSummary) -> String {
@@ -3348,6 +3422,7 @@ mod tests {
     fn route_lines_show_dev_metric_fib_and_age_and_a_header_once() {
         let mut e = nos_proto::RouteEntry {
             leaked_from: None,
+            sr_policy: Vec::new(),
             weights: Vec::new(),
             gateways: vec!["10.0.0.3".parse().unwrap(), "10.0.1.3".parse().unwrap()],
             source: RouteSourceKind::Ospf,
@@ -3406,6 +3481,7 @@ mod tests {
             prefix: "203.0.113.120/29".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec![],
                 source: nos_proto::RouteSourceKind::Ospf,
@@ -3437,6 +3513,7 @@ mod tests {
             prefix: "198.51.100.7/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec![],
                 source: nos_proto::RouteSourceKind::Bgp,
@@ -3468,6 +3545,7 @@ mod tests {
             prefix: "10.2.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec!["10.50.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Evpn,
@@ -3503,6 +3581,7 @@ mod tests {
             prefix: "10.10.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec!["10.0.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Vpn,
@@ -3545,6 +3624,7 @@ mod tests {
             prefix: "10.10.0.0/24".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec!["10.0.0.3".parse().unwrap(), "10.0.0.3".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Vpn,
@@ -3577,6 +3657,7 @@ mod tests {
             prefix: "203.0.113.80/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec!["10.0.0.2".parse().unwrap(), "10.0.1.2".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Ospf,
@@ -3608,6 +3689,7 @@ mod tests {
             prefix: "203.0.113.80/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: Vec::new(),
                 weights: Vec::new(),
                 gateways: vec!["10.0.0.2".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Ospf,
@@ -3634,11 +3716,89 @@ mod tests {
     }
 
     #[test]
+    fn sr_policies_render_state_reason_and_on_demand() {
+        use nos_proto::{SrListState, SrOnDemandState, SrPathState, SrPolicies, SrPolicyState};
+        let path = |preference, algorithm, active, valid, reason: Option<&str>| SrPathState {
+            preference,
+            protocol_origin: 30,
+            algorithm,
+            active,
+            valid,
+            reason: reason.map(str::to_string),
+            next_hops: vec![],
+            segment_lists: vec![],
+        };
+        let mut best = path(200, None, true, true, None);
+        best.next_hops = vec!["10.0.2.3 labels 16003/16004".into()];
+        best.segment_lists = vec![SrListState {
+            name: "VIA-C".into(),
+            weight: 3,
+            valid: true,
+            reason: None,
+        }];
+        let policy = SrPolicyState {
+            name: "GOLD".into(),
+            color: 100,
+            endpoint: "10.255.0.4".parse().unwrap(),
+            up: true,
+            active_preference: Some(200),
+            binding_sid: Some(15100),
+            binding_sid_conflict: true,
+            drop_upon_invalid: false,
+            candidate_paths: vec![
+                best,
+                path(100, Some(128), false, true, Some("lower preference")),
+            ],
+        };
+        let mut down = policy.clone();
+        down.up = false;
+        down.drop_upon_invalid = true;
+        down.binding_sid = None;
+        down.candidate_paths = vec![path(1, None, false, false, Some("no valid segment list"))];
+        let mut all = SrPolicies {
+            policies: vec![policy, down.clone()],
+            on_demand: vec![
+                SrOnDemandState {
+                    color: 200,
+                    algorithm: 128,
+                    next_hops: vec!["10.255.0.4".parse().unwrap()],
+                },
+                SrOnDemandState {
+                    color: 300,
+                    algorithm: 129,
+                    next_hops: vec![],
+                },
+            ],
+        };
+        assert_eq!(
+            render_sr_policies("rt1", &all),
+            "routing-table rt1:\n  \
+             policy GOLD color 100 endpoint 10.255.0.4 binding-sid 15100 (conflict, not installed): up\n    \
+             candidate-path 200: active\n      \
+             via 10.0.2.3 labels 16003/16004\n      \
+             segment-list VIA-C weight 3: valid\n    \
+             candidate-path 100 algorithm 128: valid: lower preference\n  \
+             policy GOLD color 100 endpoint 10.255.0.4: down, drops\n    \
+             candidate-path 1: invalid: no valid segment list\n  \
+             on-demand color 200 algorithm 128: next hops 10.255.0.4\n  \
+             on-demand color 300 algorithm 129: next hops none"
+        );
+        down.drop_upon_invalid = false;
+        all.policies = vec![down];
+        assert!(render_sr_policies("rt1", &all).contains("10.255.0.4: down\n"));
+        assert_eq!(
+            render_sr_policies("rt1", &SrPolicies::default()),
+            "routing-table rt1: no segment routing policies"
+        );
+    }
+
+    #[test]
     fn ti_lfa_backup_renders_its_label_stack() {
         let routes = [PrefixRoutes {
             prefix: "203.0.113.80/32".parse().unwrap(),
             candidates: vec![nos_proto::RouteEntry {
                 leaked_from: None,
+                sr_policy: vec!["GOLD".to_string()],
                 weights: Vec::new(),
                 gateways: vec!["10.0.0.2".parse().unwrap()],
                 source: nos_proto::RouteSourceKind::Ospf,
@@ -3660,7 +3820,7 @@ mod tests {
         }];
         assert_eq!(
             render_prefix_routes(&routes),
-            "203.0.113.80/32\n  *  via 10.0.0.2 [ospf/0], 00:00:00 backup 10.0.0.9 labels [16004 24043]"
+            "203.0.113.80/32\n  *  via 10.0.0.2 [ospf/0], 00:00:00 backup 10.0.0.9 labels [16004 24043] sr-policy GOLD"
         );
     }
 

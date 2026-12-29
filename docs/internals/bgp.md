@@ -536,6 +536,13 @@ Done in #1084 (receive side) and #1085 (selection and propagation, below). The a
 - `FlowShown.table` carries the `vrf` filter into the row; `dataplane()` joins `nos-acld`'s rows on (instance, table, flow), so two VRFs with one flow never show each other's status.
 - ponytail: `vpn_flows_of` is computed on read, O(copies of each held rule) per table per snapshot; a cache per table if `tools/bench-bgp.sh` shows it.
 
+### Colours and next-hop resolution (#2059)
+
+- The colours of a path are its Color extended communities (`RibRoute::steering_colors`). An eBGP peer without `color-steering` gets them listed in `ignored_colors`: kept, sent on, not used. `apply_policy` runs the import policy again without the ignored ones, so a colour that our policy adds counts even when the peer sent the same one.
+- `BgpRoute.next_hop_colors` follows `next_hops`, so the paths of one multipath route can go on different policies. A change of the colours alone is a push.
+- A change of `color-steering` restarts the session, like `announce-rpki-state`.
+- `vpn_push_client`: the key of a resolution is `NextHopQuery` (PE or service SID, colours). The answer has the transport stack; the received labels go under it. `Following` keeps one `SubscribeRouteChanges` on the underlay table and wakes the client only for a change that covers a PE.
+
 ### Policy hooks on VPN routes (#582)
 
 - Import policy runs in `vpn_out::learn_batch` through `apply_policy(.., Some(rd))` when the path is stored, before VRF import by RT: an RT added there steers the route into other tables, a reject withdraws a held copy, and the stored and reflected path carries the edit.

@@ -177,6 +177,13 @@ pub enum RoutingTableOp {
         /// The locators; an empty list removes them.
         locators: Vec<crate::schema::Srv6Locator>,
     },
+    /// Sets (replaces) the table's SR policies (#2059).
+    SetSegmentRouting {
+        /// Name of the routing table this op targets.
+        name: String,
+        /// The whole section; the default one removes it.
+        segment_routing: crate::schema::TableSegmentRouting,
+    },
     /// Sets (replaces) the table's whole administrative-distance section.
     SetDistance {
         /// Name of the routing table this op targets.
@@ -359,6 +366,15 @@ impl RoutingTableOp {
                     .clone_from(locators);
                 Ok(())
             }
+            RoutingTableOp::SetSegmentRouting {
+                name,
+                segment_routing,
+            } => {
+                find_table_mut(config, name)?
+                    .segment_routing
+                    .clone_from(segment_routing);
+                Ok(())
+            }
             RoutingTableOp::SetDistance { name, distance } => {
                 find_table_mut(config, name)?.distance = distance.clone();
                 Ok(())
@@ -388,6 +404,7 @@ mod tests {
 
     fn table(name: &str) -> RoutingTable {
         RoutingTable {
+            segment_routing: crate::schema::TableSegmentRouting::default(),
             srv6_locators: Vec::new(),
             import_routes: Vec::new(),
             multicast_routing: crate::schema::MulticastRouting::default(),
@@ -409,6 +426,28 @@ mod tests {
     }
 
     #[test]
+    fn set_segment_routing_replaces_the_section() {
+        let mut cfg = Config {
+            routing_tables: vec![table("rt1")],
+            ..Config::default()
+        };
+        let segment_routing = crate::schema::TableSegmentRouting {
+            on_demand: vec![crate::schema::SrOnDemand {
+                color: 100,
+                algorithm: 128,
+            }],
+            ..Default::default()
+        };
+        RoutingTableOp::SetSegmentRouting {
+            name: "rt1".to_string(),
+            segment_routing: segment_routing.clone(),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.routing_tables[0].segment_routing, segment_routing);
+    }
+
+    #[test]
     fn ensure_creates_when_missing() {
         let mut cfg = Config::default();
         RoutingTableOp::Ensure {
@@ -425,6 +464,7 @@ mod tests {
     fn ensure_is_noop_when_present() {
         let mut cfg = Config {
             routing_tables: vec![RoutingTable {
+                segment_routing: crate::schema::TableSegmentRouting::default(),
                 srv6_locators: Vec::new(),
                 import_routes: Vec::new(),
                 multicast_routing: crate::schema::MulticastRouting::default(),

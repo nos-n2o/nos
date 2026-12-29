@@ -62,6 +62,9 @@ pub struct Route {
     pub labels: BTreeMap<(IpAddr, u32), Vec<u32>>,
     /// The prefix's winning Prefix-SID (the ILM's incoming label).
     pub sid: Option<PrefixSid>,
+    /// The SRGB of the router that owns the prefix of `sid`; `None` when it
+    /// is in the other level or advertises none.
+    pub sid_srgb: Option<(u32, u32)>,
     /// The RFC 5286 / RFC 7490 backup, when computed.
     pub backup: Option<RouteBackup>,
 }
@@ -620,6 +623,7 @@ pub fn run_with(
                     synthetic: false,
                     labels,
                     sid,
+                    sid_srgb: owner_srgb(sr, k.system_id, sid),
                     backup,
                 },
             );
@@ -672,6 +676,7 @@ pub fn run_with(
                     synthetic: true,
                     labels: BTreeMap::new(),
                     sid: None,
+                    sid_srgb: None,
                     backup: None,
                 },
             );
@@ -783,6 +788,13 @@ impl<'a> TiSids<'a> {
     }
 }
 
+/// The SRGB of the owner of a prefix `node` advertises with `sid`: `node`'s,
+/// unless the SID is a copy from the other level (R flag).
+fn owner_srgb(sr: &SrDb, node: SystemId, sid: Option<PrefixSid>) -> Option<(u32, u32)> {
+    sid.filter(|s| s.flags & crate::packet::sr::PREFIX_R == 0)?;
+    sr.srgb.get(&node).copied()
+}
+
 /// The route to the `SRv6` locator `x` of a node at `dist`.
 fn locator_route(
     x: &Pfx,
@@ -804,6 +816,7 @@ fn locator_route(
         synthetic: false,
         labels: BTreeMap::new(),
         sid: None,
+        sid_srgb: None,
         // ponytail: no repair path; the upgrade is a TI-LFA repair in SIDs.
         backup: None,
     })
@@ -892,6 +905,7 @@ pub fn run_flex(
                     synthetic: false,
                     labels,
                     sid: Some(win),
+                    sid_srgb: owner_srgb(sr, k.system_id, Some(win)),
                     backup: None,
                 },
             );
@@ -1637,6 +1651,7 @@ mod tests {
             synthetic: false,
             labels: BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
             backup: None,
         };
         let l1 = SpfResult {
@@ -1724,6 +1739,7 @@ mod tests {
             synthetic,
             labels: BTreeMap::new(),
             sid: None,
+            sid_srgb: None,
             backup: None,
         };
         let merged = vec![

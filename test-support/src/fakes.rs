@@ -306,8 +306,11 @@ impl FakeRibd {
                         .map(|(k, l)| (k.clone(), l))
                         .collect(),
                 )),
-                RibRequest::ResolveNextHop { addrs } => {
-                    Reply::One(RibEvent::NextHops(vec![None; addrs.len()]))
+                RibRequest::GetSrPolicies => {
+                    Reply::One(RibEvent::SrPolicies(nos_proto::SrPolicies::default()))
+                }
+                RibRequest::ResolveNextHop { queries } => {
+                    Reply::One(RibEvent::NextHops(vec![None; queries.len()]))
                 }
                 RibRequest::PushBgpRoutes(_)
                 | RibRequest::PushOspfRoutes { .. }

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use futures::{SinkExt, StreamExt};
 use nos_pki::{Identity, Incoming, Listener};
 use nos_proto::{
-    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, IsisRouteUpdate, NextHop,
+    BgpRoute, BgpRouteUpdate, EvpnRouteInfo, EvpnUpdate, IpNet, IpcCodec, IsisRouteUpdate,
     OspfRoute, OspfRouteUpdate, PrefixRoutes, RibEvent, RibRequest, RibSummary, Role, RouteEntry,
     RouteFilter, RouteSourceKind, VpnRoute, VpnRouteInfo, VpnRouteUpdate, ROUTES_PAGE_MAX,
 };
@@ -109,7 +109,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::GetRoutes
         | RibRequest::GetRoutesPage { .. }
         | RibRequest::GetSummary
-        | RibRequest::GetVpnLabel => {
+        | RibRequest::GetVpnLabel
+        | RibRequest::GetSrPolicies => {
             matches!(role, Role::User | Role::Restd)
         }
         // `ribd`/`fdbd` name a loopback VTEP's device (`lo<table id>`) of
@@ -144,8 +145,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::GetEvpnIrb => role == Role::Fdbd,
         // Route leaking (#1762): another table's `nos-ribd` importing ours.
         RibRequest::SubscribeBest => role == Role::Ribd,
-        // RPF re-lookups of the multicast routes (#1827).
-        RibRequest::SubscribeRouteChanges => role == Role::Mrouted,
+        // RPF re-lookups of the multicast routes (#1827), VPN next hops (#2059).
+        RibRequest::SubscribeRouteChanges => matches!(role, Role::Mrouted | Role::Bgpd),
     }
 }
 
@@ -588,15 +589,21 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
                 name: instance,
             };
             let gate = ctx.kernel.lock().await;
-            ctx.rib.write().await.set_ilm(owner, routes);
-            crate::reconcile::sync_ilm(
-                &ctx.table,
-                &ctx.rib,
-                &ctx.kernel,
-                &gate,
-                ctx.driver.as_ref(),
-            )
-            .await;
+            let deltas = ctx.rib.write().await.set_ilm(owner, routes);
+            // The routes first: a binding SID leaves after them (#2059).
+            if !deltas.is_empty() {
+                apply_deltas(
+                    &ctx.table,
+                    &ctx.rib,
+                    &ctx.kernel,
+                    &gate,
+                    ctx.driver.as_ref(),
+                    deltas,
+                    "failed to apply sr policy route deltas to kernel",
+                )
+                .await;
+            }
+            sr_changed(ctx, &gate, true).await;
             None
         }
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
@@ -631,40 +638,47 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         }
         // ponytail: CLI only; REST `GET /v1/routes/<t>` does not show the label.
         RibRequest::GetVpnLabel => Some(RibEvent::VpnLabel(ctx.rib.read().await.vpn_label)),
-        RibRequest::ResolveNextHop { addrs } => {
+        RibRequest::ResolveNextHop { queries } => {
             let guard = ctx.rib.read().await;
             Some(RibEvent::NextHops(
-                addrs.into_iter().map(|a| guard.resolve(a)).collect(),
+                queries.iter().map(|q| guard.resolve(q)).collect(),
             ))
         }
+        RibRequest::GetSrPolicies => Some(RibEvent::SrPolicies(
+            ctx.rib.read().await.show_sr_policies(),
+        )),
         // Taken by `handle_connection` (a stream, not a reply).
         RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
 }
 
-/// A pushed VPN route as a `Rib` candidate.
+/// `reconcile::sr_changed` for this table.
+async fn sr_changed(ctx: &Context, gate: &GateGuard<'_>, ilm: bool) {
+    crate::reconcile::sr_changed(
+        &ctx.table,
+        &ctx.rib,
+        &ctx.kernel,
+        gate,
+        ctx.driver.as_ref(),
+        ilm,
+    )
+    .await;
+}
+
+/// A pushed VPN route as a `Rib` candidate: one without a path (`discard`)
+/// is a blackhole.
 fn vpn_entry(r: &VpnRoute) -> RibEntry {
+    let backup = r.backup.as_ref().filter(|_| !r.discard);
     RibEntry {
         prefix: r.prefix,
-        next_hops: r
-            .paths
-            .iter()
-            .map(|p| match p.srv6_sid {
-                Some(sid) => NextHop::srv6(p.gateway, p.interface_id, sid),
-                None => NextHop {
-                    weight: None,
-                    gateway: p.gateway,
-                    interface_id: p.interface_id,
-                    labels: p.labels.clone(),
-                },
-            })
-            .collect(),
+        next_hops: r.paths.iter().map(|p| p.hop.clone()).collect(),
         source: RouteSource::Vpn,
-        backup: None,
-        backup_interface_id: None,
+        backup: backup.map(|b| b.gateway),
+        backup_interface_id: backup.and_then(|b| b.interface_id),
         backup_tunnel: false,
-        backup_labels: Vec::new(),
+        backup_labels: backup.map_or_default(|b| b.labels.clone()),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: std::collections::BTreeMap::new(),
@@ -698,16 +712,27 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
         let (prefix, change) = match update {
             VpnRouteUpdate::Full(routes) => {
                 guard.vpn_info = routes.iter().map(|r| (r.prefix, vpn_info(r))).collect();
+                guard.vpn_sr = routes
+                    .iter()
+                    .filter(|r| !r.sr_policy.is_empty())
+                    .map(|r| (r.prefix, r.sr_policy.clone()))
+                    .collect();
                 guard.replace_source(RouteSource::Vpn, routes.iter().map(vpn_entry));
                 full_replace = true;
                 continue;
             }
             VpnRouteUpdate::Add(r) => {
                 guard.vpn_info.insert(r.prefix, vpn_info(&r));
+                if r.sr_policy.is_empty() {
+                    guard.vpn_sr.remove(&r.prefix);
+                } else {
+                    guard.vpn_sr.insert(r.prefix, r.sr_policy.clone());
+                }
                 (r.prefix, guard.upsert_and_diff(vpn_entry(&r)))
             }
             VpnRouteUpdate::Remove(prefix) => {
                 guard.vpn_info.remove(&prefix);
+                guard.vpn_sr.remove(&prefix);
                 (prefix, guard.remove_and_diff(&prefix, RouteSource::Vpn))
             }
             // Staged by `FullStaging::absorb` before dispatch.
@@ -1076,6 +1101,7 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
             .await;
         }
     }
+    sr_changed(ctx, &gate, false).await;
 }
 
 /// The only `apply_delta` caller here (#1891): every producer's per-prefix
@@ -1108,6 +1134,17 @@ pub(crate) async fn apply_deltas(
 /// A pushed BGP route as a `Rib` candidate: an RFC 7999 blackhole (`discard`)
 /// has no next hop and no backup — see `RibEntry::is_discard`.
 fn bgp_entry(r: BgpRoute) -> RibEntry {
+    let mut colors: std::collections::BTreeMap<std::net::IpAddr, Vec<nos_proto::SrColor>> =
+        std::collections::BTreeMap::new();
+    // Two paths to one next hop share one resolution: their colours merge.
+    for (hop, c) in r.next_hops.iter().zip(r.next_hop_colors) {
+        if !c.is_empty() {
+            let of = colors.entry(*hop).or_default();
+            of.extend(c);
+            of.sort_unstable();
+            of.dedup();
+        }
+    }
     RibEntry {
         prefix: r.prefix,
         next_hops: if r.discard {
@@ -1134,6 +1171,7 @@ fn bgp_entry(r: BgpRoute) -> RibEntry {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors,
         distance: None,
         tag: r.tag,
         // #1742: the device of each link-local gateway (unnumbered peers).
@@ -1184,6 +1222,7 @@ fn ospf_entry(r: OspfRoute) -> RibEntry {
             Some(RoutePathClass::External1 | RoutePathClass::External2) => RouteClass::OspfExternal,
         }),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1217,6 +1256,7 @@ fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
         interfaces: std::collections::BTreeMap::new(),
         class: Some(RouteClass::Isis),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1250,6 +1290,11 @@ fn to_prefix_routes(
             .iter()
             .enumerate()
             .map(|(i, e)| RouteEntry {
+                sr_policy: match e.source {
+                    RouteSource::Bgp => rib.sr_policies_of(e),
+                    RouteSource::Vpn => rib.vpn_sr.get(&prefix).cloned().unwrap_or_default(),
+                    _ => Vec::new(),
+                },
                 leaked_from: (e.source == RouteSource::Leak)
                     .then(|| rib.leaked_from.get(&prefix).cloned())
                     .flatten(),
@@ -1409,6 +1454,7 @@ mod authz_tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: Some(200),
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1504,6 +1550,7 @@ mod authz_tests {
             routes: vec![IlmRoute {
                 label,
                 hops: vec![],
+                sid: None,
             }],
         };
         dispatch(&ctx, IgpFamily::Ospf, push(16001)).await;
@@ -1526,6 +1573,7 @@ mod authz_tests {
         let ilm = |label| IlmRoute {
             label,
             hops: vec![],
+            sid: None,
         };
         let push = |instance: &str, labels: &[u32]| RibRequest::PushMplsRoutes {
             instance: instance.into(),
@@ -1582,6 +1630,7 @@ mod authz_tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -1648,12 +1697,18 @@ mod authz_tests {
         assert_eq!(with_labels(Some(ip), None, true), [] as [u32; 0]);
     }
 
+    fn color(color: u32) -> nos_proto::SrColor {
+        nos_proto::SrColor { color, co: 0 }
+    }
+
     /// #1742/#1819: a pushed BGP route keeps the device of its link-local
     /// gateway and the label stack of each hop.
     #[test]
     fn a_bgp_route_keeps_its_interfaces_and_labels() {
         let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
         let e = bgp_entry(BgpRoute {
+            // Out of order, twice: sorted and merged per next hop.
+            next_hop_colors: vec![vec![color(200), color(100), color(200)]],
             next_hop_weights: vec![1, 3],
             interfaces: [(ll, "eth1".to_string())].into(),
             next_hop_labels: vec![vec![3001]],
@@ -1666,6 +1721,7 @@ mod authz_tests {
             metric: None,
         });
         assert_eq!(e.interfaces[&ll], "eth1");
+        assert_eq!(e.colors, [(ll, vec![color(100), color(200)])].into());
         assert_eq!(e.next_hops[0].labels, vec![3001]);
         assert_eq!(e.next_hops[1].labels, [] as [u32; 0]);
         // #1783: each hop's UCMP weight, shown by `show route`.
@@ -1685,6 +1741,7 @@ mod authz_tests {
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1698,6 +1755,7 @@ mod authz_tests {
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -1744,6 +1802,7 @@ mod authz_tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -1932,7 +1991,7 @@ mod authz_tests {
     fn next_hop_resolution_is_for_bgpd_and_readers_only() {
         for role in Role::ALL {
             let expected = matches!(role, Role::User | Role::Restd | Role::Bgpd);
-            let req = RibRequest::ResolveNextHop { addrs: vec![] };
+            let req = RibRequest::ResolveNextHop { queries: vec![] };
             assert_eq!(allowed(role, &req), expected, "{role:?}");
         }
     }
@@ -1982,6 +2041,7 @@ mod authz_tests {
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -2124,6 +2184,7 @@ mod authz_tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2187,6 +2248,7 @@ mod authz_tests {
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
             next_hop_weights: Vec::new(),
+            next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
             next_hop_labels: Vec::new(),
             tag: None,
@@ -2245,6 +2307,7 @@ mod authz_tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),
@@ -2285,9 +2348,12 @@ mod authz_tests {
             srv6_sid: None,
             pe_next_hop: "192.0.2.3".parse().unwrap(),
             rd: rd.to_string(),
-            gateway: "10.0.0.3".parse().unwrap(),
-            interface_id: None,
-            labels: vec![label],
+            hop: nos_proto::NextHop {
+                gateway: "10.0.0.3".parse().unwrap(),
+                interface_id: None,
+                labels: vec![label],
+                weight: None,
+            },
         }
     }
 
@@ -2295,7 +2361,118 @@ mod authz_tests {
         VpnRoute {
             prefix: prefix.parse().unwrap(),
             paths: vec![vpn_path("65001:1", label)],
+            backup: None,
+            discard: false,
+            sr_policy: Vec::new(),
         }
+    }
+
+    /// #2059: the backup of a steered VPN route is its second slot, and one
+    /// without a path is a blackhole.
+    #[test]
+    fn a_vpn_route_carries_its_backup_or_is_dropped() {
+        let mut r = vpn_route("10.1.0.0/24", 100);
+        r.backup = Some(nos_proto::NextHop {
+            gateway: "10.0.0.9".parse().unwrap(),
+            interface_id: Some(4),
+            labels: vec![16004, 100],
+            weight: None,
+        });
+        let e = vpn_entry(&r);
+        assert_eq!(e.backup, r.backup.as_ref().map(|b| b.gateway));
+        assert_eq!(e.backup_interface_id, Some(4));
+        assert_eq!(e.backup_labels, [16004, 100]);
+        r.discard = true;
+        r.paths.clear();
+        let e = vpn_entry(&r);
+        assert!(e.is_discard() && e.backup.is_none());
+    }
+
+    /// #2059: a pushed ILM set moves the routes of a policy first, then the
+    /// binding SID; the policy is shown and named on the route.
+    #[tokio::test]
+    async fn an_ilm_push_steers_and_shows_the_policy() {
+        use nos_proto::schema::{SrCandidatePath, SrPolicy, TableSegmentRouting};
+        let driver = Arc::new(crate::driver::NoopRibDriver::default());
+        let ctx = Context {
+            table: "rt1".to_string(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::default(),
+            driver: driver.clone(),
+        };
+        let d: std::net::IpAddr = "10.255.0.4".parse().unwrap();
+        ctx.rib.write().await.set_sr_config(&TableSegmentRouting {
+            policies: vec![SrPolicy {
+                name: "GOLD".into(),
+                color: 100,
+                endpoint: Some(d),
+                binding_sid: Some(15100),
+                candidate_paths: vec![SrCandidatePath {
+                    preference: 1,
+                    algorithm: Some(128),
+                    ..SrCandidatePath::default()
+                }],
+                ..SrPolicy::default()
+            }],
+            ..TableSegmentRouting::default()
+        });
+        let route = BgpRoute {
+            next_hop_colors: vec![vec![color(100)]],
+            prefix: "10.100.0.0/24".parse().unwrap(),
+            next_hops: vec![d],
+            next_hop_weights: vec![],
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: vec![],
+            tag: None,
+            ibgp: true,
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        };
+        let push = RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Full(vec![route])]);
+        assert!(dispatch(&ctx, IgpFamily::Bgp, push).await.is_none());
+        let mut changes = ctx.kernel.subscribe_changes();
+        let ilm = RibRequest::PushMplsRoutes {
+            instance: "o1".into(),
+            routes: vec![nos_proto::IlmRoute {
+                label: 16104,
+                hops: vec![nos_proto::NextHop {
+                    gateway: "10.0.2.3".parse().unwrap(),
+                    interface_id: None,
+                    labels: vec![16104],
+                    weight: None,
+                }],
+                sid: Some(nos_proto::IlmSid {
+                    prefix: d.into(),
+                    algorithm: 128,
+                    index: 104,
+                    srgb: (16000, 8000),
+                }),
+            }],
+        };
+        assert!(dispatch(&ctx, IgpFamily::Ospf, ilm).await.is_none());
+        assert_eq!(
+            changes.try_recv().unwrap(),
+            ["10.100.0.0/24".parse::<IpNet>().unwrap()]
+        );
+        assert!(changes.try_recv().unwrap().is_empty(), "the policies moved");
+        let labels: Vec<u32> = driver.ilm_routes("rt1").iter().map(|r| r.label).collect();
+        assert_eq!(labels, [15100, 16104]);
+        assert!(allowed(Role::Restd, &RibRequest::GetSrPolicies));
+        assert!(!allowed(Role::Bgpd, &RibRequest::GetSrPolicies));
+        let Some(RibEvent::SrPolicies(p)) =
+            dispatch(&ctx, IgpFamily::Ospf, RibRequest::GetSrPolicies).await
+        else {
+            panic!("no policies");
+        };
+        assert!(p.policies[0].up);
+        let addr = "10.100.0.1".parse().unwrap();
+        let Some(RibEvent::Match(m)) =
+            dispatch(&ctx, IgpFamily::Ospf, RibRequest::Lookup { addr }).await
+        else {
+            panic!("no route");
+        };
+        assert_eq!(m.candidates[0].sr_policy, ["GOLD"]);
     }
 
     /// #594: the same PE under two RDs with different labels is two next
@@ -2305,6 +2482,9 @@ mod authz_tests {
         let r = VpnRoute {
             prefix: "10.1.0.0/24".parse().unwrap(),
             paths: vec![vpn_path("65001:1", 100), vpn_path("65001:2", 200)],
+            backup: None,
+            discard: false,
+            sr_policy: Vec::new(),
         };
         let e = vpn_entry(&r);
         let labels: Vec<_> = e.next_hops.iter().map(|h| h.labels.clone()).collect();
@@ -2360,7 +2540,7 @@ mod authz_tests {
             &ctx,
             IgpFamily::Ospf,
             RibRequest::ResolveNextHop {
-                addrs: vec!["10.2.0.1".parse().unwrap()],
+                queries: vec!["10.2.0.1".parse::<std::net::IpAddr>().unwrap().into()],
             },
         )
         .await
@@ -2389,6 +2569,7 @@ mod authz_tests {
             backup_tunnel: false,
             backup_labels: Vec::new(),
             via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
             distance: None,
             tag: None,
             interfaces: std::collections::BTreeMap::new(),
@@ -2444,6 +2625,7 @@ mod authz_tests {
                 backup_tunnel: false,
                 backup_labels: Vec::new(),
                 via: Vec::new(),
+                colors: std::collections::BTreeMap::new(),
                 distance: None,
                 tag: None,
                 interfaces: std::collections::BTreeMap::new(),

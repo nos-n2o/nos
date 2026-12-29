@@ -100,7 +100,7 @@ fn locked<T>(
 
 /// The persisted VPN label of `table_name`, allocating the smallest label of
 /// `LABEL_BASE..=MAX_LABEL` that no other table holds and that is not in
-/// `reserved` (every explicit `vpn.label` of the config) on first use, under
+/// `reserved` (every explicit `vpn.label` and binding SID of the config) on first use, under
 /// the same lock and in the same file as the table ids. A persisted label
 /// that has since become someone's explicit one is replaced. Never freed, so
 /// re-adding `vpn` gets the same label back.

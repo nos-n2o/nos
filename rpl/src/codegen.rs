@@ -389,7 +389,7 @@ impl Codegen<'_> {
             )),
             ExprKind::ExtLit(..) => Err(CompileError::new(
                 expr.line,
-                "rt(..)/soo(..) is only valid as an argument to '.contains(..)', '.add(..)' or '.remove(..)' on 'this.bgp.extended_communities'; rd(..) only in '==' / '!=' with 'this.bgp.rd'",
+                "rt(..)/soo(..)/color(..) is only valid as an argument to '.contains(..)', '.add(..)' or '.remove(..)' on 'this.bgp.extended_communities'; rd(..) only in '==' / '!=' with 'this.bgp.rd'",
             )),
             ExprKind::Ident(name) => Err(CompileError::new(
                 expr.line,
@@ -905,7 +905,7 @@ fn is_community_list(ty: FieldType) -> bool {
 fn community_value_for(ty: FieldType, expr: &Expr) -> Result<CommunityValue, CompileError> {
     if let ExprKind::ExtLit(kind, value) = &expr.kind {
         return match (ty, kind) {
-            (FieldType::ListExtCommunity, ExtKind::Rt | ExtKind::Soo) => {
+            (FieldType::ListExtCommunity, ExtKind::Rt | ExtKind::Soo | ExtKind::Color) => {
                 Ok(CommunityValue::Extended(*value))
             }
             (_, ExtKind::Rd) => Err(CompileError::new(
@@ -914,7 +914,7 @@ fn community_value_for(ty: FieldType, expr: &Expr) -> Result<CommunityValue, Com
             )),
             _ => Err(CompileError::new(
                 expr.line,
-                "rt(..)/soo(..) is only valid on 'this.bgp.extended_communities'",
+                "rt(..)/soo(..)/color(..) is only valid on 'this.bgp.extended_communities'",
             )),
         };
     }
@@ -2298,6 +2298,9 @@ mod tests {
             ("rt(10.0.0.1:7)", "1:2:10995116343303"),
             ("rt(4200000000:9)", "2:2:275251200000009"),
             ("soo(65001:77)", "0:3:279177169207373"),
+            ("color(100)", "3:11:100"),
+            ("color(100:1)", "3:11:70368744177764"),
+            ("color(4294967295:0)", "3:11:4294967295"),
         ] {
             let sugar_p = compile_src(&format!(
                 "this.bgp.extended_communities.add({sugar})\naccept\n"
@@ -2339,7 +2342,12 @@ mod tests {
             "rt(4294967296:1)",     // AS too big
             "rt(10.0.0.1:65536)",   // nn too big for an IPv4 admin
             "rt(65000)",            // no nn
-            "rd(65001:1)",          // an RD is not a community
+            "color(0)",
+            "color(4294967296)",
+            "color(100:4)", // the Color-Only type has two bits
+            "color(10.0.0.1)",
+            "color(1:2:3)",
+            "rd(65001:1)", // an RD is not a community
         ] {
             assert!(ext(bad).is_err(), "{bad}");
         }

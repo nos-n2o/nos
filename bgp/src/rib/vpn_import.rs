@@ -42,6 +42,8 @@ pub struct VpnImportPath {
     pub rd: Rd,
     /// The `SRv6` service SID of the path (RFC 9252), when it carries one.
     pub srv6: Option<std::net::Ipv6Addr>,
+    /// The colours steering the path onto an SR policy (#2059).
+    pub colors: Vec<nos_proto::SrColor>,
 }
 
 /// A path a VRF refused by Site of Origin: (table, RD, prefix, Site of Origin).
@@ -204,7 +206,9 @@ impl BgpRib {
                 labels: r.labels.clone(),
                 rd: k.0,
                 srv6: srv6(r).ok()?.map(|s| s.sid),
+                colors: r.route.steering_colors(),
             };
+            // The colours of the better path win for one (PE, labels).
             if !paths
                 .iter()
                 .any(|p| (p.pe, &p.labels, p.srv6) == (path.pe, &path.labels, path.srv6))

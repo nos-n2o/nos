@@ -31,6 +31,14 @@ pub const USID_END_X: std::ops::RangeInclusive<u32> = 0xE100..=0xFDFF;
 /// label allocator); a configured `end-x` function stays below it.
 pub const STANDARD_VRF_BASE: u32 = 1000;
 
+/// How many 16-bit units of `sid` after its `block`-bit locator block carry a
+/// uSID: up to the last one that is not zero (a uN has 1, a uA or uDT46 2).
+#[must_use]
+pub fn usid_len(sid: Ipv6Addr, block: u8) -> u8 {
+    let used = 128 - u128::from(sid).trailing_zeros();
+    u8::try_from(used.saturating_sub(u32::from(block)).div_ceil(16)).unwrap_or(0)
+}
+
 /// An `SRv6` SID with its structure (RFC 9252 section 3.2.1), in bits.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -249,6 +257,21 @@ mod tests {
     }
 
     /// The table of `docs/protocols/srv6.md`.
+    #[test]
+    fn usid_len_counts_the_units_after_the_block() {
+        for (sid, block, want) in [
+            ("fcbb:bb00:2::", 32, 1),
+            ("fcbb:bb00:2:e100::", 32, 2),
+            ("fcbb:bb00:0:e100::", 32, 2),
+            ("fcbb:bb00::", 32, 0),
+            ("::", 32, 0),
+            ("fcbb:bb00:1:2::", 48, 1),
+            ("fcbb:bb00:1:2:3:4:5:6", 32, 6),
+        ] {
+            assert_eq!(usid_len(sid.parse().unwrap(), block), want, "{sid}");
+        }
+    }
+
     #[test]
     fn usid_sids_have_the_lengths_and_code_points_of_rfc_9800() {
         let l = locator("fc00:0:a::/48", 32, Srv6LocatorBehavior::Usid);

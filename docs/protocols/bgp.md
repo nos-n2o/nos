@@ -402,7 +402,7 @@ NOS is a PE and a VPN route reflector for RFC 4364 / RFC 4659 L3VPN (AFI 1 and 2
 Prerequisites:
 
 - Load the kernel modules `mpls_router` and `mpls_iptunnel` on the host and set the MPLS sysctls: [Prepare a router as an L3VPN PE](routing-tables.md#prepare-a-router-as-an-l3vpn-pe). `make e2e-preflight` checks a lab host.
-- A reachable PE: the PEs must reach each other's session address in the underlay table (directly connected or through an IGP). Only the VPN label is pushed, no transport label.
+- A reachable PE: the PEs must reach each other's session address in the underlay table (directly connected or through an IGP). Above the VPN label, the PE pushes the label that the IGP gives for the other PE (segment routing), so the PEs need not be adjacent. Without segment routing only the VPN label is pushed: the PEs must then be adjacent. A colour sends the VPN route on an [SR policy](segment-routing.md#steer-an-l3vpn).
 
 Configure a PE:
 

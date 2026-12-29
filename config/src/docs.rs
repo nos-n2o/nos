@@ -1053,6 +1053,105 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              uN, uA and uDT46 with the NEXT-C-SID flavor (RFC 9800); needs `block-len` 32 or 48, \
              `node-len` 16, `function-len` 16, no argument, and Linux 6.1 (6.6 for end-x).",
         ),
+        Topic::RoutingTableSegmentRouting => (
+            "Configure the SR policies of the table (RFC 9256).",
+            "Named segment lists, policies keyed by color and endpoint, and on-demand colors. A BGP \
+             or VPN route with a Color extended community whose next hop is the endpoint of a \
+             policy follows the policy instead of the IGP path.",
+        ),
+        Topic::SrSegmentList => (
+            "Define a segment list.",
+            "The segments a packet follows, at most 16, lowest number first: SR-MPLS (`prefix`, \
+             `label`) or SRv6 (`sid`, `usid`), not both. The candidate paths of the policies name it.",
+        ),
+        Topic::SrSegment => (
+            "Add a segment to the list, by number.",
+            "Exactly one of `prefix`, `label`, `sid` and `usid`. Leave gaps between the numbers to \
+             insert a segment later.",
+        ),
+        Topic::SrUsidBlockLength => (
+            "Set the length of the locator block of the list's `usid` entries.",
+            "32 (default) or 48: the `block-len` of the uSID locators the entries belong to.",
+        ),
+        Topic::SrSegmentPrefix => (
+            "Go through the router that owns this address (its Prefix-SID).",
+            "The /32 or /128 must have a Prefix-SID in the IGP of the table. The first segment must \
+             not be an address of this router.",
+        ),
+        Topic::SrSegmentAlgorithm => (
+            "Use the Prefix-SID of a flexible algorithm for `prefix`.",
+            "0 (default) is the normal shortest path, 128-255 a flex-algorithm this router takes \
+             part in.",
+        ),
+        Topic::SrSegmentLabel => (
+            "Push a raw MPLS label.",
+            "16 to 1048574. As the first segment the label must be in this router's MPLS table (an \
+             Adj-SID, for example). Dynamic Adj-SIDs can change when an IGP daemon restarts: prefer \
+             `prefix`.",
+        ),
+        Topic::SrSegmentSid => (
+            "Go through a full SRv6 SID, as a segment of its own.",
+            "Any behavior. The table must have an IPv6 route to the first SID of the list.",
+        ),
+        Topic::SrSegmentUsid => (
+            "Go through a compressed SRv6 SID (uN, uA or uDT46).",
+            "Its 128-bit form, for example fcbb:bb00:2::. Consecutive `usid` entries of one block \
+             are packed into one IPv6 address (RFC 9800 NEXT-C-SID).",
+        ),
+        Topic::SrPolicy => (
+            "Define an SR policy.",
+            "One per color and endpoint. Its active path is the valid candidate path with the \
+             highest preference; without one the traffic takes the IGP path.",
+        ),
+        Topic::SrPolicyColor => (
+            "Set the color of the policy.",
+            "1 to 4294967295; matches the Color extended community (`color:<n>`) of a BGP route.",
+        ),
+        Topic::SrPolicyEndpoint => (
+            "Set the endpoint of the policy.",
+            "The BGP next hop it serves; for an SRv6 VPN route also the locator address of the \
+             service SID. 0.0.0.0 or :: serves the routes whose color has Color-Only type 1 or 2.",
+        ),
+        Topic::SrPolicyBindingSid => (
+            "Set an MPLS label that steers onto the policy.",
+            "16 to 23999, outside every srgb, not a vpn label and unique in the configuration; use \
+             15000 to 15999. No SRv6 segment list can serve it.",
+        ),
+        Topic::SrPolicyDropUponInvalid => (
+            "Drop the traffic while no candidate path is valid.",
+            "Default: the traffic falls back to the IGP path.",
+        ),
+        Topic::SrCandidatePath => (
+            "Add a candidate path, by preference.",
+            "The valid path with the highest preference is active; the next one is the backup. It \
+             has segment lists or an `algorithm`.",
+        ),
+        Topic::SrCandidatePathList => (
+            "Use a segment list in the candidate path.",
+            "Several lists share the traffic by `weight`. The path is valid while one of its lists is.",
+        ),
+        Topic::SrCandidatePathWeight => (
+            "Set the share of the traffic of the segment list.",
+            "Default 1, relative to the other lists of the candidate path.",
+        ),
+        Topic::SrCandidatePathAlgorithm => (
+            "Follow the endpoint's Prefix-SID of an algorithm.",
+            "0, or 128-255: a flex-algorithm this router takes part in.",
+        ),
+        Topic::SrOnDemand => (
+            "Steer every next hop with this color onto an algorithm.",
+            "No policy per endpoint is needed: each BGP next hop with the color is reached with its \
+             Prefix-SID of the algorithm. A policy with the same color and endpoint wins.",
+        ),
+        Topic::SrOnDemandAlgorithm => (
+            "Set the algorithm of the on-demand color.",
+            "0, or 128-255: a flex-algorithm this router takes part in.",
+        ),
+        Topic::BgpPeerGroupColorSteering => (
+            "Let the colors of an eBGP peer steer its routes onto SR policies.",
+            "Off by default for eBGP: a neighbour could otherwise choose your paths. iBGP and \
+             confederation peers always steer, and so does a color that your import policy sets.",
+        ),
         Topic::RoutingTableSrv6LocatorAlgorithm => (
             "Route the locator with a flexible algorithm.",
             "0 (default) is the normal shortest path. 128-255 names a flex-algorithm of the \

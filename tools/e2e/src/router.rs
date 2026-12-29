@@ -2327,8 +2327,8 @@ mod tests {
         let long = "x".repeat(100);
         // No key field, a key that is no string or number, not an object.
         for list in [
-            serde_json::json!([{"color": long}]),
-            serde_json::json!([{"name": null, "color": long}]),
+            serde_json::json!([{"paint": long}]),
+            serde_json::json!([{"name": null, "paint": long}]),
             serde_json::json!([long]),
         ] {
             let err = plan_err(&["a", "b"], list, 50);

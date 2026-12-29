@@ -45,6 +45,7 @@ fn gw(id: u32, a: &str, oif: u32) -> Gateway {
         oif: Some(oif),
         onlink: false,
         labels: vec![],
+        segments: vec![],
         fdb: false,
         replace: true,
     }

@@ -482,6 +482,7 @@ async fn resync_without_a_config_leaves_everything_alone() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -508,6 +509,7 @@ async fn resync_of_a_table_missing_from_config_clears_the_statics() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -1228,6 +1230,7 @@ fn bgp_add(prefix: &str) -> RibEntry {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),
@@ -1479,6 +1482,42 @@ async fn every_full_before_the_first_resync_releases_there() {
     assert!(applies[0].contains_key(&net("10.9.0.0/24")));
 }
 
+/// #2059: a `drop-upon-invalid` policy that is not valid yet installs
+/// nothing during the startup hold, and its blackhole after it.
+#[tokio::test]
+async fn drop_upon_invalid_waits_for_the_startup_hold() {
+    use nos_proto::schema::{SrCandidatePath, SrPolicy};
+    let mut cfg = base_cfg();
+    let endpoint: IpAddr = "10.255.0.4".parse().unwrap();
+    cfg.routing_tables[0].segment_routing.policies = vec![SrPolicy {
+        name: "GOLD".into(),
+        color: 100,
+        endpoint: Some(endpoint),
+        drop_upon_invalid: true,
+        candidate_paths: vec![SrCandidatePath {
+            preference: 1,
+            algorithm: Some(128),
+            ..SrCandidatePath::default()
+        }],
+        ..SrPolicy::default()
+    }];
+    let e = Env::ready(cfg);
+    e.kernel.start_hold("rt1", e.rec.as_ref()).await;
+    let color = nos_proto::SrColor { color: 100, co: 0 };
+    let mut route = bgp_add("10.100.0.0/24");
+    route.next_hops = vec![(endpoint, None).into()];
+    route.colors = [(endpoint, vec![color])].into();
+    e.rib.write().await.upsert(route);
+    e.resync().await;
+    let p = net("10.100.0.0/24");
+    assert!(!e.rec.last_apply().unwrap().contains_key(&p));
+    let gate = e.kernel.lock().await;
+    e.kernel
+        .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
+        .await;
+    assert!(e.rec.last_apply().unwrap()[&p].is_discard());
+}
+
 #[tokio::test]
 async fn the_hold_expires_at_its_deadline() {
     let mut e = Env::ready(base_cfg());
@@ -1506,6 +1545,7 @@ async fn a_resync_withdraws_only_unconfigured_ospf_owners() {
         backup_tunnel: false,
         backup_labels: Vec::new(),
         via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
         distance: None,
         tag: None,
         interfaces: BTreeMap::new(),

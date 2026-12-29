@@ -63,6 +63,7 @@ Per-protocol guides:
 - [sFlow (flow and counter sampling)](protocols/sflow.md)
 - [Egress QoS (classes, scheduler, shapers, remark)](protocols/qos.md)
 - [MACsec with MKA](protocols/macsec.md)
+- [SR policies and colour steering](protocols/segment-routing.md)
 - [SRv6 and BGP L3VPN over SRv6](protocols/srv6.md)
 - [Routed multicast (IGMP/MLD, PIM-SM/SSM, BSR)](protocols/multicast.md)
 - [ping, traceroute and mtr](protocols/ping.md)

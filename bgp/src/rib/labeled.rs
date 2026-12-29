@@ -604,6 +604,7 @@ impl BgpRib {
                         interface_id: None,
                         labels: push_labels(path.label),
                     }],
+                    sid: None,
                 })
             })
             .collect();

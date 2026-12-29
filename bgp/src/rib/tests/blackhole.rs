@@ -54,6 +54,7 @@ fn covered_tagged_host_route_is_a_discard_with_no_export() {
             false,
             None,
             Vec::new(),
+            Vec::new(),
             Vec::new()
         ))
     );

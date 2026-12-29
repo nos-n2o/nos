@@ -1428,6 +1428,23 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowSflow),
+    cmd!(["show" "segment-routing" "policy"],
+        Doc::Local {
+            summary: "Show the segment routing policies of every routing table.",
+            detail: "Asks each table's nos-ribd (resolved via nos-watchdogd): per policy its \
+                     colour, endpoint and binding SID, whether it is up, and per candidate path \
+                     and segment list its state, its next hops and why it is not active; then \
+                     the on-demand colours with the BGP next hops steered by them.",
+        },
+        Always,
+        Command::ShowSrPolicies { table: None }),
+    cmd!(["show" "segment-routing" "policy" "table" (table: RoutingTableName)],
+        Doc::Local {
+            summary: "Show the segment routing policies of one routing table.",
+            detail: "The same as 'show segment-routing policy', for <table> only.",
+        },
+        Always,
+        |table| Command::ShowSrPolicies { table: Some(table.to_string()) }),
     cmd!(["show" "qos"],
         Doc::Local {
             summary: "Show the egress QoS of every interface with a qos-profile.",

@@ -17,9 +17,9 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use nos_proto::schema::{FlexAlgorithm, FlexMetricType, IsisPrefixSid};
 use nos_proto::{
-    IlmRoute, IsisAdjSidSummary, IsisFlexDefinition, IsisFlexSid, IsisLevel, IsisPrefixSidSummary,
-    IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop, Srv6LocatorSummary, Srv6RouterSummary,
-    Srv6SidSummary,
+    IlmRoute, IlmSid, IsisAdjSidSummary, IsisFlexDefinition, IsisFlexSid, IsisLevel,
+    IsisPrefixSidSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb, NextHop, Srv6LocatorSummary,
+    Srv6RouterSummary, Srv6SidSummary,
 };
 use nos_spf::flex::{self, Fad};
 use tracing::debug;
@@ -393,6 +393,7 @@ pub fn ilm(
         SidLabel::Index(i) => (i < size).then(|| base + i),
     };
     let mut out: BTreeMap<u32, Vec<NextHop>> = BTreeMap::new();
+    let mut sids: BTreeMap<u32, IlmSid> = BTreeMap::new();
     for s in own.iter().flat_map(own_prefix_sids) {
         if s.algorithm != 0 && !active.contains(&s.algorithm) {
             continue;
@@ -406,6 +407,15 @@ pub fn ilm(
             continue;
         };
         let Some(l) = in_label(sid.sid) else { continue };
+        if let SidLabel::Index(index) = sid.sid {
+            // Ours when the owner's block is unknown here (#2059).
+            sids.entry(l).or_insert(IlmSid {
+                prefix: r.prefix,
+                algorithm: sid.algorithm,
+                index,
+                srgb: r.sid_srgb.unwrap_or(srgb),
+            });
+        }
         out.entry(l).or_insert_with(|| {
             r.labels
                 .iter()
@@ -429,7 +439,11 @@ pub fn ilm(
         });
     }
     out.into_iter()
-        .map(|(label, hops)| IlmRoute { label, hops })
+        .map(|(label, hops)| IlmRoute {
+            label,
+            hops,
+            sid: sids.get(&label).copied(),
+        })
         .collect()
 }
 
@@ -912,6 +926,7 @@ mod tests {
                 .map(|(a, i, s)| ((a.parse().unwrap(), *i), s.clone()))
                 .collect(),
             sid,
+            sid_srgb: None,
             backup: None,
         }
     }
@@ -926,7 +941,7 @@ mod tests {
             explicit_null: false,
             flex_sids: vec![],
         }];
-        let routes = [
+        let mut routes = [
             // ECMP swap.
             route(
                 "10.0.0.3/32",
@@ -950,6 +965,15 @@ mod tests {
             ),
             route("10.0.0.6/32", None, &[("10.1.0.2", 2, vec![1])]),
         ];
+        routes[0].sid_srgb = Some((17000, 100));
+        let sid = |p: &str, index, srgb| {
+            Some(IlmSid {
+                prefix: p.parse().unwrap(),
+                algorithm: 0,
+                index,
+                srgb,
+            })
+        };
         let adjs = [
             (24000, "10.1.0.2".parse().unwrap(), 2),
             (24001, "fe80::2".parse().unwrap(), 2),
@@ -965,26 +989,31 @@ mod tests {
             vec![
                 IlmRoute {
                     label: 16001,
-                    hops: vec![]
+                    hops: vec![],
+                    sid: sid("10.0.0.1/32", 1, (16000, 100))
                 },
                 IlmRoute {
                     label: 16002,
-                    hops: vec![hop("10.1.0.2", 2, vec![])]
+                    hops: vec![hop("10.1.0.2", 2, vec![])],
+                    sid: sid("10.0.0.2/32", 2, (16000, 100))
                 },
                 IlmRoute {
                     label: 16003,
                     hops: vec![
                         hop("10.1.0.2", 2, vec![17003]),
                         hop("10.2.0.2", 3, vec![16003])
-                    ]
+                    ],
+                    sid: sid("10.0.0.3/32", 3, (17000, 100))
                 },
                 IlmRoute {
                     label: 24000,
-                    hops: vec![hop("10.1.0.2", 2, vec![])]
+                    hops: vec![hop("10.1.0.2", 2, vec![])],
+                    sid: None
                 },
                 IlmRoute {
                     label: 24001,
-                    hops: vec![hop("fe80::2", 2, vec![])]
+                    hops: vec![hop("fe80::2", 2, vec![])],
+                    sid: None
                 },
             ]
         );
