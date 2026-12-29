@@ -82,6 +82,18 @@ impl AsPath {
         }
     }
 
+    /// The path less its first `n` ASNs.
+    #[must_use]
+    pub fn without_first(&self, mut n: usize) -> Self {
+        let mut out = Self::default();
+        for (kind, s) in self.segments() {
+            let cut = n.min(s.len());
+            n -= cut;
+            out.push_segment(kind, &s[cut..]);
+        }
+        out
+    }
+
     /// Every ASN in wire order, segment boundaries ignored — RPL input, logs.
     pub fn flat(&self) -> &[u32] {
         &self.asns

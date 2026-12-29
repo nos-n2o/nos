@@ -194,6 +194,8 @@ fn rpki(pref: u8, full: bool) -> RpkiCacheStatus {
         vrp_count: 1234,
         last_update_secs: full.then_some(125),
         authenticated: full,
+        aspa_count: if full { 56 } else { 0 },
+        transport: if full { "tls X25519MLKEM768" } else { "tcp" }.into(),
     }
 }
 

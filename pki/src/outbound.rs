@@ -1,11 +1,12 @@
-//! TLS for `nos-logd`'s syslog export (RFC 5425, updated by RFC 9662): a
-//! client of a collector `nos` does not control, so no NOS CA is involved —
-//! the collector is trusted by a configured CA certificate (RFC 5425 §4.2.1
-//! path validation, name checked against the SAN) or by the SHA-256
-//! fingerprint of its certificate (§4.2.2). Server authentication only.
+//! TLS as a client of a server `nos` does not control: a syslog collector
+//! (`nos-logd`, RFC 5425 updated by RFC 9662) or an RPKI cache (`nos-bgpd`,
+//! RFC 8210 §9.2). No NOS CA is involved — the server is trusted by a
+//! configured CA certificate (path validation, name checked against the SAN)
+//! or by the SHA-256 fingerprint of its certificate (RFC 5425 §4.2.2). Server
+//! authentication only.
 //!
-//! Default (`Policy::Syslog`): hybrid `X25519MLKEM768`, TLS 1.3, classical
-//! collector certificates. That cannot reach a collector that only speaks the
+//! Default (`Policy::Outbound`): hybrid `X25519MLKEM768`, TLS 1.3, classical
+//! server certificates. That cannot reach a collector that only speaks the
 //! TLS 1.2 RFC 9662 requires, so `allow_tls12` adds exactly that: TLS 1.2 with
 //! ECDHE + AES-GCM suites and the classical groups — **for TLS 1.2 only**.
 //! Every classical group is wrapped in [`Tls12Only`], so rustls can neither
@@ -43,16 +44,16 @@ use tokio_rustls::TlsConnector;
 use crate::ca::err;
 use crate::policy::{key_alg_name, provider, Policy};
 
-/// The client side of a TLS connection to a syslog collector.
+/// The client side of an outbound TLS connection.
 pub type Stream = tokio_rustls::client::TlsStream<TcpStream>;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How the collector is authenticated.
+/// How the server is authenticated.
 pub enum Trust<'a> {
-    /// RFC 5425 §4.2.1: PEM CA certificate(s) the collector's chain must reach.
+    /// RFC 5425 §4.2.1: PEM CA certificate(s) the server's chain must reach.
     AnchorPem(&'a str),
-    /// RFC 5425 §4.2.2: SHA-256 of the collector's end-entity certificate.
+    /// RFC 5425 §4.2.2: SHA-256 of the server's end-entity certificate.
     Fingerprint([u8; 32]),
 }
 
@@ -72,7 +73,12 @@ pub fn parse_trust_anchor(pem: &str) -> io::Result<Vec<CertificateDer<'static>>>
     Ok(certs)
 }
 
-/// What a finished handshake settled on, for the sink's connect log.
+/// Whether `name` is a DNS name a certificate can carry (commit-time check).
+pub fn check_dns_name(name: &str) -> io::Result<()> {
+    DnsName::try_from(name).map(|_| ()).map_err(err)
+}
+
+/// What a finished handshake settled on, for the caller's connect log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Negotiated {
     /// `TLSv1_3` or `TLSv1_2`.
@@ -92,7 +98,7 @@ impl Negotiated {
     }
 }
 
-/// Dials a collector over an already-connected TCP stream.
+/// Dials a server over an already-connected TCP stream.
 #[derive(Clone)]
 pub struct Connector {
     tls: TlsConnector,
@@ -154,7 +160,7 @@ pub(crate) fn client_config(trust: &Trust<'_>, allow_tls12: bool) -> io::Result<
     let provider = if allow_tls12 {
         allow_tls12_provider()
     } else {
-        provider(Policy::Syslog)
+        provider(Policy::Outbound)
     };
     let verifier: Arc<dyn ServerCertVerifier> = match trust {
         Trust::AnchorPem(pem) => {
@@ -211,11 +217,11 @@ static CLASSICAL_TLS12_GROUPS: LazyLock<[&'static dyn SupportedKxGroup; 3]> = La
         .map(|g| &*Box::leak(Box::new(Tls12Only(g))) as &'static dyn SupportedKxGroup)
 });
 
-/// `Policy::Syslog` plus TLS 1.2: `X25519MLKEM768` stays first and the only
+/// `Policy::Outbound` plus TLS 1.2: `X25519MLKEM768` stays first and the only
 /// TLS 1.3 group; the classical groups and the four ECDHE-GCM suites are
 /// appended (no RSA key transport, no CBC, no `ChaCha`).
 pub(crate) fn allow_tls12_provider() -> Arc<CryptoProvider> {
-    let mut p = (*provider(Policy::Syslog)).clone();
+    let mut p = (*provider(Policy::Outbound)).clone();
     p.kx_groups.extend(CLASSICAL_TLS12_GROUPS.iter().copied());
     p.cipher_suites.extend([
         cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,

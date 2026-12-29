@@ -120,6 +120,7 @@ mod labeled;
 mod orf;
 mod outbox;
 mod retain;
+mod rpki;
 pub use gr::GsKnobs;
 pub use labeled::{AdvertisedLabeled, LabeledPath};
 mod rtc;
@@ -251,6 +252,7 @@ fn to_policy_input<'a>(
             extended_communities: &route.extended_communities,
             large_communities: &route.large_communities,
             validation_state: route.validation_state,
+            aspa_state: rpki::rpl_aspa(route.aspa_state),
             rd: rd.map(u64::from_be_bytes),
             local_role: peer.and_then(|p| p.local_role),
             remote_role: peer.and_then(|p| p.remote_role),
@@ -368,6 +370,9 @@ fn apply_verdict(
         for &asn in flat[..added].iter().rev() {
             path.prepend_seq(asn);
         }
+        route.added_hops = route
+            .added_hops
+            .saturating_add(u16::try_from(added).unwrap_or(u16::MAX));
     }
     if let Some(origin) = edits.origin {
         route.bgp_origin = match origin {
@@ -641,6 +646,12 @@ pub struct RibRoute {
     /// The RFC 8097 state an opted-in iBGP peer sent with this route, used
     /// instead of local validation while the VRP table is empty (`ov_state`).
     pub received_ov: Option<nos_rpl::ValidationState>,
+    /// ASPA path verification of the path as received, computed before import
+    /// policy runs (`this.bgp.aspa_state`). `None`: not evaluated.
+    pub aspa_state: Option<nos_proto::AspaState>,
+    /// How many leading ASNs of `as_path` we added on receipt (`local-as`,
+    /// import policy prepends): not part of what a peer claims.
+    pub added_hops: u16,
     /// Local route tag (`this.bgp.tag`, #1591): set by import/redistribute
     /// policy, never sent to a peer and not a path attribute. `None` = 0.
     pub tag: Option<u32>,
@@ -1242,9 +1253,11 @@ pub struct BgpRib {
     /// to resolve which `nos-ribd` instance, if any, this instance's best
     /// routes should be pushed to.
     owning_routing_table: Option<String>,
-    /// The RPKI VRP set (RFC 6811) every route is validated against, from
-    /// the instance's RTR client (`crate::rpki`).
-    vrps: Arc<crate::rpki::VrpTable>,
+    /// The RPKI data set every route is validated against, from the
+    /// instance's RTR client (`crate::rpki`).
+    rpki: crate::rpki::RpkiData,
+    /// Peers with `aspa-reject-invalid` (`set_peer_aspa_reject`).
+    aspa_reject_peers: HashSet<IpAddr>,
 }
 
 impl Default for BgpRib {
@@ -1355,7 +1368,8 @@ impl BgpRib {
             damping: Damping::default(),
             mac_mobility: MacMobility::default(),
             owning_routing_table: None,
-            vrps: Arc::default(),
+            rpki: crate::rpki::RpkiData::default(),
+            aspa_reject_peers: HashSet::new(),
         }
     }
 
@@ -1363,54 +1377,10 @@ impl BgpRib {
     /// own AS — the confederation identifier, if any — for a path with no
     /// non-confederation segment.
     fn validate(&self, prefix: IpNet, path: &AsPath) -> nos_rpl::ValidationState {
-        self.vrps.validate(
+        self.rpki.vrps.validate(
             prefix,
             crate::rpki::origin_as(path, self.confed_id.unwrap_or(self.local_asn)),
         )
-    }
-
-    pub fn vrps(&self) -> Arc<crate::rpki::VrpTable> {
-        self.vrps.clone()
-    }
-
-    /// Installs a new VRP set and re-validates every held route in place,
-    /// re-deciding each prefix whose state changed — so best path and export
-    /// policies see it at once. An import policy reading the state needs the
-    /// routes again (rejected ones aren't held), which is the caller's route
-    /// refresh (`SessionManager::apply_vrps`).
-    pub fn set_vrps(&mut self, vrps: Arc<crate::rpki::VrpTable>) {
-        self.vrps = vrps;
-        let local = self.confed_id.unwrap_or(self.local_asn);
-        let mut touched = HashSet::new();
-        for table in self.adj_rib_in.values_mut() {
-            for (prefix, paths) in table.iter_mut() {
-                for (_, route) in paths.iter_mut() {
-                    let state = ov_state(
-                        &self.vrps,
-                        *prefix,
-                        crate::rpki::origin_as(&route.as_path, local),
-                        route.received_ov,
-                    );
-                    if state != route.validation_state {
-                        route.validation_state = state;
-                        touched.insert(*prefix);
-                    }
-                }
-            }
-        }
-        for prefix in self.redistribute_raw.keys().copied().collect::<Vec<_>>() {
-            if self.refilter_redistribute(prefix) {
-                touched.insert(prefix);
-            }
-        }
-        info!(
-            vrps = self.vrps.len(),
-            revalidated = touched.len(),
-            "rpki vrp set applied"
-        );
-        for prefix in touched {
-            self.recompute_and_propagate(prefix);
-        }
     }
 
     /// Sets this instance's own ASN, router-id, and effective RFC 4456
@@ -2102,6 +2072,7 @@ impl BgpRib {
                 nos_rpl::ValidationState::NotFound => S::NotFound,
             },
             tag: r.tag,
+            aspa_state: r.aspa_state,
             unknown_attributes: r
                 .unknown
                 .iter()
@@ -2592,7 +2563,8 @@ impl BgpRib {
     }
 
     /// Every best-path candidate for `prefix`: the redistributed route (path
-    /// id 0), the aggregate (1) and every peer path not damped, minus the
+    /// id 0), the aggregate (1) and every peer path not damped and not
+    /// refused as ASPA Invalid, minus the
     /// unfeasible ones (logged when `log`).
     fn candidates(&self, prefix: IpNet, log: bool) -> Vec<Candidate> {
         // Sized for one redistributed candidate plus one path per peer —
@@ -2611,7 +2583,9 @@ impl BgpRib {
                 continue;
             }
             for (id, route) in table.get(&prefix).into_iter().flatten() {
-                candidates.push((route.clone(), *id));
+                if self.aspa_eligible(*peer, route) {
+                    candidates.push((route.clone(), *id));
+                }
             }
         }
         // RFC 4271 §9.1.2: an unresolvable next hop is unfeasible — out of
@@ -2857,6 +2831,7 @@ impl BgpRib {
                         .get(&prefix)
                         .into_iter()
                         .flatten()
+                        .filter(|(_, r)| self.aspa_eligible(*src, r))
                         .map(|(id, r)| (r.clone(), *id)),
                 );
             }

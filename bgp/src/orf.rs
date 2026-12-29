@@ -363,13 +363,14 @@ pub struct OrfFilter {
     list: OrfList,
     /// Entry prefix to the lowest deciding sequence per route length
     /// (`NONE` where no entry decides).
-    index: HashMap<IpNet, Box<[u32]>>,
+    index: HashMap<IpNet, Box<[u64]>>,
     /// The distinct prefix lengths of the entries, ascending.
     lens: Vec<u8>,
 }
 
-/// No entry decides this length.
-const NONE: u32 = u32::MAX;
+/// No entry decides this length. Wider than a sequence number: each `u32`,
+/// 4294967295 too, is a sequence that a peer can send.
+const NONE: u64 = u64::MAX;
 
 impl PrefixOrf {
     /// The route lengths this entry matches, `None` when no route can
@@ -388,7 +389,7 @@ impl PrefixOrf {
 
 impl OrfFilter {
     pub fn new(list: OrfList) -> Self {
-        let mut index: HashMap<IpNet, Box<[u32]>> = HashMap::new();
+        let mut index: HashMap<IpNet, Box<[u64]>> = HashMap::new();
         for e in list.entries.values() {
             let Some(span) = e.lengths() else { continue };
             let slots = index
@@ -397,7 +398,7 @@ impl OrfFilter {
             // Entries come in ascending sequence: the first to fill a slot wins.
             for n in span {
                 let slot = &mut slots[usize::from(n)];
-                *slot = (*slot).min(e.seq);
+                *slot = (*slot).min(u64::from(e.seq));
             }
         }
         let mut lens: Vec<u8> = index.keys().map(IpNet::prefix_len).collect();
@@ -430,7 +431,10 @@ impl OrfFilter {
                 best = best.min(slots[n]);
             }
         }
-        self.list.entries.get(&best).is_some_and(|e| e.permit)
+        u32::try_from(best)
+            .ok()
+            .and_then(|seq| self.list.entries.get(&seq))
+            .is_some_and(|e| e.permit)
     }
 }
 
@@ -585,6 +589,22 @@ mod tests {
         let both = entry(1, true, "10.0.0.0/8", 16, 24);
         assert!(both.matches(net("10.1.0.0/16")) && !both.matches(net("10.0.0.0/8")));
         assert!(!exact.matches(net("11.0.0.0/8")), "outside the prefix");
+    }
+
+    /// 4294967295 is an ordinary sequence, not "no entry decides" (#2062).
+    #[test]
+    fn the_highest_sequence_does_not_permit_every_other_prefix() {
+        let mut l = OrfList::default();
+        l.apply(Some(&[OrfEntry::Add(entry(
+            u32::MAX,
+            true,
+            "10.0.0.0/8",
+            0,
+            0,
+        ))]));
+        let f = OrfFilter::new(l);
+        assert!(f.permits(net("10.0.0.0/8")));
+        assert!(!f.permits(net("192.0.2.0/24")));
     }
 
     #[test]

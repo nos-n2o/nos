@@ -33,6 +33,8 @@ pub(super) fn redistributed_route() -> RibRoute {
         extended_communities: Vec::new(),
         large_communities: Vec::new(),
         validation_state: nos_rpl::ValidationState::NotFound,
+        aspa_state: None,
+        added_hops: 0,
         received_ov: None,
         tag: None,
     }

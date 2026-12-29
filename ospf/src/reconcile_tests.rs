@@ -983,6 +983,7 @@ fn verdict(policy: &nos_rpl::CompiledPolicy, prefix: &str, communities: &[u32]) 
             extended_communities: &[],
             large_communities: &[],
             validation_state: nos_rpl::ValidationState::default(),
+            aspa_state: nos_rpl::AspaState::default(),
             rd: None,
             local_role: None,
             remote_role: None,

@@ -21,6 +21,7 @@ fn route(prefix: &str) -> BgpRouteSummary {
         validation_state: RpkiValidationState::NotFound,
         unknown_attributes: vec![],
         tag: None,
+        aspa_state: None,
     }
 }
 

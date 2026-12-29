@@ -362,16 +362,54 @@ impl BgpRib {
         peer: IpAddr,
         policies: impl Into<ImportPolicies>,
     ) -> Option<ReevalPass> {
+        self.begin_pass(peer, policies.into(), None)
+    }
+
+    /// Like `begin_reevaluation`, for the unicast prefixes with a retained
+    /// path whose RPKI states `delta` can touch.
+    pub fn begin_revalidation(
+        &mut self,
+        peer: IpAddr,
+        policies: ImportPolicies,
+        delta: &crate::rpki::RpkiDelta,
+    ) -> Option<ReevalPass> {
+        self.begin_pass(peer, policies, Some(delta))
+    }
+
+    fn begin_pass(
+        &mut self,
+        peer: IpAddr,
+        policies: ImportPolicies,
+        delta: Option<&crate::rpki::RpkiDelta>,
+    ) -> Option<ReevalPass> {
         if !self.retained.enabled.contains(&peer) {
             return None;
         }
-        let policies = policies.into();
         self.set_peer_import_maps(peer, &policies);
         let mut keys: Vec<ReevalKey> = self
             .retained
             .tables
             .get(&peer)
-            .map_or_default(|t| t.keys().copied().map(ReevalKey::Unicast).collect());
+            .into_iter()
+            .flatten()
+            .filter(|(prefix, paths)| {
+                delta.is_none_or(|d| {
+                    d.vrps.touches_prefix(**prefix)
+                        || paths.iter().any(|(_, r)| d.aspas.touches_path(&r.as_path))
+                })
+            })
+            .map(|(prefix, _)| ReevalKey::Unicast(*prefix))
+            .collect();
+        if delta.is_some() {
+            return Some(ReevalPass {
+                peer,
+                policies,
+                keys,
+                next: 0,
+                stats: [(0, 0, 0); 9],
+                shown: [false; 9],
+            });
+        }
         let held = self.evpn_adj_rib_in.get(&peer).into_iter().flatten();
         let rejected = self.retained.evpn.get(&peer).into_iter().flatten();
         keys.extend(
@@ -527,6 +565,7 @@ impl BgpRib {
         let peer_as = self.peer_asns.get(&peer).copied().unwrap_or(0);
         let pp = PolicyPeer::new(peer, peer_as).with_roles(self.policy_roles(peer));
         let local = self.confed_id.unwrap_or(self.local_asn);
+        let aspa_peer = self.aspa_peer(peer);
         let adj = self.adj_rib_in.entry(peer).or_default();
         let counts = self.path_counts.entry(peer).or_default();
         let bmp = super::bmp_tap::tap(self.bmp.as_ref());
@@ -535,10 +574,16 @@ impl BgpRib {
         for (id, held) in paths {
             let mut cand = held.clone();
             cand.validation_state = ov_state(
-                &self.vrps,
+                &self.rpki.vrps,
                 prefix,
                 crate::rpki::origin_as(&cand.as_path, local),
                 cand.received_ov,
+            );
+            cand.aspa_state = super::rpki::aspa_state(
+                &self.rpki.aspas,
+                aspa_peer.filter(|_| !cand.learned_via_ibgp && !cand.learned_via_confed),
+                &cand.as_path,
+                cand.added_hops,
             );
             let result = apply_policy(prefix, cand, policy, Some(pp), None);
             stats[fam].0 += 1;

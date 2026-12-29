@@ -627,6 +627,11 @@ pub struct Args {
     #[arg(long)]
     pub announce_rpki_state: bool,
 
+    /// If set, ASPA invalid routes of `--peer-group` are held but not used
+    /// (requires a role): `BgpPeerGroupOp::SetAspaRejectInvalid`.
+    #[arg(long)]
+    pub aspa_reject_invalid: bool,
+
     /// If set, `--peer-group` drains traffic before maintenance (RFC 8326):
     /// `BgpPeerGroupOp::SetGracefulShutdown`.
     #[arg(long)]
@@ -948,6 +953,16 @@ pub struct Args {
     /// TCP-MD5 password for every `--rpki-cache` session (RFC 8210 §9).
     #[arg(long)]
     pub rpki_cache_md5_password: Option<String>,
+
+    /// A PEM CA certificate file (read here, sent as text): every
+    /// `--rpki-cache` session runs over TLS, and the cache's certificate must
+    /// chain to it.
+    #[arg(long, conflicts_with = "rpki_cache_md5_password")]
+    pub rpki_cache_tls_anchor_file: Option<PathBuf>,
+
+    /// The DNS name the TLS cache's certificate must carry.
+    #[arg(long, requires = "rpki_cache_tls_anchor_file")]
+    pub rpki_cache_tls_server_name: Option<String>,
 
     /// An RFC 4271 §9.2.2.2 aggregate on `--bgp-instance`, repeatable
     /// (`BgpInstanceOp::SetAggregate`, with the two flags below).
@@ -4806,6 +4821,15 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             prefix_list: Some(list.clone()),
         }));
     }
+    if args.aspa_reject_invalid {
+        ops.push(ConfigOp::BgpPeerGroup(
+            BgpPeerGroupOp::SetAspaRejectInvalid {
+                instance: args.bgp_instance.clone(),
+                name: args.peer_group.clone(),
+                enabled: true,
+            },
+        ));
+    }
     if args.announce_rpki_state {
         ops.push(ConfigOp::BgpPeerGroup(
             BgpPeerGroupOp::SetAnnounceRpkiState {
@@ -4896,6 +4920,20 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             asn,
         }));
     }
+    let rpki_tls = args
+        .rpki_cache_tls_anchor_file
+        .as_ref()
+        .map(|file| {
+            anyhow::Ok(nos_proto::RpkiTls {
+                trust_anchor: Some(
+                    std::fs::read_to_string(file)
+                        .with_context(|| format!("reading {}", file.display()))?,
+                ),
+                fingerprint: None,
+                server_name: args.rpki_cache_tls_server_name.clone(),
+            })
+        })
+        .transpose()?;
     for (preference, cache) in args.rpki_cache.iter().enumerate() {
         // Labels allow letters, digits, `_` and `-` only.
         let label = format!("rpki-{}", cache.ip().to_string().replace(['.', ':'], "-"));
@@ -4909,12 +4947,13 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             name: args.bgp_instance.clone(),
             cache: nos_proto::RpkiCache {
                 address: cache.ip(),
-                port: cache.port(),
+                port: Some(cache.port()),
                 preference: u8::try_from(preference).unwrap_or(u8::MAX),
                 auth: args
                     .rpki_cache_md5_password
                     .as_ref()
                     .map(|_| nos_proto::BgpAuth::Md5 { key_ref: label }),
+                tls: rpki_tls.clone(),
             },
         }));
     }
@@ -7488,6 +7527,47 @@ mod tests {
             .position(|o| matches!(o, ConfigOp::BgpInstance(BgpInstanceOp::SetRpkiCache { .. })))
             .expect("SetRpkiCache");
         assert!(at(&key("rpki-192-0-2-5", "cpw")) < cache_at);
+    }
+
+    #[test]
+    fn rpki_tls_and_aspa_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let pem = dir.path().join("ca.pem");
+        std::fs::write(&pem, "PEM").unwrap();
+        let file = pem.to_str().unwrap();
+        let set = ops(&[
+            "--rpki-cache",
+            "192.0.2.5:324",
+            "--rpki-cache-tls-anchor-file",
+            file,
+            "--rpki-cache-tls-server-name",
+            "cache.example",
+            "--aspa-reject-invalid",
+        ])
+        .unwrap();
+        let tls = set.iter().find_map(|o| match o {
+            ConfigOp::BgpInstance(BgpInstanceOp::SetRpkiCache { cache, .. }) => cache.tls.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            tls,
+            Some(nos_proto::RpkiTls {
+                trust_anchor: Some("PEM".into()),
+                fingerprint: None,
+                server_name: Some("cache.example".into()),
+            })
+        );
+        assert!(set.iter().any(|o| matches!(
+            o,
+            ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetAspaRejectInvalid { enabled: true, .. })
+        )));
+        assert!(ops(&[
+            "--rpki-cache",
+            "192.0.2.5:324",
+            "--rpki-cache-tls-anchor-file",
+            "/nonexistent",
+        ])
+        .is_err());
     }
 
     #[test]

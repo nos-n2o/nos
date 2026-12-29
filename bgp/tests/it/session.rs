@@ -55,6 +55,7 @@ fn peer(remote: Ipv4Addr, source: Ipv4Addr, remote_as: u32) -> ResolvedPeer {
         blackhole: None,
         soft_reconfiguration_inbound: false,
         color_steering: false,
+        aspa_reject_invalid: false,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,
@@ -572,7 +573,7 @@ async fn rpki_validation_follows_the_cache() {
     let (proceed_tx, proceed_rx) = tokio::sync::oneshot::channel::<()>();
     let cache = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
-        let mut f = tokio_util::codec::Framed::new(stream, RtrCodec { version: 1 });
+        let mut f = tokio_util::codec::Framed::new(stream, RtrCodec { version: 2 });
         assert_eq!(f.next().await.unwrap().unwrap().pdu, Pdu::ResetQuery);
         for p in [
             Pdu::CacheResponse { session: 9 },
@@ -634,9 +635,10 @@ async fn rpki_validation_follows_the_cache() {
     );
     let caches = [nos_proto::RpkiCache {
         address: cache_addr.ip(),
-        port: cache_addr.port(),
+        port: Some(cache_addr.port()),
         preference: 0,
         auth: None,
+        tls: None,
     }];
     a.apply(vec![peer(B, A, 65002)]).await;
     b.apply_with(vec![to_a], &caches).await;
@@ -669,6 +671,113 @@ async fn rpki_validation_follows_the_cache() {
     // Removing the caches empties the VRP set.
     b.apply_with(vec![peer(A, B, 65001)], &[]).await;
     assert_eq!(b.manager.rpki_summaries().await, []);
+}
+
+/// ASPA (#2062): B is A's provider and keeps what A sends. A changed record
+/// lets a rejected route in from the retained copy, and `aspa-reject-invalid`
+/// applies to the running session; neither resets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn aspa_changes_apply_in_place() {
+    use futures::{SinkExt, StreamExt};
+    use nos_bgp::rpki::rtr::{Intervals, Pdu, RtrCodec};
+    use nos_proto::BgpRole;
+
+    let prefix: ipnet::IpNet = "198.51.100.0/24".parse().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cache_addr = listener.local_addr().unwrap();
+    // Each number sent is the one provider AS65010 has from then on.
+    let (provider_tx, mut provider_rx) = tokio::sync::mpsc::channel::<u32>(1);
+    let _cache = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut f = tokio_util::codec::Framed::new(stream, RtrCodec { version: 2 });
+        let mut serial = 0;
+        while let Some(provider) = provider_rx.recv().await {
+            serial += 1;
+            if serial > 1 {
+                f.send(Pdu::SerialNotify { session: 9, serial })
+                    .await
+                    .unwrap();
+            }
+            f.next().await.unwrap().unwrap();
+            for p in [
+                Pdu::CacheResponse { session: 9 },
+                Pdu::Aspa {
+                    announce: true,
+                    customer: 65010,
+                    providers: [provider][..].into(),
+                },
+                Pdu::EndOfData {
+                    session: 9,
+                    serial,
+                    intervals: Some(Intervals::default()),
+                },
+            ] {
+                f.send(p).await.unwrap();
+            }
+        }
+    });
+
+    let policy =
+        |src| Arc::new(nos_rpl::compile(src, &nos_rpl::Symbols::EMPTY).expect("test policy"));
+    let (a, b, _) = routers();
+    let mut to_b = peer(B, A, 65002);
+    to_b.role = Some(BgpRole::Customer);
+    to_b.export_policy = policy("this.bgp.as_path.prepend(65010, 1)\naccept\n");
+    let mut to_a = peer(A, B, 65001);
+    to_a.role = Some(BgpRole::Provider);
+    to_a.soft_reconfiguration_inbound = true;
+    to_a.import_policy = policy("if this.bgp.aspa_state == aspa.invalid:\n    reject\naccept\n");
+    let caches = [nos_proto::RpkiCache {
+        address: cache_addr.ip(),
+        port: Some(cache_addr.port()),
+        preference: 0,
+        auth: None,
+        tls: None,
+    }];
+    let serial_is = |want| {
+        let b = &b;
+        eventually("the cache's serial", move || async move {
+            b.manager.rpki_summaries().await[0].serial == Some(want)
+        })
+    };
+    provider_tx.send(65099).await.unwrap();
+    a.apply(vec![to_b]).await;
+    b.apply_with(vec![to_a.clone()], &caches).await;
+    b.wait_for(BgpSessionState::Established).await;
+    serial_is(1).await;
+    a.manager
+        .apply_redistribute_update(RedistributeUpdate::Full(vec![RedistributedRoute {
+            tag: None,
+            prefix,
+            gateway: "10.0.0.9".parse().unwrap(),
+        }]))
+        .await;
+    let has = || async { b.manager.bgp_push_snapshot().await.1.contains_key(&prefix) };
+    eventually("b retains the route", || async {
+        matches!(b.manager.soft_in_local(IpAddr::V4(A)).await, Some(Ok(f)) if f[0].retained == 1)
+    })
+    .await;
+    assert!(!has().await, "the policy rejects it");
+
+    // Now a valid path: judged again from the retained copy.
+    provider_tx.send(65001).await.unwrap();
+    eventually("the now-valid route comes in", || async { has().await }).await;
+
+    // Without the policy an invalid route is used, until the option is set.
+    to_a.import_policy = Arc::new(nos_rpl::ACCEPT_ALL.clone());
+    b.apply_with(vec![to_a.clone()], &caches).await;
+    provider_tx.send(65099).await.unwrap();
+    serial_is(3).await;
+    assert!(has().await);
+    to_a.aspa_reject_invalid = true;
+    b.apply_with(vec![to_a.clone()], &caches).await;
+    eventually("held, not used", || async { !has().await }).await;
+    provider_tx.send(65001).await.unwrap();
+    eventually("valid, so used", || async { has().await }).await;
+    assert!(
+        b.manager.peer_summaries().await[0].uptime_secs >= Some(1),
+        "the session must not have restarted"
+    );
 }
 
 /// Soft reconfiguration inbound (#859): B keeps what A sends before import

@@ -80,6 +80,7 @@ pub(super) fn evpn_rejected(
             extended_communities: &route.extended_communities,
             large_communities: &[],
             validation_state: nos_rpl::ValidationState::NotFound,
+            aspa_state: nos_rpl::AspaState::Unknown,
             rd: None,
             local_role: None,
             remote_role: None,
@@ -455,10 +456,11 @@ pub(super) fn learn_prefix(
             }
             let mut unchanged = false;
             if let Some(old) = get_path(table, prefix, id) {
-                // An RPKI state change alone is no flap (#17).
+                // An RPKI or ASPA state change alone is no flap (#17).
                 let same = RibRoute {
                     received_at: old.received_at,
                     validation_state: old.validation_state,
+                    aspa_state: old.aspa_state,
                     ..route.clone()
                 } == *old;
                 unchanged = same;
@@ -479,6 +481,7 @@ pub(super) fn learn_prefix(
                 aggregator = ?route.aggregator.map(|a| (a.asn, a.router_id)),
                 otc = ?route.otc,
                 validation_state = ?route.validation_state,
+                aspa_state = ?route.aspa_state,
                 communities = ?route.communities,
                 local_pref = route.local_pref,
                 prefix = %prefix,
@@ -964,6 +967,9 @@ impl BgpRib {
         let mut evpn_recheck: Vec<(u32, u32, [u8; 6])> = Vec::new();
         let mut flow_keys: Vec<FlowspecKey> = Vec::new();
         let policy_peer = PolicyPeer::new(from, peer_as).with_roles(self.policy_roles(from));
+        let aspa_peer = self
+            .aspa_peer(from)
+            .filter(|_| !remote_is_ibgp && !from_confed);
         let table = self.adj_rib_in.entry(from).or_default();
         let counts = self.path_counts.entry(from).or_default();
         let mut retain = self.retained.slot(from);
@@ -992,8 +998,10 @@ impl BgpRib {
         // Vendor `local-as`: the received path gets it as a real hop,
         // so policy and every other peer see `[local-as, peer…]`.
         let mut as_path = attrs.as_path.clone();
+        let mut added_hops = 0;
         if let Some(l) = local_as.filter(|l| !l.no_prepend) {
             as_path.prepend_seq(l.asn);
+            added_hops = 1;
         }
         // RFC 8326, eBGP only, before import policy so policy can override.
         let mut communities = attrs.communities.clone();
@@ -1034,8 +1042,14 @@ impl BgpRib {
             ignored_colors,
             validation_state: nos_rpl::ValidationState::NotFound,
             received_ov,
+            aspa_state: None,
+            added_hops,
             tag: None,
         };
+        // One path per UPDATE, and unicast only: other families share
+        // `base_route` and are not evaluated.
+        let aspa_state =
+            super::rpki::aspa_state(&self.rpki.aspas, aspa_peer, &base_route.as_path, added_hops);
         let origin_as = crate::rpki::origin_as(
             &base_route.as_path,
             self.confed_id.unwrap_or(self.local_asn),
@@ -1043,7 +1057,13 @@ impl BgpRib {
         for (i, prefix) in update.nlri.iter().enumerate() {
             let candidate = RibRoute {
                 next_hop: Some(IpAddr::V4(attrs.next_hop)),
-                validation_state: ov_state(&self.vrps, IpNet::V4(*prefix), origin_as, received_ov),
+                validation_state: ov_state(
+                    &self.rpki.vrps,
+                    IpNet::V4(*prefix),
+                    origin_as,
+                    received_ov,
+                ),
+                aspa_state,
                 ..base_route.clone()
             };
             learn_prefix(
@@ -1065,7 +1085,8 @@ impl BgpRib {
             for (i, prefix) in mp.nlri.iter().enumerate() {
                 let candidate = RibRoute {
                     next_hop: Some(mp.next_hop),
-                    validation_state: ov_state(&self.vrps, *prefix, origin_as, received_ov),
+                    validation_state: ov_state(&self.rpki.vrps, *prefix, origin_as, received_ov),
+                    aspa_state,
                     ..base_route.clone()
                 };
                 learn_prefix(

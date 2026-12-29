@@ -143,7 +143,7 @@ Mechanisms live in [`docs/architecture/`](docs/architecture/README.md) (also ben
 
 **Authentication** ([auth](docs/architecture/auth.md), [IPC security](docs/architecture/ipc-security.md))
 - Password hashing lives in `nos-config`, never `nos-proto`; `nos-cli` logs in through the watchdog; `nos-restd` requires a client certificate except on `POST /v1/login`.
-- Every IPC connection is mutual TLS, post-quantum only (hybrid `X25519MLKEM768`, ML-DSA-65 certificates); no plaintext or classical fallback (the REST listener and `Policy::Syslog` are the documented exceptions).
+- Every IPC connection is mutual TLS, post-quantum only (hybrid `X25519MLKEM768`, ML-DSA-65 certificates); no plaintext or classical fallback (the REST listener and `Policy::Outbound` are the documented exceptions).
 - Each server has a pure `allowed(role, &request)` with no wildcard arm; a new request variant must be classified before it compiles.
 - `nos-configd --listen` stays Unix-only.
 

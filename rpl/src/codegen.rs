@@ -12,8 +12,8 @@ use crate::ast::{BinOp, Expr, ExprKind, ExtKind, Policy, Postfix, Stmt, StmtKind
 use crate::schema::{self, FieldInfo, FieldType};
 use crate::symbols::Symbols;
 use crate::vm::{
-    AsPathRegexes, CmpKind, CommunityValue, CompiledPolicy, Op, PrefixSet, Role, ValidationState,
-    MAX_CODE_OPS, MAX_STACK_DEPTH,
+    AsPathRegexes, AspaState, CmpKind, CommunityValue, CompiledPolicy, Op, PrefixSet, Role,
+    ValidationState, MAX_CODE_OPS, MAX_STACK_DEPTH,
 };
 use crate::CompileError;
 
@@ -1134,6 +1134,9 @@ fn resolve_enum_literal(
         ("rpki", "valid") => Ok(("rpki", ValidationState::Valid as u8)),
         ("rpki", "invalid") => Ok(("rpki", ValidationState::Invalid as u8)),
         ("rpki", "not_found") => Ok(("rpki", ValidationState::NotFound as u8)),
+        ("aspa", "valid") => Ok(("aspa", AspaState::Valid as u8)),
+        ("aspa", "invalid") => Ok(("aspa", AspaState::Invalid as u8)),
+        ("aspa", "unknown") => Ok(("aspa", AspaState::Unknown as u8)),
         ("role", "provider") => Ok(("role", Role::Provider as u8)),
         ("role", "rs") => Ok(("role", Role::RouteServer as u8)),
         ("role", "rs_client") => Ok(("role", Role::RouteServerClient as u8)),
@@ -1213,6 +1216,7 @@ mod tests {
                 extended_communities: &[],
                 large_communities: &[],
                 validation_state: ValidationState::default(),
+                aspa_state: AspaState::default(),
                 rd: None,
                 local_role: None,
                 remote_role: None,
@@ -1247,6 +1251,7 @@ mod tests {
                 extended_communities,
                 large_communities,
                 validation_state: ValidationState::default(),
+                aspa_state: AspaState::default(),
                 rd: None,
                 local_role: None,
                 remote_role: None,
@@ -1344,6 +1349,31 @@ mod tests {
             input.bgp.otc = otc;
             let src = format!("if {cond}:\n    reject\naccept\n");
             assert_eq!(rejects(&src, &input), rejected, "{cond} {otc:?}");
+        }
+    }
+
+    /// #2062: `this.bgp.aspa_state` against `aspa.*`, independent of `rpki.*`.
+    #[test]
+    fn aspa_state_enum() {
+        let policy = compile_src("if this.bgp.aspa_state == aspa.invalid:\n    reject\naccept\n");
+        assert!(policy.reads_aspa_state() && !policy.reads_validation_state());
+        assert!(!compile_src("accept\n").reads_aspa_state());
+        let (prefix, as_path, cluster_list) = default_input("10.0.0.0/8");
+        let mut input = make_input(prefix, &as_path, 100, None, &cluster_list);
+        for (state, rejected) in [
+            (vm::AspaState::Invalid, true),
+            (vm::AspaState::Valid, false),
+            (vm::AspaState::Unknown, false),
+        ] {
+            input.bgp.aspa_state = state;
+            assert_eq!(vm::run(&policy, &input) == Verdict::Reject, rejected);
+        }
+        for bad in [
+            "if this.bgp.aspa_state == rpki.invalid:\n    reject\naccept\n",
+            "if this.bgp.aspa_state == aspa.not_found:\n    reject\naccept\n",
+            "set this.bgp.aspa_state = aspa.valid\naccept\n",
+        ] {
+            assert!(!compile_err(bad).message.is_empty(), "{bad}");
         }
     }
 

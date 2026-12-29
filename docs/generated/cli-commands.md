@@ -163,9 +163,9 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show bgp flowspec family vpnv4-flowspec` | any | Show the vpnv4-flowspec rules received from BGP peers. |
 | `show bgp flowspec family vpnv6-flowspec` | any | Show the vpnv6-flowspec rules received from BGP peers. |
 | `show bgp flowspec vrf <table>` | any | Show the VPN Flowspec rules imported into one VRF. |
-| `show bgp rpki` | any | Show every BGP instance's RPKI cache sessions (RFC 8210). |
+| `show bgp rpki` | any | Show every BGP instance's RPKI cache sessions (RPKI-to-Router protocol). |
 | `show bgp bmp` | any | Show every BGP instance's BMP station connections (RFC 7854). |
-| `show bgp routes` | any | Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI validation state. |
+| `show bgp routes` | any | Show every BGP instance's IPv4/IPv6 unicast routes with their RPKI and ASPA states. |
 | `show bgp vpnv4` | any | Show every vpnv4 route received from BGP peers, across every instance. |
 | `show bgp vpnv4 rd <rd>` | any | Show the vpnv4 routes of one Route Distinguisher. |
 | `show bgp ipv4 labeled-unicast` | any | Show every IPv4 labeled-unicast route received from BGP peers, across every instance. |

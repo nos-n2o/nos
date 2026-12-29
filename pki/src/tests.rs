@@ -893,7 +893,7 @@ fn a_broken_rotation_pipe_is_fatal_but_eof_and_a_bad_bundle_are_not() {
 fn ipc_and_rest_policies_are_unchanged() {
     use rustls::crypto::aws_lc_rs::{cipher_suite, kx_group};
     use rustls::SignatureScheme;
-    for policy in [Policy::Ipc, Policy::Rest, Policy::Syslog] {
+    for policy in [Policy::Ipc, Policy::Rest, Policy::Outbound] {
         let p = crate::policy::provider(policy);
         assert_eq!(p.kx_groups.len(), 1);
         assert_eq!(p.kx_groups[0].name(), kx_group::X25519MLKEM768.name());
@@ -920,7 +920,7 @@ fn ipc_and_rest_policies_are_unchanged() {
 #[tokio::test]
 async fn tls12_client_is_refused_on_ipc_and_rest() {
     use rustls::pki_types::{CertificateDer, ServerName};
-    let mut p = (*crate::syslog::allow_tls12_provider()).clone();
+    let mut p = (*crate::outbound::allow_tls12_provider()).clone();
     p.signature_verification_algorithms =
         rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms;
     let client = |ca: &[u8]| {

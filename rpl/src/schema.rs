@@ -53,6 +53,8 @@ pub enum FieldId {
     BgpLargeCommunities,
     /// RFC 6811 origin validation state, read-only.
     BgpValidationState,
+    /// `this.bgp.aspa_state` (ASPA path verification).
+    BgpAspaState,
     /// `this.bgp.rd`: the Route Distinguisher of a VPN route (RFC 4364),
     /// read-only; unset for a non-VPN route.
     BgpRd,
@@ -271,6 +273,14 @@ const FIELDS: &[(&[&str], FieldInfo)] = &[
         FieldInfo {
             id: FieldId::BgpValidationState,
             ty: FieldType::Enum("rpki"),
+            mutable: false,
+        },
+    ),
+    (
+        &["bgp", "aspa_state"],
+        FieldInfo {
+            id: FieldId::BgpAspaState,
+            ty: FieldType::Enum("aspa"),
             mutable: false,
         },
     ),

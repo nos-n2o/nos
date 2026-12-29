@@ -59,6 +59,24 @@ impl VrpTable {
         removed
     }
 
+    /// The prefixes whose VRPs differ from `old`'s, ascending.
+    pub fn changed_since(&self, old: &Self) -> Vec<IpNet> {
+        let mut out: Vec<IpNet> = self
+            .by_prefix
+            .iter()
+            .filter(|(p, v)| old.by_prefix.get(p) != Some(v))
+            .map(|(p, _)| *p)
+            .chain(
+                old.by_prefix
+                    .keys()
+                    .filter(|p| !self.by_prefix.contains_key(p))
+                    .copied(),
+            )
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
     /// RFC 6811 §2. `origin` is `None` when the route's origin AS is NONE
     /// (its `AS_PATH` ends in an `AS_SET`), which no VRP can match.
     pub fn validate(&self, prefix: IpNet, origin: Option<u32>) -> ValidationState {

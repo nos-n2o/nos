@@ -136,7 +136,7 @@ impl Drops {
 
     /// A TLS session is up: what it negotiated is visible in the log, and a
     /// TLS 1.2 one (always classical key exchange) is called out.
-    fn connected_tls(&mut self, n: &nos_pki::syslog::Negotiated) {
+    fn connected_tls(&mut self, n: &nos_pki::outbound::Negotiated) {
         self.failing = None;
         info!(server = %self.name, version = %n.version, kx = %n.kx, suite = %n.suite,
             peer_key = %n.peer_key, "syslog connected"
@@ -292,16 +292,16 @@ async fn run_tcp(
 fn connector(
     server: &SyslogServer,
     ip: std::net::IpAddr,
-) -> Result<nos_pki::syslog::Connector, String> {
+) -> Result<nos_pki::outbound::Connector, String> {
     let tls = server.tls.as_ref().ok_or("no tls block")?;
     let trust = match (&tls.fingerprint, &tls.trust_anchor) {
-        (Some(f), _) => nos_pki::syslog::Trust::Fingerprint(
+        (Some(f), _) => nos_pki::outbound::Trust::Fingerprint(
             parse_fingerprint(f).ok_or("malformed fingerprint")?,
         ),
-        (None, Some(pem)) => nos_pki::syslog::Trust::AnchorPem(pem),
+        (None, Some(pem)) => nos_pki::outbound::Trust::AnchorPem(pem),
         (None, None) => return Err("neither trust-anchor nor fingerprint".into()),
     };
-    nos_pki::syslog::Connector::new(
+    nos_pki::outbound::Connector::new(
         &trust,
         // A collector given by name is verified against that name by default.
         tls.server_name.as_deref().or(match &server.address {

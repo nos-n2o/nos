@@ -190,6 +190,8 @@ pub struct PeerSlot {
     export: std::sync::Mutex<ExportPolicies>,
     /// `peer.soft_reconfiguration_inbound`, replaceable for the same reason.
     soft_reconfig: std::sync::atomic::AtomicBool,
+    /// `peer.aspa_reject_invalid`, replaceable for the same reason.
+    aspa_reject: std::sync::atomic::AtomicBool,
     /// The ORF entries to send (`peer.orf_list`), replaceable in place (#2063).
     orf_list: std::sync::Mutex<Arc<Vec<crate::orf::PrefixOrf>>>,
     /// What the established session negotiated: bit 0 RFC 2918 Route Refresh,
@@ -247,6 +249,7 @@ impl PeerSlot {
                 peer.evpn_export_policy.clone(),
             )),
             soft_reconfig: std::sync::atomic::AtomicBool::new(peer.soft_reconfiguration_inbound),
+            aspa_reject: std::sync::atomic::AtomicBool::new(peer.aspa_reject_invalid),
             orf_list: std::sync::Mutex::new(peer.orf_list.clone()),
             refresh_caps: std::sync::atomic::AtomicU8::new(0),
             reeval: std::sync::Mutex::new(ReevalState::default()),
@@ -368,6 +371,15 @@ impl PeerSlot {
             .orf_list
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = list;
+    }
+
+    pub fn aspa_reject(&self) -> bool {
+        self.aspa_reject.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_aspa_reject(&self, on: bool) {
+        self.aspa_reject
+            .store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn soft_reconfig(&self) -> bool {
@@ -836,6 +848,7 @@ mod tests {
             blackhole: None,
             soft_reconfiguration_inbound: false,
             color_steering: false,
+            aspa_reject_invalid: false,
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,

@@ -480,6 +480,7 @@ fn world(wd: Wd, daemons: Daemons, configd: Configd) -> Lab {
                                 validation_state: nos_proto::RpkiValidationState::NotFound,
                                 unknown_attributes: vec![],
                                 tag: None,
+                                aspa_state: None,
                             }],
                             next: None,
                         },

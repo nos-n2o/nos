@@ -150,6 +150,8 @@ pub struct ResolvedPeer {
     pub announce_rpki_state: bool,
     /// The peer-group's `color_steering` (see `BgpRib::set_peer_color_steering`).
     pub color_steering: bool,
+    /// The peer-group's `aspa_reject_invalid` (see `BgpRib::set_peer_aspa_reject`).
+    pub aspa_reject_invalid: bool,
     /// The peer-group's `soft_reconfiguration_inbound` (see `BgpRib::set_peer_soft_reconfig`).
     pub soft_reconfiguration_inbound: bool,
     /// The peer-group's RFC 7999 blackhole prefix-list, resolved to its entries
@@ -499,7 +501,7 @@ pub struct SessionManager {
     /// Scope sockets into the resolved VRF (`SO_BINDTODEVICE`). Always true
     /// except in `with_listen`'s tests; nothing in config reaches it.
     bind_vrf: bool,
-    /// The RTR client (`rpki::Client`) and the task applying its VRP sets.
+    /// The RTR client (`rpki::Client`) and the task applying its data sets.
     rpki: Mutex<Option<(rpki::Client, JoinHandle<()>)>>,
     /// The BFD sessions `reconcile::resync` wants; `bfd_client` registers them.
     bfd_targets: watch::Sender<crate::bfd_client::Target>,
@@ -848,7 +850,7 @@ impl SessionManager {
 
     /// (Re)starts the RTR client when the cache list or the VRF changes. It
     /// runs only once the VRF is resolved, like the sessions; without caches
-    /// the VRP set is emptied, so every route is `not_found` again.
+    /// the data set is emptied, so every route is `not_found` again.
     async fn reconcile_rpki(
         self: &Arc<Self>,
         caches: &[RpkiCache],
@@ -872,57 +874,99 @@ impl SessionManager {
         }
         if let Some((client, applier)) = rpki.take() {
             client.task.abort();
-            applier.abort();
+            // It ends with the client, but never halfway through a data set.
+            let _ = applier.await;
             info!(instance = %self.instance, "rpki client stopped");
         }
-        if caches.is_empty() && !self.bgp_rib.lock().await.vrps().is_empty() {
-            self.bgp_rib.lock().await.set_vrps(Arc::default());
+        if caches.is_empty() {
+            let delta = self.install_rpki(rpki::RpkiData::default()).await;
+            self.ask_again(delta).await;
         }
         if let Some((caches, auths, vrf)) = want {
-            let current = self.bgp_rib.lock().await.vrps();
+            let current = self.bgp_rib.lock().await.rpki().clone();
             let (client, rx) = rpki::Client::spawn(&caches, auths, vrf, current);
-            let applier = tokio::spawn(self.clone().apply_vrps(rx));
+            let applier = tokio::spawn(self.clone().apply_rpki(rx));
             info!(instance = %self.instance, caches = caches.len(), "rpki client started");
             *rpki = Some((client, applier));
         }
     }
 
-    /// Installs every VRP set the RTR client publishes, then — once per
-    /// `RPKI_REFRESH_DELAY` — asks each established peer whose import policy
-    /// reads `this.bgp.validation_state` for a route refresh: a route that
-    /// policy rejected isn't held, so only the peer can give it back.
-    async fn apply_vrps(self: Arc<Self>, mut rx: watch::Receiver<Arc<rpki::VrpTable>>) {
+    /// Installs every data set the RTR client publishes, then — once per
+    /// `RPKI_REFRESH_DELAY` — gets back what an import policy rejected under
+    /// the old one (`ask_again`). Ends with the client.
+    async fn apply_rpki(self: Arc<Self>, mut rx: watch::Receiver<rpki::RpkiData>) {
+        let mut pending = rpki::RpkiDelta::default();
         let mut refresh_at: Option<Instant> = None;
         loop {
             tokio::select! {
                 changed = rx.changed() => {
                     if changed.is_err() {
+                        self.ask_again(pending).await;
                         return;
                     }
-                    let vrps = rx.borrow_and_update().clone();
-                    self.bgp_rib.lock().await.set_vrps(vrps);
+                    let data = rx.borrow_and_update().clone();
+                    pending.merge(self.install_rpki(data).await);
                     refresh_at.get_or_insert_with(|| Instant::now() + RPKI_REFRESH_DELAY);
                 }
                 () = tokio::time::sleep_until(refresh_at.unwrap_or_else(Instant::now)), if refresh_at.is_some() => {
                     refresh_at = None;
-                    let slots: Vec<Arc<PeerSlot>> = self.peers.read().await.values().cloned().collect();
-                    for slot in slots {
-                        if !slot.import_policy().reads_validation_state()
-                            || !slot.is_established().await
-                        {
-                            continue;
-                        }
-                        // Retained routes are re-evaluated locally; others
-                        // need the peer to re-send.
-                        if slot.soft_reconfig() {
-                            self.start_reeval(slot, true, None);
-                        } else if slot.send_command(FsmCommand::SendRouteRefresh) {
-                            info!(instance = %self.instance, peer = %slot.peer.remote_address,
-                                evt = "rpki-change-requesting-route-refresh", "rpki change: requesting route refresh"
-                            );
-                        }
-                    }
+                    self.ask_again(std::mem::take(&mut pending)).await;
                 }
+            }
+        }
+    }
+
+    /// Puts `data` in force and validates the held routes again: the tables
+    /// are compared outside the RIB lock, then it is held for one peer, or
+    /// for one chunk of changed prefixes, at a time.
+    async fn install_rpki(&self, data: rpki::RpkiData) -> rpki::RpkiDelta {
+        let old = self.bgp_rib.lock().await.rpki().clone();
+        let delta = data.delta(&old);
+        if delta == rpki::RpkiDelta::default() {
+            return delta;
+        }
+        let started = Instant::now();
+        let (vrps, aspas) = (data.vrps.len(), data.aspas.len());
+        let peers = {
+            let mut rib = self.bgp_rib.lock().await;
+            rib.set_rpki(data, &delta);
+            rib.unicast_peers()
+        };
+        let (mut verified, mut revalidated) = (0, 0);
+        for peer in peers {
+            let r = self.bgp_rib.lock().await.revalidate_peer(peer, &delta);
+            verified += r.verified;
+            revalidated += r.touched.len();
+            for chunk in r.touched.chunks(crate::rib::REEVAL_CHUNK) {
+                self.bgp_rib.lock().await.redecide(chunk);
+                tokio::task::yield_now().await;
+            }
+        }
+        let elapsed_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+        info!(instance = %self.instance, vrps, aspas, verified, revalidated, elapsed_us,
+            evt = "rpki-data-applied", "rpki data applied"
+        );
+        delta
+    }
+
+    /// A route an import policy rejected isn't held, so when the policy reads
+    /// a state `delta` can change, the affected routes are judged again: from
+    /// the retained copies, else by asking the peer to send everything again.
+    async fn ask_again(self: &Arc<Self>, delta: rpki::RpkiDelta) {
+        let slots: Vec<Arc<PeerSlot>> = self.peers.read().await.values().cloned().collect();
+        for slot in slots {
+            let policy = slot.import_policy();
+            let reads = delta.vrps.any() && policy.reads_validation_state()
+                || delta.aspas.any() && policy.reads_aspa_state() && slot.peer.role.is_some();
+            if !reads || !slot.is_established().await {
+                continue;
+            }
+            if slot.soft_reconfig() {
+                self.start_revalidation(slot, delta.clone());
+            } else if slot.send_command(FsmCommand::SendRouteRefresh) {
+                info!(instance = %self.instance, peer = %slot.peer.remote_address,
+                    evt = "rpki-change-requesting-route-refresh", "rpki change: requesting route refresh"
+                );
             }
         }
     }
@@ -2069,6 +2113,12 @@ impl SessionManager {
                 peer.flowspec_import_policy.clone(),
             );
             slot.set_soft_reconfig(peer.soft_reconfiguration_inbound);
+            // Before the `established` check: a graceful restart keeps routes.
+            slot.set_aspa_reject(peer.aspa_reject_invalid);
+            self.bgp_rib
+                .lock()
+                .await
+                .set_peer_aspa_reject(addr, peer.aspa_reject_invalid);
             let export_changed = current.get(&addr).is_some_and(|c| {
                 c.export_policy != peer.export_policy
                     || c.flowspec_export_policy != peer.flowspec_export_policy
@@ -2643,6 +2693,8 @@ enum Reapply {
     /// peer to re-send, the new policy judges the refreshed routes.
     Refresh,
     /// Only an export policy changed (#629): re-diff against what was sent.
+    /// Also a changed ORF list or `aspa-reject-invalid`, which ride along
+    /// with every kind.
     Export,
 }
 
@@ -2663,6 +2715,7 @@ fn reapply_kind(running: &ResolvedPeer, wanted: &ResolvedPeer) -> Option<Reapply
     same.evpn_export_policy
         .clone_from(&wanted.evpn_export_policy);
     same.orf_list.clone_from(&wanted.orf_list);
+    same.aspa_reject_invalid = wanted.aspa_reject_invalid;
     if same != *wanted {
         return None;
     }
@@ -3143,6 +3196,7 @@ mod tests {
             blackhole: None,
             soft_reconfiguration_inbound: false,
             color_steering: false,
+            aspa_reject_invalid: false,
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,
@@ -3765,6 +3819,9 @@ mod tests {
             None,
         )]);
         assert_eq!(reapply(&a, &list), (false, Some(Reapply::Export)));
+        let mut reject = a.clone();
+        reject.aspa_reject_invalid = true;
+        assert_eq!(reapply(&a, &reject), (false, Some(Reapply::Export)));
         let mut cap = a.clone();
         cap.orf_send = true;
         assert!(reapply(&a, &cap).0, "the OPEN changed: restart");

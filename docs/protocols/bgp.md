@@ -275,7 +275,7 @@ Without it, a route the import policy rejects is dropped, so changing a policy m
 - Enabling it on a session that is up also asks for EVPN and Flowspec refreshes when those families are negotiated. An EVPN or Flowspec peer that answers no refresh keeps its old routes unretained until it re-announces them.
 - While a large re-evaluation runs, other peers and the feeds to `nos-fdbd`/VRFs can see the intermediate state (some routes already re-decided, some not); the end state is the same as a one-step re-evaluation.
 - `clear bgp … soft-in` waits for a running pass. If a policy change supersedes it, or the session drops, or a maximum-prefix limit trips during it, the reply is an error: `import policy changed during re-evaluation`, `session down` or `maximum prefix exceeded during re-evaluation`.
-- A change of RPKI VRPs re-evaluates a retained peer locally instead of asking it for a route refresh.
+- A change of RPKI data (VRPs, ASPA records) re-evaluates the affected prefixes of a retained peer locally instead of asking it for a route refresh.
 
 Example:
 
@@ -1198,7 +1198,14 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"address":"192.0.2.50","port"
   $B/v1/transactions/t9/bgp-instance/r1/rpki-cache/192.0.2.50
 ```
 
-The port defaults to 323 and the preference to 0. The instance's nos-bgpd connects to the caches from inside the instance's VRF, over the RTR protocol, version 1 (RFC 8210), or version 0 (RFC 6810) if the cache only speaks that. It uses one cache at a time: the lowest preference that answers, in configured order on a tie. When that cache goes away it moves to the next one. It does not switch back to a more preferred cache until the session with the current one ends.
+The port defaults to 323 (324 with [TLS](#rtr-over-tls)) and the preference to 0. The instance's nos-bgpd connects to the caches from inside the instance's VRF, over the RTR protocol.
+
+- It starts with version 2 (draft-ietf-sidrops-8210bis), the only version that carries [ASPA records](#aspa-path-verification). If the cache refuses it, or closes without an answer, it goes down one version at a time: 1 (RFC 8210), then 0 (RFC 6810).
+- A cache that answered with version 2 is not downgraded while its data is in use: a close without an answer is then only a failure.
+- A cache that breaks the protocol gets an Error Report, and the log shows `rpki session error` with the code. In version 2 a fatal error also drops the data learned from that cache (`rpki-data-flushed`); in versions 0 and 1 the data stays until it expires.
+- A cache that stops in the middle of an answer is left after three retry intervals (at least 60 seconds).
+
+It uses one cache at a time: the lowest preference that answers, in configured order on a tie. When that cache goes away it moves to the next one. It does not switch back to a more preferred cache until the session with the current one ends.
 
 Each route is valid, invalid or not-found (RFC 6811):
 
@@ -1220,17 +1227,19 @@ if this.bgp.validation_state == rpki.invalid:
 accept
 ```
 
-When the VRPs change, NOS re-validates every route it holds. A route the import policy rejected is not held (unless the peer-group keeps its received routes, see [soft reconfiguration inbound](#keeping-received-routes-soft-reconfiguration-inbound): then NOS re-evaluates them locally), so about 5 seconds after a change NOS asks each other established peer whose import policy reads the state for a route refresh. A peer that did not advertise the route refresh capability is not asked; its routes are checked again on its next session. The session is never reset.
+When the VRPs change, NOS re-validates the routes it holds that a changed VRP covers. A route the import policy rejected is not held (unless the peer-group keeps its received routes, see [soft reconfiguration inbound](#keeping-received-routes-soft-reconfiguration-inbound): then NOS re-evaluates them locally), so about 5 seconds after a change NOS asks each other established peer whose import policy reads the state for a route refresh. A peer that did not advertise the route refresh capability is not asked; its routes are checked again on its next session. The session is never reset.
 
-The cache's End of Data sets the refresh, retry and expire intervals (RFC 8210 §6; version 0 uses the defaults 3600, 600 and 7200 seconds). If no cache answers for the expire interval, the VRPs are dropped and every route is not-found, so the policy above accepts them again. Until then the last VRPs stay in use.
+The cache's End of Data sets the refresh, retry and expire intervals (RFC 8210 §6; version 0 uses the defaults 3600, 600 and 7200 seconds). If no cache answers for the expire interval, the VRPs (and ASPA records) are dropped and every route is not-found, so the policy above accepts them again. Until then the last VRPs stay in use.
 
-`show bgp rpki` (`GET /v1/bgp/rpki`) shows each cache: its state, whether its VRPs are in use, the protocol version, session ID, serial, VRP count and the time since its last update:
+`show bgp rpki` (`GET /v1/bgp/rpki`) shows each cache: its state, whether its data is in use, the protocol version, session ID, serial, VRP count, the time since its last update, whether TCP-MD5 or TCP-AO protects it, the ASPA record count and the transport (`tcp`, or `tls` with the key exchange):
 
 ```
 edge-1> show bgp rpki
 bgp instance r1:
-  192.0.2.50 port 323 preference 0 Established (in use) version 1 session 780 serial 4 vrps 412345 updated 12s ago auth yes
-  192.0.2.51 port 3323 preference 1 Idle version - session - serial - vrps 0 updated - auth no
+Address     Port  Preference  State        in-use  Version  Session-Id  Serial  vrps    updated  auth  aspas  Transport
+----------  ----  ----------  -----------  ------  -------  ----------  ------  ------  -------  ----  -----  ------------------
+192.0.2.50  324   0           Established  yes     2        780         4       412.3K      12s  no      512  tls X25519MLKEM768
+192.0.2.51  3323  1           Idle         no      -        -           -            0        -  no        0  tcp
 ```
 
 To see the state of each route, use `show bgp routes` (`GET /v1/bgp/routes`):
@@ -1246,11 +1255,12 @@ bgp instance r1:
 - One line per path (every ADD-PATH path), IPv4 and IPv6 unicast; EVPN stays in `show bgp evpn`. `>` marks the best path; `from local` is a redistributed route.
 - A path with retained unrecognized optional transitive attributes (see "Unrecognized path attributes") is followed by one line per attribute: `      attr 153 flags=0xc0 len=2 0102` (type, flags as stored, value length in bytes, value in lowercase hex). REST lists them as `unknown_attributes: [{attr_type, flags, value}]`, `[]` when none.
 - The state is `valid`, `invalid` or `not-found`. A route your import policy rejects (for example with `rpki.invalid`) is never held, so it is not listed; a route learned through RFC 8097 keeps the state its peer sent.
+- `aspa valid`, `aspa invalid` or `aspa unknown` follows for a route whose path was verified (REST: `aspa_state`, `null` when it was not); see [ASPA path verification](#aspa-path-verification).
 - A route whose import or redistribute policy ran `set this.bgp.tag = <n>` (n not 0) ends its line with `tag <n>`, and REST lists `tag` (`null` when none). The tag is local to this router: it is not a path attribute, is never sent to a peer or a BMP station, and an export policy can read it (`if this.bgp.tag == 7`) but `set` there has no effect. A tag-only change does not re-announce the route.
 
 #### Authenticating the cache session (RFC 8210 §9)
 
-Without a key the RTR session is plain TCP. RFC 8210 §9 then requires the router and the cache to share a trusted, controlled network, and prefers TCP-AO over TLS or TCP-MD5 (MD5 is obsoleted by TCP-AO). Set the same key on the cache:
+Without a key the RTR session is plain TCP. RFC 8210 §9 then requires the router and the cache to share a trusted, controlled network, and prefers TCP-AO over TLS or TCP-MD5 (MD5 is obsoleted by TCP-AO). For TLS see [RTR over TLS](#rtr-over-tls); the two exclude each other. Set the same key on the cache:
 
 ```
 set admin key rpki-192-0-2-50 secret s3cr3t
@@ -1271,6 +1281,30 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"Md5":{"key_ref":"rpki-192-0-
 - The secret is stored in clear text, like a peer-group's, and shows in `show config` and the REST config.
 - Expiry fails open: when no cache answers for the expire interval, the VRPs are dropped and every route is not-found, which a typical import policy accepts. A cache that is down, or whose key is wrong, therefore turns validation off rather than blocking routes.
 
+#### RTR over TLS
+
+Common caches (Routinator, for example) do not support TCP-AO, but serve RTR over TLS. NOS checks the cache's certificate through a CA you give it, or by its fingerprint:
+
+```
+set bgp instance r1 rpki-cache 192.0.2.50 tls trust-anchor "-----BEGIN CERTIFICATE-----..." server-name rpki.example.net
+delete bgp instance r1 rpki-cache 192.0.2.50 tls
+```
+
+```sh
+$C -X PUT -H 'Content-Type: application/json' -d '{"trust_anchor":null,"fingerprint":"SHA-256:AB:CD:...","server_name":null}' \
+  $B/v1/transactions/t9/bgp-instance/r1/rpki-cache/192.0.2.50/tls
+```
+
+- Set exactly one of `trust-anchor` and `fingerprint`. `trust-anchor` needs `server-name`: the DNS name the certificate must carry in its subjectAltName. With `fingerprint` the name is not checked.
+- One `set ... tls` line gives all the values: a later one replaces it as a whole.
+- The default port is 324 (`rpki-rtr-tls`).
+- TLS 1.3 with the `X25519MLKEM768` key exchange only. A cache that offers only classical key exchange is not reached: `rpki cache unreachable`, with the reason.
+- NOS presents no client certificate. A cache that asks for one refuses the session.
+- `tls` excludes `md5-password` and `ao-key`.
+- Not supported: RTR over SSH.
+
+With Routinator: `routinator server --rtr-tls 0.0.0.0:324 --rtr-tls-cert cert.pem --rtr-tls-key key.pem` (0.16 or later for ASPA records).
+
 #### Sharing the state with iBGP peers (RFC 8097)
 
 A router with no cache of its own can take the state from one that has one. Turn it on in the iBGP peer-group on both routers:
@@ -1285,7 +1319,59 @@ set bgp instance r1 peer-group core announce-rpki-state
 - It is refused on an eBGP peer-group at commit. Changing it restarts the peer-group's sessions.
 - `delete announce-rpki-state` turns it off.
 
-Not supported: RTR over SSH or TLS, BGPsec router keys (received and ignored), ASPA, and validating EVPN routes.
+Not supported: BGPsec router keys (received and ignored), and validating EVPN routes.
+
+### ASPA path verification
+
+Origin validation cannot see a route leak: the origin is right, the path is not. An ASPA record (Autonomous System Provider Authorization) lists the providers of one AS. With these records NOS checks that each path went up from customer to provider and then down again, never through a customer or a peer in between (draft-ietf-sidrops-aspa-verification-34).
+
+1. Give the instance an [RPKI cache](#rpki-origin-validation-rfc-6811-rfc-8210) that speaks RTR version 2 and has ASPA records.
+2. Set the `role` of the eBGP peer-group: verification depends on it. It is the role of the peers, not of this router (see [roles](#bgp-roles-rfc-9234)). The peers need not send a Role capability.
+3. Look at the states with `show bgp routes`.
+4. Stop using the invalid routes:
+
+```
+set bgp instance r1 peer-group customers role customer
+set bgp instance r1 peer-group customers aspa-reject-invalid
+```
+
+```sh
+$C -X PUT -H 'Content-Type: application/json' -d 'true' \
+  $B/v1/transactions/t9/bgp-instance/r1/peer-group/customers/aspa-reject-invalid
+```
+
+The states:
+
+- `valid`: every step of the path is covered by a record;
+- `invalid`: a record proves that a step is not customer to provider where it must be. Also: a path with an `AS_SET`, an empty path, or a path that does not start with the peer's AS (a `route-server` peer is excepted);
+- `unknown`: no proof either way, because an AS on the path has no record;
+- not verified (nothing shown, `null` in REST): the peer-group has no `role`, the peer is iBGP or a confederation member, the route is redistributed, or there is no ASPA record at all. A policy sees these as `aspa.unknown`.
+
+What `aspa-reject-invalid` does:
+
+- An invalid route is never selected and never sent on: not to route-server clients, nor with ADD-PATH, nor does it validate a Flowspec rule. It stays in the table, and `show bgp routes` lists it without `>`.
+- It comes back by itself when the records change; nothing is asked from the peer. Turning the option on or off applies at once, with no session reset. (The sessions of a `listen-range` do restart, as on every change of their peer-group.)
+- It still counts for `maximum-prefix`, and a BMP station still gets it in the post-policy view.
+- Without it, invalid routes are used like any other.
+
+To do something else with the state, read `this.bgp.aspa_state` in the import policy:
+
+```
+if this.bgp.aspa_state == aspa.invalid:
+    set this.bgp.local_pref = 10
+accept
+```
+
+- A route such a policy rejects is not held. So after a change of the records NOS must ask the peer for all its routes again, which RFC 9324 says a router should not do. To reject invalid routes use `aspa-reject-invalid`, or add [soft-reconfiguration-inbound](#keeping-received-routes-soft-reconfiguration-inbound): then only the affected prefixes are judged again, locally.
+
+Before you turn it on:
+
+- Expiry fails open: when the data of the cache expires, no route is verified any more and invalid ones are used again.
+- Your own AS must be in the records of your customers, or their routes are invalid at your other providers. With `local-as` a customer must list both your AS and the `local-as`.
+- A customer of a confederation lists the confederation identifier, not a member AS.
+- For a peer with a mixed relationship (transit for some prefixes, peering for others), use `role provider`: it is the check that accepts the most.
+- Only the AS path as received is verified: the `local-as` and what your import policy prepends are left out.
+- IPv4 and IPv6 unicast only.
 
 ### ADD-PATH (RFC 7911)
 
@@ -1493,6 +1579,8 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | ao-key rnext | `… ao-key <send-id> rnext` / `set ao-key <send-id> rnext` | `is_rnext` in the key | flag | at most one key | Key this router asks the peer to switch to; applied to the live session in place | `show bgp summary | json` (`ao_rnext_key`) |
 | exclude-options | `… ao-key <send-id> exclude-options` / `set ao-key <send-id> exclude-options`; `delete ao-key <send-id> exclude-options` | `exclude_options` in the key | boolean; default `false` | the key must exist | Leaves TCP options out of the MAC; both sides must agree | `show bgp summary` (session up) |
 | rpki-cache auth | `set bgp instance <i> rpki-cache <addr> md5-password <label>` or `… ao-key …`; `delete … auth` | `…/rpki-cache/<addr>/auth`, as a peer-group's `auth` | default: none (plain TCP) | as a peer-group's `auth` | TCP-MD5 or TCP-AO on the RTR session; see [Authenticating the cache session](#authenticating-the-cache-session-rfc-8210-9) | `show bgp rpki` (`auth yes`) |
+| rpki-cache tls | `… rpki-cache <addr> tls trust-anchor <pem> server-name <name>` or `… tls fingerprint <SHA-256:…>`; `delete … tls` | `…/rpki-cache/<addr>/tls`, `{"trust_anchor":"<pem>","fingerprint":null,"server_name":"<name>"}` | default: none (plain TCP) | exactly one of `trust-anchor` (valid PEM, needs `server-name`) and `fingerprint`; not with `auth` | TLS on the RTR session; see [RTR over TLS](#rtr-over-tls) | `show bgp rpki` (`tls X25519MLKEM768`) |
+| aspa-reject-invalid | `… aspa-reject-invalid` / `set aspa-reject-invalid`; `delete aspa-reject-invalid` | `…/aspa-reject-invalid`, boolean | default `false` | needs a `role` | ASPA invalid routes are held but not used; see [ASPA path verification](#aspa-path-verification) | `show bgp routes` |
 | next-hop | `… next-hop self\|unchanged` / `set next-hop self\|unchanged`; `delete next-hop` | `…/next-hop`, `"SelfAddress"`, `"Unchanged"` or `null` | default: `self` for eBGP, `unchanged` for iBGP and route-server peer-groups | none | `NEXT_HOP` of advertised routes | `show config`; `show route` on the peer |
 | route-reflector-client | `… route-reflector-client` / `set route-reflector-client`; `delete route-reflector-client` | `…/route-reflector-client`, boolean | default `false`; required in a whole-object `PUT` | iBGP peer-group only; not with route-server-client | Reflects iBGP routes to and from these peers | `show config` |
 | route-server-client | `… route-server-client` / `set route-server-client`; `delete route-server-client` | `…/route-server-client`, boolean | default `false`; required in a whole-object `PUT` | eBGP peer-group only; not with route-reflector-client | Transparent AS path; ADD-PATH views | `show config` |

@@ -249,12 +249,13 @@ Every field starts with `this.`. The prefix and the BGP attributes are:
 - `this.bgp.otc`: the route's Only-To-Customer ASN (RFC 9234) as the policy sees it, after receipt marking: a route learned from a `provider`, `peer` or `route-server` that carried no OTC reads as the neighbor's ASN. Absent on other routes. Compare with an integer using `==`, `!=`, `<`, `<=`, `>`, `>=`; an absent value is false for all but `!=`. Read-only.
 - `this.bgp.link_bandwidth`: the link-bandwidth extended community (type `0x40` or `0x00`, subtype `0x04`) in whole bytes per second; 0 when the route has none (#1783). Settable with `=`, `+=`, `-=`: the community is replaced (keeping its AS, else AS 0) with a non-transitive one, and a value of 0 or below removes it. `maximum-paths weighted` reads it (see [BGP](bgp.md#unequal-cost-multipath-link-bandwidth)).
 - `this.bgp.validation_state`: the route's RPKI origin validation state (RFC 6811), `rpki.valid`, `rpki.invalid` or `rpki.not_found`. Compare with `==` or `!=`; read-only. It is `rpki.not_found` unless the instance has an RPKI cache (see [RPKI origin validation](bgp.md#rpki-origin-validation-rfc-6811-rfc-8210)).
+- `this.bgp.aspa_state`: the ASPA path verification state, `aspa.valid`, `aspa.invalid` or `aspa.unknown`. Compare with `==` or `!=`; read-only. It is `aspa.unknown` on a route that was not verified (see [ASPA path verification](bgp.md#aspa-path-verification)).
 
 A list field (the AS path, the cluster list and the communities) cannot be used as a whole value; use one of its methods.
 
 ### Conditions
 
-- `==`, `!=`, `<`, `<=`, `>`, `>=` compare numbers. `==` and `!=` also compare an origin with an `origin.*` value, the validation state with an `rpki.*` value, a role field with a `role.*` value, and an address field with an address.
+- `==`, `!=`, `<`, `<=`, `>`, `>=` compare numbers. `==` and `!=` also compare an origin with an `origin.*` value, the validation state with an `rpki.*` value, the ASPA state with an `aspa.*` value, a role field with a `role.*` value, and an address field with an address.
 - `this.prefix in <prefix>` is true when the route's prefix is that prefix or a more specific one inside it: `this.prefix in 10.0.0.0/8` matches 10.0.0.0/8, 10.1.0.0/16 and 10.1.2.0/24.
 - `this.prefix in <prefix-list>` uses a named prefix list, which can match exactly (see [Prefix lists](#prefix-lists)).
 - `this.bgp.as_path in <as-path-list>` is true when any pattern of the named AS-path list matches.
@@ -273,7 +274,7 @@ A list field (the AS path, the cluster list and the communities) cannot be used 
   - a large community (RFC 8092) is `<global>:<local1>:<local2>`, each 0 to 4294967295: `65001:1:1`.
 - Route targets, Sites of Origin and Route Distinguishers: `rt(65000:10000)`, `soo(65001:77)` and `rd(65001:1)`, with an AS number or an IPv4 address before the colon (`rt(192.0.2.1:7)`). `rt()` and `soo()` are extended communities (`.contains`, `.add`, `.remove` on `this.bgp.extended_communities`); `rd()` only compares with `this.bgp.rd`. `color(100)` and `color(100:1)` (Color-Only type 0 to 3) are the Color extended community, used by [SR policies](segment-routing.md). They encode exactly as the configuration does (two-octet AS and 32-bit number, IPv4 address and 16-bit number, or four-octet AS and 16-bit number), so `rt(65000:10000)` is the raw `0:2:279172874250000`, which still works.
 - Strings in double quotes, used only as the regular expression of `.matches(…)`. `\"` is a literal quote and does not end the string; any other backslash sequence reaches the regex unchanged and must be a valid regex escape (`\\`, `\_`, `\{`, `\d`, `\w`, …), otherwise it is a compile error. Over REST/JSON, a script's `\"` is written `\\\"`.
-- `origin.igp`, `origin.egp`, `origin.incomplete`, `rpki.valid`, `rpki.invalid`, `rpki.not_found`, `role.provider`, `role.rs`, `role.rs_client`, `role.customer`, `role.peer`, and `self` (only as a next hop).
+- `origin.igp`, `origin.egp`, `origin.incomplete`, `rpki.valid`, `rpki.invalid`, `rpki.not_found`, `aspa.valid`, `aspa.invalid`, `aspa.unknown`, `role.provider`, `role.rs`, `role.rs_client`, `role.customer`, `role.peer`, and `self` (only as a next hop).
 - A bare name refers to a prefix list, community alias or group, or AS-path list, depending on where it is used. A name that is not defined is a compile error.
 
 ### Errors

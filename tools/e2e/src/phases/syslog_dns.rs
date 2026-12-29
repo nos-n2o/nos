@@ -7,7 +7,7 @@ use anyhow::{bail, Context as _};
 use nos_proto::schema::{DnsServer, Host};
 
 use super::drivers::{
-    collected, plain_docker_logs, start_syslog_collector, syslog_dockerfile, SyslogCerts,
+    collected, plain_docker_logs, start_syslog_collector, syslog_dockerfile, ServerCerts,
     SYSLOG_TCP_LOG,
 };
 use crate::consts::*;
@@ -109,7 +109,7 @@ pub async fn syslog_dns(w: &mut World) -> anyhow::Result<()> {
         .ensure_image(SYSLOG_IMAGE, syslog_dockerfile())
         .await?;
     w.dock.ensure_image(DNS_IMAGE, dns_dockerfile()).await?;
-    let certs = SyslogCerts::generate()?;
+    let certs = ServerCerts::generate(IP_SYSLOG.s())?;
     start_syslog_collector(w, &certs).await?;
     // The record is absent first: NXDOMAIN.
     start_dns(w, "").await?;

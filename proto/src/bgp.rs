@@ -645,6 +645,19 @@ pub enum RpkiValidationState {
     NotFound,
 }
 
+/// The outcome of ASPA path verification of a route (#2062), for `show bgp routes`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AspaState {
+    /// Every hop is an authorized customer-to-provider step where one is needed.
+    Valid,
+    /// At least one hop is a proven route leak or forged hop.
+    Invalid,
+    /// Not Invalid, but an AS of the path has no attestation.
+    Unknown,
+}
+
 /// One IPv4/IPv6 unicast route known to a BGP instance, for `show bgp routes`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -675,6 +688,10 @@ pub struct BgpRouteSummary {
     /// Appended last: postcard is positional.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// ASPA path verification state; `null` when not evaluated (no ASPA data,
+    /// or a peer without a `role`). Appended last: postcard is positional.
+    #[serde(default)]
+    pub aspa_state: Option<AspaState>,
 }
 
 /// One retained unrecognized path attribute of a route, for `show bgp routes`.
@@ -725,7 +742,7 @@ pub struct RpkiCacheStatus {
     /// This cache's VRPs are the ones validating routes right now.
     #[view(brief, header = "in-use", unit = bool)]
     pub active: bool,
-    /// RTR protocol version negotiated (0 or 1).
+    /// RTR protocol version negotiated (0, 1 or 2; ASPA needs 2).
     #[view(brief)]
     pub version: Option<u8>,
     /// RTR Session ID (RFC 8210 section 5.1), once received.
@@ -745,6 +762,15 @@ pub struct RpkiCacheStatus {
     #[serde(default)]
     #[view(brief, header = "auth", unit = bool)]
     pub authenticated: bool,
+    /// ASPA records currently held from this cache (RTR version 2).
+    #[serde(default)]
+    #[view(brief, header = "aspas", unit = count)]
+    pub aspa_count: usize,
+    /// `tcp`, or `tls`, followed by the key exchange group while connected
+    /// (`tls X25519MLKEM768`).
+    #[serde(default)]
+    #[view(brief)]
+    pub transport: String,
 }
 
 /// A single already-resolved winning route pushed by `nos-ribd` for

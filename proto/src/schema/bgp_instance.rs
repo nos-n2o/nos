@@ -308,9 +308,8 @@ fn valid_interface_peers(peers: &[BgpInterfacePeer], ctx: &Config) -> garde::Res
 /// The well-known RPKI-RTR port (RFC 8210 §3 / IANA `rpki-rtr`).
 pub const RPKI_RTR_PORT_DEFAULT: u16 = 323;
 
-fn rpki_rtr_port_default() -> u16 {
-    RPKI_RTR_PORT_DEFAULT
-}
+/// The well-known port of RPKI-RTR over TLS (RFC 8210 §9.2 / IANA `rpki-rtr-tls`).
+pub const RPKI_RTR_TLS_PORT_DEFAULT: u16 = 324;
 
 /// One RPKI-to-Router cache (RFC 8210), keyed by its address.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -321,10 +320,11 @@ pub struct RpkiCache {
     #[cli(key)]
     /// Address of the RPKI-to-Router cache; the key.
     pub address: IpAddr,
-    #[serde(default = "rpki_rtr_port_default")]
+    #[serde(default)]
     #[cli(topic = BgpInstanceRpkiCachePort)]
-    /// TCP port of the cache, `RPKI_RTR_PORT_DEFAULT` unless set.
-    pub port: u16,
+    /// TCP port of the cache. Unset: `RPKI_RTR_PORT_DEFAULT` (323), or
+    /// `RPKI_RTR_TLS_PORT_DEFAULT` (324) with `tls` (`effective_port`).
+    pub port: Option<u16>,
     /// Lower is preferred (RFC 8210 §10).
     #[serde(default)]
     #[cli(topic = BgpInstanceRpkiCachePreference)]
@@ -336,22 +336,64 @@ pub struct RpkiCache {
     #[serde(default)]
     #[cli(topic = BgpInstanceRpkiCacheAuth, render = sugar::render_bgp_auth, sugar(word = "md5-password", with = sugar::md5_password, topic = BgpInstanceRpkiCacheMd5Password), sugar(word = "ao-key", with = sugar::ao_key, topic = BgpInstanceRpkiCacheAoKey))]
     pub auth: Option<BgpAuth>,
+    /// RTR over TLS (RFC 8210 §9.2, #2062); `None` is plain TCP. Mutually
+    /// exclusive with `auth`. Appended last: postcard is positional.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceRpkiCacheTls)]
+    pub tls: Option<RpkiTls>,
+}
+
+impl RpkiCache {
+    /// `port`, or the well-known port of the transport.
+    pub fn effective_port(&self) -> u16 {
+        self.port.unwrap_or(if self.tls.is_some() {
+            RPKI_RTR_TLS_PORT_DEFAULT
+        } else {
+            RPKI_RTR_PORT_DEFAULT
+        })
+    }
 }
 
 impl Default for RpkiCache {
     fn default() -> Self {
         RpkiCache {
             address: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-            port: RPKI_RTR_PORT_DEFAULT,
+            port: None,
             preference: 0,
             auth: None,
+            tls: None,
         }
     }
 }
 
+/// How the certificate of a TLS RPKI cache is checked. Post-quantum TLS 1.3
+/// only, and server authentication only: `nos-bgpd` presents no client
+/// certificate.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct RpkiTls {
+    /// PEM CA certificate(s) the cache's certificate must chain to. Exactly
+    /// one of this and `fingerprint`; needs `server_name`.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceRpkiCacheTlsTrustAnchor)]
+    pub trust_anchor: Option<String>,
+
+    /// `SHA-256:AB:CD:...`: the SHA-256 of the cache's own certificate.
+    /// Exactly one of this and `trust_anchor`.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceRpkiCacheTlsFingerprint)]
+    pub fingerprint: Option<String>,
+
+    /// The DNS name the cache's certificate must carry (subjectAltName).
+    #[serde(default)]
+    #[cli(topic = BgpInstanceRpkiCacheTlsServerName)]
+    pub server_name: Option<String>,
+}
+
 fn valid_rpki_caches(caches: &[RpkiCache], cfg: &Config) -> garde::Result {
     for (i, c) in caches.iter().enumerate() {
-        if c.port == 0 || c.address.is_unspecified() {
+        if c.port == Some(0) || c.address.is_unspecified() {
             return Err(garde::Error::new(
                 "an rpki cache needs a specified address and a non-zero port",
             ));
@@ -360,6 +402,25 @@ fn valid_rpki_caches(caches: &[RpkiCache], cfg: &Config) -> garde::Result {
             return Err(garde::Error::new("rpki cache addresses must be unique"));
         }
         bgp_peer_group::valid_auth(c.auth.as_ref(), cfg)?;
+        let Some(t) = &c.tls else { continue };
+        if c.auth.is_some() {
+            return Err(garde::Error::new(format!(
+                "rpki cache {}: tls and auth (md5-password, ao-key) are mutually exclusive",
+                c.address
+            )));
+        }
+        super::logging::valid_tls_identity(
+            &format!("rpki cache {}", c.address),
+            t.trust_anchor.as_deref(),
+            t.fingerprint.as_deref(),
+            t.server_name.as_deref(),
+        )?;
+        if t.trust_anchor.is_some() && t.server_name.is_none() {
+            return Err(garde::Error::new(format!(
+                "rpki cache {}: tls trust-anchor needs a server-name",
+                c.address
+            )));
+        }
     }
     Ok(())
 }
@@ -839,13 +900,15 @@ pub(crate) fn valid_route_reflection_and_server(instances: &[BgpInstance]) -> ga
 }
 
 /// RFC 9234 roles are an eBGP concept (not iBGP, not a confederation
-/// member); `strict-mode` needs a role; the role is the PEERS' role (#2070),
+/// member); `strict-mode` and `aspa-reject-invalid` need a role; the role is the PEERS' role (#2070),
 /// so a route-server-client group's peers are route-server-clients.
 fn valid_role(instance: &BgpInstance, group: &crate::schema::BgpPeerGroup) -> garde::Result {
     use crate::schema::BgpRole::RouteServerClient;
     let Some(role) = group.role else {
         return if group.strict_mode {
             Err(garde::Error::new("strict-mode requires a role"))
+        } else if group.aspa_reject_invalid {
+            Err(garde::Error::new("aspa-reject-invalid requires a role"))
         } else {
             Ok(())
         };
@@ -1150,6 +1213,7 @@ mod tests {
                 default_originate_ipv6: None,
                 orf_receive: false,
                 orf_send: None,
+                aspa_reject_invalid: false,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1198,6 +1262,7 @@ mod tests {
                 default_originate_ipv6: None,
                 orf_receive: false,
                 orf_send: None,
+                aspa_reject_invalid: false,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1258,6 +1323,7 @@ mod tests {
             default_originate_ipv6: None,
             orf_receive: false,
             orf_send: None,
+            aspa_reject_invalid: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1399,9 +1465,10 @@ mod tests {
         };
         let cache = |a: &str, port: u16| RpkiCache {
             address: a.parse().unwrap(),
-            port,
+            port: Some(port),
             preference: 0,
             auth: None,
+            tls: None,
         };
         assert!(check(vec![
             cache("192.0.2.1", 323),
@@ -1422,8 +1489,11 @@ mod tests {
             "a saved config without caches loads"
         );
         let c: RpkiCache = serde_json::from_str(r#"{"address":"192.0.2.1"}"#).unwrap();
-        assert_eq!((c.port, c.preference), (323, 0));
+        assert_eq!((c.port, c.effective_port(), c.preference), (None, 323, 0));
         assert_eq!(c.auth, None, "a saved cache without auth loads");
+        assert_eq!(c.tls, None, "a saved cache without tls loads");
+        let c: RpkiCache = serde_json::from_str(r#"{"address":"192.0.2.1","port":323}"#).unwrap();
+        assert_eq!(c.port, Some(323), "a port saved as a number loads");
         // Same key rules as a peer-group's auth.
         let md5 = |label: &str| {
             let mut c = cache("192.0.2.1", 323);
@@ -1439,6 +1509,61 @@ mod tests {
         assert!(!check(vec![ao]), "ao with no key");
         let json = serde_json::to_string(&md5("k")).unwrap();
         assert_eq!(serde_json::from_str::<RpkiCache>(&json).unwrap(), md5("k"));
+    }
+
+    #[test]
+    fn rpki_cache_tls_is_checked() {
+        use super::{RpkiCache, RpkiTls};
+        let fp = format!("SHA-256:{}", ["ab"; 32].join(":"));
+        let check = |tls: RpkiTls, md5: bool| {
+            let mut inst = instance("r1", 65000);
+            let c = RpkiCache {
+                address: "192.0.2.1".parse().unwrap(),
+                auth: md5.then(|| crate::schema::BgpAuth::Md5 {
+                    key_ref: "k".into(),
+                }),
+                tls: Some(tls),
+                ..Default::default()
+            };
+            assert_eq!(c.effective_port(), 324);
+            inst.rpki_caches = vec![c];
+            let mut cfg = config_with(vec![inst]);
+            cfg.admin.keys = vec![crate::schema::AdminKey {
+                label: "k".to_string(),
+                secret: "s3cr3t".to_string(),
+            }];
+            cfg.validate_with(&cfg).is_ok()
+        };
+        let tls = |a: Option<&str>, f: Option<&str>, n: Option<&str>| RpkiTls {
+            trust_anchor: a.map(Into::into),
+            fingerprint: f.map(Into::into),
+            server_name: n.map(Into::into),
+        };
+        let (pem, name) = (Some("pem"), Some("cache.example"));
+        assert!(check(tls(pem, None, name), false));
+        assert!(check(tls(None, Some(&fp), None), false));
+        assert!(!check(tls(pem, None, name), true), "tls with md5");
+        assert!(!check(tls(None, None, name), false), "no trust");
+        assert!(!check(tls(pem, Some(&fp), name), false), "both trusts");
+        assert!(!check(tls(pem, None, None), false), "anchor without a name");
+        assert!(!check(tls(pem, None, Some("")), false), "empty name");
+        assert!(!check(tls(None, Some("SHA-256:00"), None), false), "bad fp");
+    }
+
+    #[test]
+    fn aspa_reject_invalid_needs_a_role() {
+        for (role, ok) in [
+            (None, false),
+            (Some(crate::schema::BgpRole::Customer), true),
+        ] {
+            let mut inst = instance("r1", 65000);
+            let mut g = group_with_flags("pg1", 65001, false, false);
+            g.aspa_reject_invalid = true;
+            g.role = role;
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            assert_eq!(cfg.validate_with(&cfg).is_ok(), ok, "role {role:?}");
+        }
     }
 
     #[test]

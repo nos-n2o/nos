@@ -20,7 +20,6 @@ Resolves peers and VRF from `nos-configd`, runs the FSM over VRF-scoped TCP, exc
 - Per peer an active retry loop plus one shared passive listener (`0.0.0.0:179`, `[::]:179`), VRF-scoped by `SO_BINDTODEVICE` (`tcp.rs`).
 - No dialing while `PeerSlot::is_established` (either role).
 - Shutdown/removal: `PeerSlot::stop`, abort listeners, then Cease (#444).
--
 - **Both roles must be stopped on reconcile.** `peer_tasks` owns only the active loop; passive sessions live on the `PeerSlot` (`set_passive_task`/`stop_passive`). Both stops are `abort()`s that skip `fsm::run`'s exit path, so `reconcile_peers` calls `BgpRib::peer_disconnected` itself, or Adj-RIB-In outlives the session.
 
 ## Session authentication
@@ -81,7 +80,7 @@ Route Refresh (2) and Enhanced (70) always advertised. The RFC 7313 stale deadli
 
 ## RPKI
 
-Runs inside `nos-bgpd` (#17). `BgpRib::set_vrps` re-validates in place; peers whose import policy `reads_validation_state()` are route-refreshed (re-evaluated if retained), 5s after a burst. RFC 8097 wire order differs from `nos_rpl::ValidationState`'s discriminants.
+`install_rpki` re-validates only what a changed record touches; peers whose import policy reads a changed state are route-refreshed (re-evaluated if retained), 5s after a burst. `aspa_eligible` gates every candidate source; prepending on receipt must bump `added_hops`. RFC 8097 wire order differs from `nos_rpl::ValidationState`'s discriminants.
 
 ## BMP (#878)
 

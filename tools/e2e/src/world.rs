@@ -289,7 +289,7 @@ impl World {
         Ok(how)
     }
 
-    const CONTAINERS: [&'static str; 19] = [
+    const CONTAINERS: [&'static str; 20] = [
         "router-a",
         "router-z",
         ZTP_STUB,
@@ -305,6 +305,7 @@ impl World {
         H_HOST,
         RPKI_CACHE,
         RTR_STUB,
+        ROUTINATOR,
         RADIUS_STUB,
         TACACS_STUB,
         SYSLOG_COLLECTOR,

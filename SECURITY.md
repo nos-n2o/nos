@@ -41,10 +41,10 @@
 - Secrets (BGP/OSPF keys, RADIUS secrets) are clear text in the admin keystore of `config.yaml` (mode 0600, no encryption at rest); they are masked in every display and log ("Secrets" in `auth.md`).
 - Private-key memory is not fully wiped (rustls/aws-lc-rs copies, swap, core dumps).
 - Any user may commit or discard another's transaction; the audit identity is a trail, not an access control ("Audit identity" in `auth.md`).
-- IPC is post-quantum only; the exceptions are the REST listener (ECDSA P-256 certificates from a second CA) and `Policy::Syslog`, with the per-collector `allow-tls12` opt-in as the only classical path.
+- IPC is post-quantum only; the exceptions are the REST listener (ECDSA P-256 certificates from a second CA) and `Policy::Outbound` (syslog collectors, RPKI caches: classical certificate signatures), with the per-collector `allow-tls12` opt-in as the only classical path.
 - On first boot with no users, `nos-configd` creates `admin`/`admin`: change it.
-- RPKI-RTR runs over TCP, optionally with MD5/TCP-AO; RTR over SSH/TLS is not implemented.
-- Unimplemented protocol features (BGPsec, ASPA, ...) are feature gaps, not vulnerabilities: see [`docs/protocols/`](docs/protocols/).
+- RPKI-RTR runs over plain TCP by default, optionally with MD5/TCP-AO or TLS (server certificate checked, no client certificate); RTR over SSH is not implemented.
+- Unimplemented protocol features (BGPsec, ...) are feature gaps, not vulnerabilities: see [`docs/protocols/`](docs/protocols/).
 
 ### Out of scope
 

@@ -7225,27 +7225,27 @@ fn syslog_conf() -> String {
     )
 }
 
-/// The collector's certificates, generated per run: one CA signing an ECDSA
-/// and an RSA-2048 leaf (an IP SAN for the collector's address plus a DNS SAN),
-/// and an unrelated CA to be refused.
-pub(super) struct SyslogCerts {
-    ecdsa_crt: String,
-    ecdsa_key: String,
+/// Certificates of a TLS server at one address (the syslog collector, an RPKI
+/// cache), generated per run: one CA signing an ECDSA and an RSA-2048 leaf (an
+/// IP SAN for that address plus a DNS SAN), and an unrelated CA to be refused.
+pub(super) struct ServerCerts {
+    pub(super) ecdsa_crt: String,
+    pub(super) ecdsa_key: String,
     rsa_crt: String,
     rsa_key: String,
     /// `SHA-256:AB:CD:...` of the ECDSA leaf and of a certificate that is not
-    /// the collector's.
+    /// the server's.
     ecdsa_fingerprint: String,
     wrong_fingerprint: String,
     /// Host files for `--syslog-trust-anchor-file`.
-    ca_file: std::path::PathBuf,
+    pub(super) ca_file: std::path::PathBuf,
     other_ca_file: std::path::PathBuf,
 }
 
-const SYSLOG_DNS_NAME: &str = "syslog.e2e";
+pub(super) const SERVER_DNS_NAME: &str = "server.e2e";
 
-impl SyslogCerts {
-    pub(super) fn generate() -> anyhow::Result<Self> {
+impl ServerCerts {
+    pub(super) fn generate(ip: &str) -> anyhow::Result<Self> {
         use rcgen::{
             BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, RsaKeySize, SanType,
             PKCS_RSA_SHA256,
@@ -7260,12 +7260,11 @@ impl SyslogCerts {
             let cert = p.self_signed(&key)?;
             Ok((cert.pem(), Issuer::new(p, key)))
         };
-        let (ca_pem, issuer) = ca("nos-e2e syslog CA")?;
+        let (ca_pem, issuer) = ca("nos-e2e server CA")?;
         let (other_pem, _) = ca("nos-e2e unrelated CA")?;
         let leaf = |key: &KeyPair| -> anyhow::Result<rcgen::Certificate> {
-            let mut p = CertificateParams::new(vec![SYSLOG_DNS_NAME.to_string()])?;
-            p.subject_alt_names
-                .push(SanType::IpAddress(IP_SYSLOG.s().parse()?));
+            let mut p = CertificateParams::new(vec![SERVER_DNS_NAME.to_string()])?;
+            p.subject_alt_names.push(SanType::IpAddress(ip.parse()?));
             Ok(p.signed_by(key, &issuer)?)
         };
         let ecdsa = KeyPair::generate()?;
@@ -7282,7 +7281,7 @@ impl SyslogCerts {
         let dir = std::env::temp_dir();
         let pid = std::process::id();
         let write = |name: &str, pem: &str| -> anyhow::Result<std::path::PathBuf> {
-            let path = dir.join(format!("nos-e2e-syslog-{pid}-{name}.pem"));
+            let path = dir.join(format!("nos-e2e-server-{pid}-{name}.pem"));
             std::fs::write(&path, pem)?;
             Ok(path)
         };
@@ -7301,7 +7300,7 @@ impl SyslogCerts {
 
 /// Starts the collector. syslog-ng reads its certificates at startup, so it
 /// starts (in the idle container) after they are uploaded.
-pub(super) async fn start_syslog_collector(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
+pub(super) async fn start_syslog_collector(w: &World, certs: &ServerCerts) -> anyhow::Result<()> {
     let conf = syslog_conf();
     w.dock
         .start_plain(
@@ -7402,7 +7401,7 @@ pub async fn syslog(w: &mut World) -> anyhow::Result<()> {
     w.dock
         .ensure_image(SYSLOG_IMAGE, syslog_dockerfile())
         .await?;
-    let certs = SyslogCerts::generate()?;
+    let certs = ServerCerts::generate(IP_SYSLOG.s())?;
     start_syslog_collector(w, &certs).await?;
 
     let addr = IP_SYSLOG.s().to_string();
@@ -7636,7 +7635,7 @@ async fn remove_syslog_server(w: &World, name: &str) -> anyhow::Result<()> {
 /// and a TLS 1.3 collector with a classical group only are all refused by
 /// default; `allow-tls12` reaches the TLS 1.2 one (classical, warned) but still
 /// never a classical TLS 1.3 one, and turning it off again refuses it once more.
-async fn syslog_tls(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
+async fn syslog_tls(w: &World, certs: &ServerCerts) -> anyhow::Result<()> {
     let ca = certs.ca_file.to_str().context("ca path")?;
     let other_ca = certs.other_ca_file.to_str().context("other ca path")?;
     let connected = |name: &str, version: &str, kx: &str| {
@@ -7668,7 +7667,7 @@ async fn syslog_tls(w: &World, certs: &SyslogCerts) -> anyhow::Result<()> {
             "--syslog-trust-anchor-file",
             ca,
             "--syslog-server-name",
-            SYSLOG_DNS_NAME,
+            SERVER_DNS_NAME,
         ],
     )
     .await?;
