@@ -624,6 +624,135 @@ async fn ping_from(
     .map_err(|e| anyhow::anyhow!("{e:#}; last ping: {}", last.borrow()))
 }
 
+/// Algorithm 128 on the measured delay (#2065): every link of the diamond has a STAMP
+/// session at both ends, router-d's definition says `metric-type delay`, and `netem` on
+/// router-a's side moves the algorithm between router-b and router-c while algorithm 0 stays.
+async fn measured_delay(w: &World) -> anyhow::Result<()> {
+    use super::stamp::{netem, opaque_seqs, reflector, row, session, status};
+    /// A result every 2 s, a comparison every 4 s.
+    const MEASURE: u32 = 2;
+    log("every link measures its delay; the definition now says metric-type delay");
+    for (id, links) in [
+        (A, [("eth1.0", "10.63.1.2"), ("eth2.0", "10.63.2.2")]),
+        (B, [("eth1.0", "10.63.1.1"), ("eth2.0", "10.63.3.2")]),
+        (C, [("eth1.0", "10.63.2.1"), ("eth2.0", "10.63.4.2")]),
+        (D, [("eth1.0", "10.63.3.1"), ("eth2.0", "10.63.4.1")]),
+    ] {
+        w.get(id)?
+            .edit(|c| {
+                c.stamp_profiles = vec![nos_proto::schema::StampProfile {
+                    name: "m".into(),
+                    interval: 100,
+                    measurement_interval: MEASURE,
+                    advertise_interval: 2 * MEASURE,
+                    hold_time: Some(60),
+                    ..Default::default()
+                }];
+                c.stamp_sessions = links
+                    .iter()
+                    .map(|(l, to)| session(&l.replace('.', "-"), l, to))
+                    .collect();
+                c.stamp_reflectors = vec![reflector(&["10.63.0.0/16"])];
+                for o in &mut c.ospf_instances {
+                    for p in o.areas.iter_mut().flat_map(|a| &mut a.profiles) {
+                        p.delay_measurement = true;
+                    }
+                    for f in &mut o.segment_routing.flex_algorithms {
+                        f.metric_type = nos_proto::FlexMetricType::Delay;
+                        f.exclude_admin_groups.clear();
+                    }
+                }
+                Ok(())
+            })
+            .await?;
+    }
+    let a = w.a()?;
+    let v = a
+        .wait_state("/v1/ospf/segment-routing", 90, |v| {
+            sr_of(v)["link_attributes"].as_array().is_some_and(|l| {
+                l.iter()
+                    .filter(|x| x["min_delay_us"].is_u64())
+                    .fold(0, |n, _| n + 1)
+                    == 8
+            }) && sr_of(v)["flex_definitions"][0]["metric_type"] == 1
+        })
+        .await?;
+    log(format!("links: {}", sr_of(&v)["link_attributes"]));
+
+    let (l0, l128) = (SRGB + 4, SRGB + 104);
+    let (b_addr, c_addr) = ("10.63.1.2", "10.63.2.2");
+    // The settled path first (ILM), then the packets.
+    let crosses = |via: &'static str, dev: &'static str, on_b: bool| async move {
+        ilm_until(w, "router-a", 90, |o| {
+            ilm_line(o, l128).is_some_and(|l| l.contains(via))
+                && ilm_line(o, l0).is_some_and(|l| l.contains(b_addr))
+        })
+        .await?;
+        let rx = || async {
+            anyhow::Ok((
+                mpls_packets(w, "router-b").await?.0,
+                mpls_packets(w, "router-c").await?.0,
+            ))
+        };
+        let (b0, c0) = rx().await?;
+        explicit_path(w, "router-a", l128, (via, dev), &ring_loopback(4), true).await?;
+        let (b1, c1) = rx().await?;
+        log(format!("mpls rx: router-b {b0}->{b1}, router-c {c0}->{c1}"));
+        let (used, idle) = if on_b {
+            (b1 - b0, c1 - c0)
+        } else {
+            (c1 - c0, b1 - b0)
+        };
+        anyhow::ensure!(used >= 5 && idle == 0, "algorithm 128 is not on {via}");
+        anyhow::Ok(())
+    };
+    log("5 ms on a-c: algorithm 128 goes by router-b");
+    netem(w, "router-a", "eth2", Some("delay 5ms")).await?;
+    crosses(b_addr, "eth1", true).await?;
+    log("20 ms on a-b: algorithm 128 moves to router-c, algorithm 0 stays");
+    let moved = a.events.cursor();
+    netem(w, "router-a", "eth1", Some("delay 20ms")).await?;
+    a.wait_pat(
+        moved,
+        pat("stamp-link-delay-advertised", &[kv("interface", "eth1.0")]),
+        90,
+    )
+    .await?;
+    crosses(c_addr, "eth2", false).await?;
+
+    log("20.5 ms: under the threshold, so no LSA changes over five comparisons");
+    let before = status(a, "eth1-0").await?;
+    let seqs = opaque_seqs(a, &rid(1)).await?;
+    netem(w, "router-a", "eth1", Some("delay 20500us")).await?;
+    let v = a
+        .wait_state("/v1/stamp/sessions", 90, |v| {
+            row(v, "eth1-0").is_some_and(|s| s["last"]["min_delay_us"].as_u64() >= Some(10_200))
+        })
+        .await?;
+    let from = row(&v, "eth1-0").context("the session")?["sent"]
+        .as_u64()
+        .context("sent")?;
+    // 10 probes a second: 200 more are 20 s, five advertisement intervals.
+    let v = a
+        .wait_state("/v1/stamp/sessions", 90, |v| {
+            row(v, "eth1-0").is_some_and(|s| s["sent"].as_u64() >= Some(from + 200))
+        })
+        .await?;
+    let after = row(&v, "eth1-0").context("the session")?;
+    anyhow::ensure!(
+        after["advertisements"] == before["advertisements"]
+            && after["advertised_min_us"] == before["advertised_min_us"],
+        "the small change was advertised: {before} {after}"
+    );
+    let now = opaque_seqs(a, &rid(1)).await?;
+    anyhow::ensure!(seqs == now, "an LSA was flooded: {seqs:?} {now:?}");
+    log(format!(
+        "measured {}, advertised {} us, {} advertisements in all",
+        after["last"], after["advertised_min_us"], after["advertisements"]
+    ));
+    Ok(())
+}
+
 /// RFC 9350 flexible algorithm over RFC 8665 segment routing (#1823,
 /// self-contained): on the diamond a-b-d / a-c-d, algorithm 0 reaches
 /// router-d through router-b (cheap) and algorithm 128, whose definition on
@@ -724,6 +853,8 @@ pub async fn ospf_flex_algo(w: &mut World) -> anyhow::Result<()> {
         b_rx2 >= b_rx1 + 5 && c_rx2 == c_rx1,
         "algorithm 0 did not cross router-b only: b {b_rx1}->{b_rx2}, c {c_rx1}->{c_rx2}"
     );
+
+    measured_delay(w).await?;
 
     log("router-d drops its definition: the algorithm stops and its ILM entry goes");
     let removed = pat(
