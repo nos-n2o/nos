@@ -133,7 +133,7 @@ miri: toolchain-check ## Run miri UB checks on the pure-logic crates on ci.yml's
 	RUSTFLAGS="-D warnings -A deprecated" MIRIFLAGS="-Zmiri-disable-isolation" $(RUN) cargo +$(MIRI_TOOLCHAIN) miri test -p nos-rpl -p nos-ospf-common -p nos-proto
 
 coverage: toolchain-check ## Collect test coverage as lcov.info, failing under COVERAGE_MIN% lines (matches CI)
-	$(RUN) $(CARGO) llvm-cov --workspace --features $(DEV_FEATURES) --ignore-filename-regex '/tools/e2e/|/tools/route-stub/|/driver/linux\.rs$$|/driver/route_channel\.rs$$|/l2-socket/|/radv-socket/|/(ospf(v3)?|radv)/src/socket\.rs$$|/bfd/src/socket\.rs$$|/nexthop/src/socket\.rs$$|/ssh/src/caps\.rs$$|/ntp/src/clock\.rs$$|/probe-socket/|/probe/src/socket\.rs$$|/relay/src/hub\.rs$$|/qos/src/linux\.rs$$|/macsec-netlink/src/socket\.rs$$|/macsec/src/link\.rs$$|\{out_dir\}' \
+	$(RUN) $(CARGO) llvm-cov --workspace --features $(DEV_FEATURES) --ignore-filename-regex '/tools/e2e/|/tools/route-stub/|/driver/linux\.rs$$|/driver/route_channel\.rs$$|/l2-socket/|/radv-socket/|/(ospf(v3)?|radv)/src/socket\.rs$$|/bfd/src/socket\.rs$$|/nexthop/src/socket\.rs$$|/ssh/src/caps\.rs$$|/ntp/src/clock\.rs$$|/probe-socket/|/probe/src/socket\.rs$$|/relay/src/hub\.rs$$|/qos/src/linux\.rs$$|/macsec-netlink/src/socket\.rs$$|/macsec/src/link\.rs$$|/stamp/src/socket\.rs$$|\{out_dir\}' \
 		--fail-under-lines $(COVERAGE_MIN) --lcov --output-path lcov.info
 
 MUTANTS_JOBS ?= 2
@@ -154,7 +154,7 @@ mutants: ## Run mutation testing, memory-capped (needs rustup and the dated MIRI
 FUZZ_SECS ?= 60
 FUZZ_RSS_MB ?= 2048
 FUZZ_CARGO ?= cargo +$(MIRI_TOOLCHAIN)
-FUZZ_TARGETS ?= bgp_codec orf_refresh ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet isis_packet radv_packet vrrp_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
+FUZZ_TARGETS ?= stamp_packet bgp_codec orf_refresh ospfv3_lsa ospfv3_packet ospf_packet evpn_nlris rtr_codec lldp_packet isis_packet radv_packet vrrp_packet lacp_packet bfd_packet stp_bpdu radius_packet tacacs_packet cli_parser cli_format
 
 fuzz-check: toolchain-check ## Compile the fuzz crate (PR-time guard, stable ok; #1931)
 	$(RUN) $(CARGO) check --manifest-path fuzz/Cargo.toml --all-targets

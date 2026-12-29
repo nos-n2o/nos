@@ -1266,6 +1266,7 @@ dependencies = [
  "nos-proto",
  "nos-radius",
  "nos-radv",
+ "nos-stamp",
  "nos-stp",
  "nos-tacacs",
  "nos-vrrp",
@@ -1528,6 +1529,28 @@ dependencies = [
 [[package]]
 name = "nos-spf"
 version = "0.1.0"
+
+[[package]]
+name = "nos-stamp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "hmac",
+ "ipnet",
+ "libc",
+ "nos-bfd-socket",
+ "nos-daemon",
+ "nos-pki",
+ "nos-proto",
+ "sha2",
+ "socket2",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "zeroize",
+]
 
 [[package]]
 name = "nos-stp"
