@@ -176,7 +176,8 @@ commit
 - LAN circuits are part of the topology. The overload bit keeps its meaning: no transit. IPv6 uses MT 2 when [multi-topology](#ipv6-multi-topology) is on.
 - **Forwarding.** A flexible route is an MPLS entry only, no IP route. Steer traffic into the label yourself (an `encap mpls` route).
 - **Prefix-SIDs.** Indexes are unique across all algorithms: one SRGB serves all. A flexible Prefix-SID is not copied between levels.
-- Not supported: per-algorithm prefix metrics (the M flag), SRLG exclusion, a backup for an algorithm other than 0, delay measurement (the delay is a configured constant).
+- **Measured delay.** `delay-measurement enable` on the profile advertises the delay that a [STAMP](stamp.md) session measures; the static `delay` is then the value before the first result and after the measurement stops.
+- Not supported: per-algorithm prefix metrics (the M flag), SRLG exclusion, a backup for an algorithm other than 0.
 - FRR: `flex-algo 128` under `router isis` (`advertise-definition`, `affinity exclude-any <name>`, `priority`, `dataplane sr-mpls`), `segment-routing prefix <lo>/32 algorithm 128 index <n>`, `affinity-map <name> bit-position <n>` and `link-params` with `affinity <name>` on the interface. FRR 10.7.1 runs flexible algorithms in level 1 only (in level 2 it never finds a definition), and it advertises the `te` and `delay` metric types but disables an algorithm that uses them.
 
 ## Loop-free alternates
@@ -239,7 +240,7 @@ commit
 | `isis instance <name> segment-routing` | `enabled`, `srgb start`, `srgb range`, `prefix-sid <prefix> index <n> [no-php] [explicit-null]`, `prefix-sid <prefix> flex-sid <algorithm> index <n>`, `flex-algorithm <128-255> [metric-type igp\|delay\|te] [priority <n>] [advertise-definition] [exclude-admin-groups <g>] [include-any-admin-groups <g>] [include-all-admin-groups <g>]` |
 | `isis instance <name> lfa`, `remote-lfa` | Loop-free alternates, remote LFA |
 | `isis instance <name> ti-lfa` | `link` or `node`; off by default; needs `segment-routing enabled` |
-| `isis profile <name> admin-groups`, `te-metric`, `delay` | Link attributes of the flexible algorithms |
+| `isis profile <name> admin-groups`, `te-metric`, `delay`, `delay-measurement` | Link attributes of the flexible algorithms |
 | `isis profile <name> srlg` | Shared risk link groups for TI-LFA (local) |
 | `isis profile <name> hello-authentication` | Hello keys, same form as `area-authentication` |
 | `isis profile <name> bfd-profile` | BFD for the circuit's adjacencies |
