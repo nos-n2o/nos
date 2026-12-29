@@ -104,6 +104,8 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/spanning-tree/mst-config` | The MST region name, revision, digest and the instance to VLAN map | show |
 | POST | `/v1/spanning-tree/port/{interface}/err-disabled/clear` | Bring a port that BPDU guard shut down back up | clear |
 | POST | `/v1/spanning-tree/port/{interface}/mcheck` | Re-probe one spanning-tree port for RSTP (mcheck) | clear |
+| GET | `/v1/stamp/reflector` | STAMP reflector sockets, one per routing table and address family: answered probes and drops by reason | show |
+| GET | `/v1/stamp/sessions` | STAMP sessions: state, probe counters, delay, jitter and loss of the last measurement interval, and the link delay the IGPs advertise (never a key) | show |
 | GET | `/v1/storm-control` | Every storm-control limit with its matched and dropped packet counters | show |
 | POST | `/v1/traceroute` | Path to a host (Server-Sent Events) | probe |
 | DELETE | `/v1/transactions/{tx}` | Discard the transaction | transactions |
@@ -117,4 +119,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1196 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1225 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

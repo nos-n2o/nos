@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-28 {
+  revision 2026-12-29 {
     description "Generated.";
   }
 
@@ -1384,6 +1384,10 @@ module nos-config {
           type uint32;
           description "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).";
         }
+        leaf delay_measurement {
+          type boolean;
+          description "Advertise the measured link delay.";
+        }
         leaf-list srlg {
           type uint32;
           description "Shared risk link groups of the links of this profile (numbers).";
@@ -1748,6 +1752,10 @@ module nos-config {
         leaf delay {
           type uint32;
           description "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).";
+        }
+        leaf delay_measurement {
+          type boolean;
+          description "Advertise the measured link delay.";
         }
         leaf-list srlg {
           type uint32;
@@ -2319,6 +2327,10 @@ module nos-config {
     leaf delay {
       type uint32;
       description "Static minimum unidirectional link delay of the links of this profile, in microseconds (1 to 16777215).";
+    }
+    leaf delay_measurement {
+      type boolean;
+      description "Advertise the measured link delay.";
     }
     leaf-list srlg {
       type uint32;
@@ -4565,6 +4577,103 @@ module nos-config {
     leaf include_sci {
       type boolean;
       description "Send the SCI in every frame.";
+    }
+  }
+  list stamp_profiles {
+    key "name";
+    description "Define STAMP measurement parameters.";
+    leaf name {
+      type string;
+    }
+    leaf interval {
+      type uint32;
+      description "Set the time between two probes.";
+    }
+    leaf measurement_interval {
+      type uint32;
+      description "Set the length of a measurement interval.";
+    }
+    leaf advertise_interval {
+      type uint32;
+      description "Set the time between two advertisement decisions.";
+    }
+    leaf delay_threshold {
+      type uint32;
+      description "Set the delay alarm.";
+    }
+    leaf loss_threshold {
+      type uint8;
+      description "Set the loss alarm.";
+    }
+    leaf port {
+      type uint16;
+      description "Set the UDP port of the reflector.";
+    }
+    leaf dscp {
+      type uint8;
+      description "Set the DSCP of the probes.";
+    }
+    leaf auth_key {
+      type string;
+      description "Use the STAMP authenticated mode.";
+    }
+    leaf advertise_threshold {
+      type uint16;
+      description "Set the relative change that is advertised.";
+    }
+    leaf advertise_minimum_change {
+      type uint32;
+      description "Set the absolute change that is advertised.";
+    }
+    leaf accelerated_threshold {
+      type uint16;
+      description "Advertise a large change early.";
+    }
+    leaf hold_time {
+      type uint32;
+      description "Set how long a lost measurement stays advertised.";
+    }
+  }
+  list stamp_sessions {
+    key "name";
+    description "Measure the delay and the loss of a path.";
+    leaf name {
+      type string;
+    }
+    leaf interface {
+      type string;
+      description "Measure this link.";
+    }
+    leaf routing_table {
+      type string;
+      description "Probe in this routing table.";
+    }
+    leaf destination {
+      type inet:ip-address;
+      description "Set the address of the reflector.";
+    }
+    leaf profile {
+      type string;
+      description "Set the measurement parameters.";
+    }
+  }
+  list stamp_reflectors {
+    key "name";
+    description "Answer STAMP probes in a routing table.";
+    leaf name {
+      type string;
+    }
+    leaf-list allow_from {
+      type inet:ip-prefix;
+      description "Set who may probe.";
+    }
+    leaf port {
+      type uint16;
+      description "Set the UDP port of the reflector.";
+    }
+    leaf auth_key {
+      type string;
+      description "Use the STAMP authenticated mode.";
     }
   }
   list acls {

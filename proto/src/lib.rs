@@ -59,6 +59,8 @@ pub mod schema;
 pub mod sflow;
 pub mod sr_policy;
 pub mod srv6;
+/// STAMP measurement wire types and query protocol (#2065).
+pub mod stamp;
 pub mod stp;
 pub mod udld;
 /// Field validators shared by the config ops.
@@ -122,9 +124,9 @@ pub use ipc::{
 pub use ipnet::IpNet;
 pub use isis::{
     IsisAdjSidSummary, IsisAdjState, IsisEvent, IsisFlexDefinition, IsisFlexSid,
-    IsisInterfaceSummary, IsisLevel, IsisLspSummary, IsisNeighborSummary, IsisPrefixSidSummary,
-    IsisRequest, IsisRouteSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb, IsisStatus,
-    IsisThreeWay,
+    IsisInterfaceSummary, IsisLevel, IsisLinkAttributes, IsisLspSummary, IsisNeighborSummary,
+    IsisPrefixSidSummary, IsisRequest, IsisRouteSummary, IsisSrAlgorithms, IsisSrSummary, IsisSrgb,
+    IsisStatus, IsisThreeWay,
 };
 pub use lacp::{
     LacpAgreement, LacpEvent, LacpFallback, LacpMuxState, LacpPortStatus, LacpReceiveState,
@@ -152,8 +154,8 @@ pub use ops::{
 pub use ospf::{
     AreaSummary, AreaType, InstanceSummary, InterfaceSummary, LinkInterfaceState, LlsSummary,
     LsaSummary, NeighborRole, NeighborSummary, OspfEvent, OspfNeighborState, OspfRequest,
-    RoutePathClass, RouteSummary, SrAdjSid, SrAlgorithms, SrFlexDefinition, SrFlexSid, SrPrefixSid,
-    SrSrgb, SrSummary,
+    RoutePathClass, RouteSummary, SrAdjSid, SrAlgorithms, SrFlexDefinition, SrFlexSid,
+    SrLinkAttributes, SrPrefixSid, SrSrgb, SrSummary,
 };
 pub use ospfv3::{
     Ospfv3Event, Ospfv3InterfaceSummary, Ospfv3LsaSummary, Ospfv3NeighborSummary, Ospfv3Request,
@@ -228,6 +230,10 @@ pub use sr_policy::{
 };
 pub use srv6::{
     LocatorSid, Srv6LocatorSummary, Srv6RouterSummary, Srv6Sid, Srv6SidSummary, Srv6Summary,
+};
+pub use stamp::{
+    LinkDelay, LinkDelayState, StampEvent, StampReflectorStatus, StampRequest, StampResult,
+    StampSessionState, StampSessionStatus,
 };
 pub use stp::{
     StpEvent, StpInstance, StpInstancePort, StpMst, StpPortCounters, StpPortInfo, StpRequest,

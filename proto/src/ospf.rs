@@ -511,6 +511,33 @@ pub struct SrSummary {
     /// Every Prefix-SID of a flexible algorithm.
     #[serde(default)]
     pub flex_sids: Vec<SrFlexSid>,
+    /// The flexible-algorithm attributes of every advertised link. Appended.
+    #[serde(default)]
+    pub link_attributes: Vec<SrLinkAttributes>,
+}
+
+/// The attributes a router advertises for one link (RFC 8920 ASLA of the
+/// flexible-algorithm application).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SrLinkAttributes {
+    /// The advertising router.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub router: Ipv4Addr,
+    /// The far end: the neighbor's router id on a point-to-point link; on a LAN
+    /// the DR (its address in `OSPFv2`, its router id in `OSPFv3`).
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub link_id: Ipv4Addr,
+    /// The near end: the local address (`OSPFv2`) or interface id (`OSPFv3`).
+    pub local: String,
+    /// Administrative groups (bit numbers).
+    pub admin_groups: Vec<u32>,
+    /// TE metric.
+    pub te_metric: Option<u32>,
+    /// Minimum link delay, microseconds.
+    pub min_delay_us: Option<u32>,
+    /// Maximum link delay, microseconds.
+    pub max_delay_us: Option<u32>,
 }
 
 /// The algorithms one router supports.

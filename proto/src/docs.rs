@@ -917,6 +917,50 @@ InterfaceL3Urpf,
     InterfaceMacsecParent,
     /// `MacsecAttach.profile`
     InterfaceMacsecProfile,
+    /// `Config.stamp_profiles`
+    StampProfile,
+    /// `StampProfile.interval`
+    StampProfileInterval,
+    /// `StampProfile.measurement_interval`
+    StampProfileMeasurementInterval,
+    /// `StampProfile.advertise_interval`
+    StampProfileAdvertiseInterval,
+    /// `StampProfile.delay_threshold`
+    StampProfileDelayThreshold,
+    /// `StampProfile.loss_threshold`
+    StampProfileLossThreshold,
+    /// `StampProfile.port`
+    StampProfilePort,
+    /// `StampProfile.dscp`
+    StampProfileDscp,
+    /// `StampProfile.auth_key` and `StampReflector.auth_key`
+    StampAuthKey,
+    /// `StampProfile.advertise_threshold`
+    StampProfileAdvertiseThreshold,
+    /// `StampProfile.advertise_minimum_change`
+    StampProfileAdvertiseMinimumChange,
+    /// `StampProfile.accelerated_threshold`
+    StampProfileAcceleratedThreshold,
+    /// `StampProfile.hold_time`
+    StampProfileHoldTime,
+    /// `Config.stamp_sessions`
+    StampSession,
+    /// `StampSession.interface`
+    StampSessionInterface,
+    /// `StampSession.routing_table`
+    StampSessionRoutingTable,
+    /// `StampSession.destination`
+    StampSessionDestination,
+    /// `StampSession.profile`
+    StampSessionProfile,
+    /// `Config.stamp_reflectors`
+    StampReflector,
+    /// `StampReflector.allow_from`
+    StampReflectorAllowFrom,
+    /// `StampReflector.port`
+    StampReflectorPort,
+    /// `OspfProfile.delay_measurement`, and the same field of the other IGP profiles
+    IgpProfileDelayMeasurement,
     /// `SwitchingProfile.mac_limit`
     SwitchingProfileMacLimit,
     /// `SwitchingProfile.mac_limit_action`

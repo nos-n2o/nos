@@ -346,6 +346,14 @@ pub struct OspfProfile {
     #[cli(topic = OspfProfileDelay)]
     pub delay: Option<u32>,
 
+    /// Advertise the delay that the `stamp-session` of each link measures
+    /// instead of `delay`. `delay` is still used before the first result and
+    /// after the measurement stops.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = IgpProfileDelayMeasurement, words = "delay-measurement enable", alias = "delay-measurement")]
+    pub delay_measurement: bool,
+
     /// Shared risk link groups of the links of this profile: a TI-LFA repair
     /// avoids every local link that shares a group with the protected one.
     /// Local to this router, never advertised.
@@ -492,6 +500,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            delay_measurement: false,
             srlg: Vec::new(),
         }
     }
@@ -696,6 +705,7 @@ mod tests {
             admin_groups: Vec::new(),
             te_metric: None,
             delay: None,
+            delay_measurement: false,
             srlg: Vec::new(),
         }
     }

@@ -144,6 +144,12 @@ pub struct ConfigDiff {
     pub qos_profiles: Vec<SectionDiff>,
     /// MACsec profile changes.
     pub macsec_profiles: Vec<SectionDiff>,
+    /// STAMP profile changes.
+    pub stamp_profiles: Vec<SectionDiff>,
+    /// STAMP session changes.
+    pub stamp_sessions: Vec<SectionDiff>,
+    /// STAMP reflector changes.
+    pub stamp_reflectors: Vec<SectionDiff>,
     /// IS-IS instance changes.
     pub isis_instances: Vec<SectionDiff>,
     /// IS-IS profile changes.
@@ -195,6 +201,9 @@ impl ConfigDiff {
             && self.mirror_sessions.is_empty()
             && self.qos_profiles.is_empty()
             && self.macsec_profiles.is_empty()
+            && self.stamp_profiles.is_empty()
+            && self.stamp_sessions.is_empty()
+            && self.stamp_reflectors.is_empty()
             && self.isis_instances.is_empty()
             && self.isis_profiles.is_empty()
             && self.anycast_gateway_mac.is_none()
@@ -392,6 +401,21 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            stamp_profiles: if scopes.contains(&DiffScope::StampProfiles) {
+                self.stamp_profiles.clone()
+            } else {
+                Vec::new()
+            },
+            stamp_sessions: if scopes.contains(&DiffScope::StampSessions) {
+                self.stamp_sessions.clone()
+            } else {
+                Vec::new()
+            },
+            stamp_reflectors: if scopes.contains(&DiffScope::StampReflectors) {
+                self.stamp_reflectors.clone()
+            } else {
+                Vec::new()
+            },
             isis_instances: if scopes.contains(&DiffScope::IsisInstances) {
                 self.isis_instances.clone()
             } else {
@@ -509,6 +533,12 @@ pub enum DiffScope {
     Timezone,
     /// The sflow section (#1800). Appended.
     Sflow,
+    /// STAMP profiles (#2065). Appended.
+    StampProfiles,
+    /// STAMP sessions. Appended.
+    StampSessions,
+    /// STAMP reflectors. Appended.
+    StampReflectors,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -607,7 +637,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 41] = [
+        let setters: [Set; 44] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -644,6 +674,9 @@ mod tests {
             |d, _, s| d.mirror_sessions.push(s),
             |d, _, s| d.qos_profiles.push(s),
             |d, _, s| d.macsec_profiles.push(s),
+            |d, _, s| d.stamp_profiles.push(s),
+            |d, _, s| d.stamp_sessions.push(s),
+            |d, _, s| d.stamp_reflectors.push(s),
             |d, _, s| d.isis_instances.push(s),
             |d, _, s| d.isis_profiles.push(s),
             |d, f, _| d.anycast_gateway_mac = Some(f),

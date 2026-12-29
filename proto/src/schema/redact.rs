@@ -28,6 +28,8 @@ struct Visible {
     aaa: bool,
     /// MACsec CAKs (`MacsecProfile.cak_ref`).
     macsec: bool,
+    /// STAMP keys (`auth_key` of the profiles and reflectors).
+    stamp: bool,
 }
 
 fn visible(role: Role) -> Visible {
@@ -42,6 +44,7 @@ fn visible(role: Role) -> Visible {
         ssh_host_key: false,
         aaa: false,
         macsec: false,
+        stamp: false,
     };
     match role {
         Role::User | Role::Restd => Visible {
@@ -92,6 +95,11 @@ fn visible(role: Role) -> Visible {
         // The CAK of each macsec-profile (#1847).
         Role::Macsecd => Visible {
             macsec: true,
+            ..none
+        },
+        // The HMAC keys of the STAMP profiles and reflectors (#2065).
+        Role::Stampd => Visible {
+            stamp: true,
             ..none
         },
         Role::Isisd => Visible {
@@ -227,6 +235,18 @@ impl Config {
                     .filter_map(|p| p.cak_ref.clone()),
             );
         }
+        if v.stamp {
+            keep.extend(
+                self.stamp_profiles
+                    .iter()
+                    .filter_map(|p| p.auth_key.clone()),
+            );
+            keep.extend(
+                self.stamp_reflectors
+                    .iter()
+                    .filter_map(|r| r.auth_key.clone()),
+            );
+        }
         if v.ssh_host_key {
             keep.insert(super::SSH_HOST_KEY_LABEL.to_string());
         }
@@ -244,7 +264,9 @@ mod tests {
         RpkiCache, User,
     };
 
-    const SENTINELS: [&str; 11] = [
+    const SENTINELS: [&str; 13] = [
+        "SECRET-stamp-sender",
+        "SECRET-stamp-reflector",
         "SECRET-macsec",
         "SECRET-radius",
         "SECRET-ssh-host-key",
@@ -285,12 +307,22 @@ mod tests {
             "ssh-host-key",
             "radius",
             "macsec",
+            "stamp-sender",
+            "stamp-reflector",
         ]
         .map(key)
         .to_vec();
         c.macsec_profiles = vec![crate::schema::MacsecProfile {
             name: "m".into(),
             cak_ref: Some("macsec".into()),
+            ..Default::default()
+        }];
+        c.stamp_profiles = vec![crate::schema::StampProfile {
+            auth_key: Some("stamp-sender".into()),
+            ..Default::default()
+        }];
+        c.stamp_reflectors = vec![crate::schema::StampReflector {
+            auth_key: Some("stamp-reflector".into()),
             ..Default::default()
         }];
         c.users = vec![User {
@@ -443,6 +475,7 @@ mod tests {
                 | Role::Sflowd
                 | Role::Qosd => vec![],
                 Role::Macsecd => vec!["SECRET-macsec"],
+                Role::Stampd => vec!["SECRET-stamp-sender", "SECRET-stamp-reflector"],
                 Role::Isisd => vec!["SECRET-isis-area", "SECRET-isis-hello", "SECRET-bfd"],
                 Role::Sshd => vec!["SECRET-ssh-host-key"],
             };

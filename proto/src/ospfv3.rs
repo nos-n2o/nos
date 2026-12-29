@@ -291,6 +291,9 @@ pub struct Ospfv3SrSummary {
     /// The `SRv6` capabilities, locators and SIDs (RFC 9513). Appended.
     #[serde(default)]
     pub srv6: crate::Srv6Summary,
+    /// The flexible-algorithm attributes of every advertised link. Appended.
+    #[serde(default)]
+    pub link_attributes: Vec<crate::ospf::SrLinkAttributes>,
 }
 
 /// A Prefix-SID (RFC 8666 §5) a router advertises for one IPv6 prefix.

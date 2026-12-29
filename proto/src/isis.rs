@@ -340,6 +340,31 @@ pub struct IsisSrSummary {
     /// The `SRv6` capabilities, locators and SIDs (RFC 9352). Appended.
     #[serde(default)]
     pub srv6: crate::Srv6Summary,
+    /// The flexible-algorithm attributes of every advertised link. Appended.
+    #[serde(default)]
+    pub link_attributes: Vec<IsisLinkAttributes>,
+}
+
+/// The attributes a router advertises for one link (RFC 8919 ASLA of the
+/// flexible-algorithm application).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsisLinkAttributes {
+    /// The advertising router's system ID.
+    pub system_id: String,
+    /// The level of the LSP that carried it.
+    pub level: IsisLevel,
+    /// The far end: a system ID, or the pseudonode of a LAN, with its number.
+    pub neighbor: String,
+    /// Administrative groups (bit numbers).
+    pub admin_groups: Vec<u32>,
+    /// TE metric.
+    pub te_metric: Option<u32>,
+    /// Minimum link delay, microseconds.
+    pub min_delay_us: Option<u32>,
+    /// Maximum link delay, microseconds.
+    pub max_delay_us: Option<u32>,
 }
 
 /// The algorithms one router takes part in (RFC 8667 section 3.2).
