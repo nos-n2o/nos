@@ -1,4 +1,4 @@
-//! Raw-libc UDP FFI for `nos-bfd`: `recvmsg`/`sendmsg` with TTL and `IP_PKTINFO` ancillary
+//! Raw-libc UDP FFI for `nos-bfd` and `nos-stamp`: `recvmsg`/`sendmsg` with TTL and `IP_PKTINFO` ancillary
 //! data, `setsockopt`, `if_nametoindex`. std and socket2 expose none of these. A leaf
 //! crate with no NOS dependencies (like `nos-l2-socket`): every `unsafe` block lives here.
 
@@ -11,6 +11,7 @@ use std::ffi::CString;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::RawFd;
+use std::time::Duration;
 
 use socket2::SockAddr;
 
@@ -88,6 +89,43 @@ unsafe fn pktinfo(c: *const libc::cmsghdr) -> Option<(IpAddr, u32)> {
     }
 }
 
+/// The TTL or hop limit of an `IP_TTL`/`IPV6_HOPLIMIT` cmsg.
+///
+/// # Safety
+/// `c` must point to a valid cmsg header inside a received message.
+unsafe fn ttl_of(c: *const libc::cmsghdr) -> Option<u8> {
+    // SAFETY: the caller's contract; the data of both types is an int.
+    unsafe {
+        let h = &*c;
+        let is_ttl = (h.cmsg_level == libc::IPPROTO_IP && h.cmsg_type == libc::IP_TTL)
+            || (h.cmsg_level == libc::IPPROTO_IPV6 && h.cmsg_type == libc::IPV6_HOPLIMIT);
+        if !is_ttl {
+            return None;
+        }
+        let v = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>());
+        u8::try_from(v).ok()
+    }
+}
+
+/// The kernel receive time (since the epoch) of an `SCM_TIMESTAMPNS` cmsg.
+///
+/// # Safety
+/// `c` must point to a valid cmsg header inside a received message.
+unsafe fn received_of(c: *const libc::cmsghdr) -> Option<Duration> {
+    // SAFETY: the caller's contract; the data is a timespec.
+    unsafe {
+        let h = &*c;
+        if h.cmsg_level != libc::SOL_SOCKET || h.cmsg_type != libc::SCM_TIMESTAMPNS {
+            return None;
+        }
+        let t = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::timespec>());
+        Some(Duration::new(
+            u64::try_from(t.tv_sec).ok()?,
+            u32::try_from(t.tv_nsec).ok()?,
+        ))
+    }
+}
+
 pub fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Datagram> {
     // SAFETY: every pointer handed to recvmsg points into locals that live to
     // the end of the function; the cmsg walk stays inside `msg_controllen`.
@@ -118,16 +156,10 @@ pub fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Datagram> {
         let (mut dst, mut ifindex) = (None, 0);
         let mut c = libc::CMSG_FIRSTHDR(&raw const msg);
         while !c.is_null() {
-            let h = &*c;
             if let Some((a, i)) = pktinfo(c) {
                 (dst, ifindex) = (Some(a), i);
             }
-            let is_ttl = (h.cmsg_level == libc::IPPROTO_IP && h.cmsg_type == libc::IP_TTL)
-                || (h.cmsg_level == libc::IPPROTO_IPV6 && h.cmsg_type == libc::IPV6_HOPLIMIT);
-            if is_ttl {
-                let v = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>());
-                ttl = u8::try_from(v).ok();
-            }
+            ttl = ttl.or(ttl_of(c));
             c = libc::CMSG_NXTHDR(&raw const msg, c);
         }
         Ok(Datagram {
@@ -141,12 +173,16 @@ pub fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Datagram> {
 }
 
 /// One datagram for the reflector: who sent it, which of our addresses it
-/// was sent to (`IP_PKTINFO`), and the raw sender address to answer to.
+/// was sent to (`IP_PKTINFO`), and the raw sender address to answer to. `ttl`
+/// needs `IP_RECVTTL`/`IPV6_RECVHOPLIMIT`, `received` (the kernel's receive
+/// time since the epoch) needs `SO_TIMESTAMPNS`.
 pub struct Probe {
     pub src: SocketAddr,
     pub dst: IpAddr,
     pub name: SockAddr,
     pub len: usize,
+    pub ttl: Option<u8>,
+    pub received: Option<Duration>,
 }
 
 pub fn recv_probe(fd: RawFd, buf: &mut [u8]) -> io::Result<Probe> {
@@ -180,11 +216,14 @@ pub fn recv_probe(fd: RawFd, buf: &mut [u8]) -> io::Result<Probe> {
         } else {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED)
         };
+        let (mut ttl, mut received) = (None, None);
         let mut c = libc::CMSG_FIRSTHDR(&raw const msg);
         while !c.is_null() {
             if let Some((a, _)) = pktinfo(c) {
                 dst = a;
             }
+            ttl = ttl.or(ttl_of(c));
+            received = received.or(received_of(c));
             c = libc::CMSG_NXTHDR(&raw const msg, c);
         }
         Ok(Probe {
@@ -192,6 +231,8 @@ pub fn recv_probe(fd: RawFd, buf: &mut [u8]) -> io::Result<Probe> {
             dst,
             name,
             len: usize::try_from(n).unwrap_or(0),
+            ttl,
+            received,
         })
     }
 }

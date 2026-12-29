@@ -68,6 +68,20 @@ fn roundtrip(v6: bool) {
     let p = recv_probe(fd, &mut buf).unwrap();
     assert_eq!((p.len, p.dst, p.src.ip()), (3, src, src));
     assert_eq!(p.name.as_socket(), Some(p.src));
+    assert_eq!((p.ttl, p.received), (Some(77), None));
+
+    // The kernel's receive time, once asked for: between two clock reads.
+    set_int(fd, libc::SOL_SOCKET, libc::SO_TIMESTAMPNS, 1).unwrap();
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+    };
+    let before = now();
+    send_from(tx.as_raw_fd(), &dst, Some(src), b"t").unwrap();
+    let p = recv_probe(fd, &mut buf).unwrap();
+    let at = p.received.unwrap();
+    assert!(before <= at && at <= now(), "{before:?} {at:?}");
 }
 
 #[test]
