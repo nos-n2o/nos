@@ -294,6 +294,17 @@ pub async fn stamp(w: &mut World) -> anyhow::Result<()> {
             "the IPv6 session of the routing table: {s}"
         );
     }
+    for r in [a, b] {
+        // The first interval of a new link has the ARP and ND waits in it.
+        r.wait_state("/v1/stamp/sessions", 60, |v| {
+            v.as_array().is_some_and(|s| {
+                s.len() == 2
+                    && s.iter()
+                        .all(|s| s["state"] == "Up" && s["delay_threshold_exceeded"] == false)
+            })
+        })
+        .await?;
+    }
     assert_sandbox(w, "nos-stampd", 1, Some(CAP_EFF_NET_BIND)).await?;
 
     log("20 ms on router-a's egress: 10 ms at both ends, an alarm, and in every IGP");
