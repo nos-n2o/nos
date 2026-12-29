@@ -505,6 +505,11 @@ mod tests {
             c.stamp_sessions.push(twin);
         });
         assert!(got.contains("already has a stamp-session"), "{got}");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "validates 257 sessions: 15 minutes under Miri")]
+    fn the_number_of_sessions_is_limited() {
         let got = errors(|c| {
             c.stamp_sessions = (0..=STAMP_MAX_SESSIONS)
                 .map(|i| StampSession {
