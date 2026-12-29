@@ -4044,3 +4044,43 @@ async fn route_filter_summary_and_table_list() {
     let (s, _) = send(&f.app, Method::GET, &format!("{path}?table=nope"), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn show_stamp_serves_the_sessions_and_the_reflector() {
+    use nos_proto::{StampEvent, StampReflectorStatus, StampRequest};
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("stamp.sock");
+    serve(&sock, ("stampd", ""), |req: StampRequest| match req {
+        StampRequest::GetSessions => StampEvent::Sessions(vec![]),
+        StampRequest::GetReflector => StampEvent::Reflector(vec![StampReflectorStatus {
+            routing_table: "rt1".into(),
+            family: "ipv4".into(),
+            port: 862,
+            listening: true,
+            authenticated: false,
+            received: 2,
+            reflected: 1,
+            dropped_source: 1,
+            dropped_loop: 0,
+            dropped_rate: 0,
+            dropped_auth: 0,
+            dropped_malformed: 0,
+        }]),
+        StampRequest::WatchLinkDelay => panic!("REST never watches"),
+    });
+    let f = fixture(vec![(ServiceRef::Stamp, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/stamp/sessions", None).await;
+    assert_eq!((s, v), (StatusCode::OK, serde_json::json!([])));
+    let (s, v) = send(&f.app, Method::GET, "/v1/stamp/reflector", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (&v[0]["port"], &v[0]["reflected"]),
+        (&862.into(), &1.into())
+    );
+
+    let none = fixture(vec![]).await;
+    for path in ["/v1/stamp/sessions", "/v1/stamp/reflector"] {
+        let (s, _) = send(&none.app, Method::GET, path, None).await;
+        assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    }
+}

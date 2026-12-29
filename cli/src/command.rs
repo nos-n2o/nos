@@ -105,6 +105,12 @@ pub enum Command {
     ShowMacsec {
         interface: Option<String>,
     },
+    /// `show stamp sessions [<name>]` (#2065).
+    ShowStampSessions {
+        name: Option<String>,
+    },
+    /// `show stamp reflector` (#2065).
+    ShowStampReflector,
     /// `show dhcp-relay` (#1743).
     ShowDhcpRelay,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
