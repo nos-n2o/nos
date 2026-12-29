@@ -68,18 +68,18 @@ impl Tasks {
                 Place::Table(_) => None,
             })
             .collect();
-        for spec in &want {
-            if self.sessions.contains_key(&spec.name) {
-                continue;
-            }
-            let session = Session::new(spec.clone(), Instant::now());
-            self.shared.add(&session);
+        let new: Vec<Session> = want
+            .iter()
+            .filter(|s| !self.sessions.contains_key(&s.name))
+            .map(|s| Session::new(s.clone(), Instant::now()))
+            .collect();
+        self.shared.set(&new, &names, &links);
+        for session in new {
+            let spec = session.spec().clone();
             let run = socket::run_session(session, self.watchdog.clone(), self.shared.clone());
             self.sessions
-                .insert(spec.name.clone(), (spec.clone(), tokio::spawn(run)));
+                .insert(spec.name.clone(), (spec, tokio::spawn(run)));
         }
-        // Last: the first snapshot for the IGPs has every session.
-        self.shared.keep(&names, &links);
 
         let want = reflector::Spec::all(cfg);
         self.reflectors.retain(|_, (r, h)| {
@@ -247,6 +247,80 @@ mod tests {
         assert_eq!(shared.delays().borrow().as_ref().unwrap().len(), 0);
     }
 
+    /// A watcher that waits since before the first config gets every link at once:
+    /// a link that is missing in the snapshot loses its held value in the IGPs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_first_snapshot_has_every_link() {
+        let mut c = config();
+        c.stamp_sessions = (0..200)
+            .map(|i| StampSession {
+                name: format!("s{i}"),
+                interface: Some(format!("eth{i}.0")),
+                ..c.stamp_sessions[0].clone()
+            })
+            .collect();
+        for _ in 0..10 {
+            let shared = Shared::default();
+            let mut rx = shared.delays();
+            let first = std::thread::spawn(move || loop {
+                if let Some(m) = &*rx.borrow_and_update() {
+                    return m.len();
+                }
+            });
+            let mut t = Tasks::new("/nonexistent".into(), shared);
+            t.apply(&c);
+            assert_eq!(first.join().unwrap(), 200);
+        }
+    }
+
+    /// The scheduled end of an interval counts, not the moment when it is handled:
+    /// here the real clock stands still.
+    #[tokio::test(start_paused = true)]
+    async fn the_damping_runs_on_the_scheduled_instants() {
+        let spec = Spec::all(&config()).remove(0);
+        assert_eq!(spec.profile.effective_hold_time(), 120);
+        let shared = Shared::default();
+        let session = Session::new(spec, tokio::time::Instant::now().into_std());
+        shared.set(std::slice::from_ref(&session), &["link"], &["eth9.0"]);
+        let run = socket::run_session(session, "/nonexistent".into(), shared.clone());
+        let task = tokio::spawn(run);
+        let state = || shared.delays().borrow().as_ref().unwrap()["eth9.0"].state;
+        tokio::time::sleep(Duration::from_millis(119_900)).await;
+        assert_eq!(state(), nos_proto::LinkDelayState::Pending);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(state(), nos_proto::LinkDelayState::Lost);
+        task.abort();
+    }
+
+    /// The source address is chosen when the socket opens, so a session that gets
+    /// no answer opens a new one.
+    #[tokio::test]
+    async fn a_session_without_answers_opens_a_new_socket() {
+        let far = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut spec = Spec::all(&config()).remove(0);
+        spec.place = Place::Link("lo.0".into());
+        spec.destination = "127.0.0.1".parse().unwrap();
+        spec.profile.port = far.local_addr().unwrap().port();
+        spec.profile.interval = 100;
+        spec.profile.measurement_interval = 1;
+        let shared = Shared::default();
+        let session = Session::new(spec, Instant::now());
+        shared.set(std::slice::from_ref(&session), &["link"], &["lo.0"]);
+        let task = tokio::spawn(socket::run_session(
+            session,
+            "/nonexistent".into(),
+            shared.clone(),
+        ));
+        let mut buf = [0; 100];
+        let (_, first) = far.recv_from(&mut buf).await.unwrap();
+        let other = async { while far.recv_from(&mut buf).await.unwrap().1 == first {} };
+        tokio::time::timeout(Duration::from_secs(15), other)
+            .await
+            .expect("still the first socket");
+        assert_eq!(shared.sessions()[0].state, StampSessionState::Down);
+        task.abort();
+    }
+
     #[tokio::test]
     async fn the_config_is_followed() {
         let f = Fakes::start(&[Fake::Configd(config())]);
@@ -318,7 +392,7 @@ mod tests {
                 },
                 Instant::now(),
             );
-            shared.add(&session);
+            shared.set(std::slice::from_ref(&session), &["s"], &["lo.0"]);
             let ask = tokio::spawn(socket::run_session(
                 session,
                 "/nonexistent".into(),

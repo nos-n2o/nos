@@ -216,18 +216,12 @@ mod tests {
         assert!(early.is_err(), "{early:?}");
 
         let mut s = session("eth1.0");
-        shared.keep(&["eth1.0"], &["eth1.0"]);
-        shared.add(&s);
-        // The first snapshot is empty or has the link, then they agree.
-        let mut got = Vec::new();
-        while got.is_empty() {
-            match next(&mut w).await {
-                Some(StampEvent::LinkDelays(l)) => got = l,
-                Some(StampEvent::LinkDelay(d)) => got = vec![d],
-                e => panic!("{e:?}"),
-            }
-        }
-        assert_eq!(got[0].state, LinkDelayState::Pending);
+        let one = ["eth1.0"];
+        shared.set(std::slice::from_ref(&s), &one, &one);
+        let Some(StampEvent::LinkDelays(got)) = next(&mut w).await else {
+            panic!("no snapshot")
+        };
+        assert_eq!(got, [s.link_delay().unwrap()]);
 
         // The hold time ends without a result.
         s.close_interval(Instant::now() + Duration::from_secs(3600));
@@ -250,12 +244,13 @@ mod tests {
         assert_eq!(next(&mut c).await, Some(StampEvent::Reflector(vec![])));
 
         // A deleted session: the link is lost, and a late update is ignored.
-        shared.add(&session("eth2.0"));
+        let two = ["eth1.0", "eth2.0"];
+        shared.set(&[session("eth2.0")], &two, &two);
         let Some(StampEvent::LinkDelay(d)) = next(&mut w).await else {
             panic!("no change")
         };
         assert_eq!(&d.interface[..], "eth2.0");
-        shared.keep(&["eth1.0"], &["eth1.0"]);
+        shared.set(&[], &one, &one);
         shared.update(&session("eth2.0"));
         let Some(StampEvent::LinkDelay(d)) = next(&mut w).await else {
             panic!("no change")

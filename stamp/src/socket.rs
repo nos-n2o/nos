@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use nos_bfd_socket::{ifindex, recv_probe, send_from, set_int, Probe};
 use nos_daemon::vrf::vrf_device;
-use nos_proto::LinkDelayState;
+use nos_proto::{LinkDelayState, StampSessionState};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
@@ -27,7 +27,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, info, warn};
 
 use crate::reflector::Reflector;
-use crate::session::{Clock, Note, Place, Session, Spec};
+use crate::session::{source_ok, Clock, Note, Place, Session, Spec};
 use crate::shared::Shared;
 
 /// Between two attempts to open a socket, and between two checks of its device.
@@ -75,9 +75,8 @@ fn local(s: &Socket) -> io::Result<SocketAddr> {
 
 /// A connected sender socket on `device`. The source address is the one the
 /// kernel picks for the destination: from a wildcard socket in a VRF a packet
-/// could leave with the source 0.0.0.0, so it is bound explicitly. An IPv4
-/// connect also works on a device that has no address yet, with that source:
-/// an error here, the caller tries again.
+/// could leave with the source 0.0.0.0, so it is bound explicitly. An address
+/// that the far end drops ([`source_ok`]) is an error: the caller tries again.
 fn sender(device: &str, spec: &Spec) -> io::Result<UdpSocket> {
     let port = spec.profile.port;
     let to: SocketAddr = match spec.destination {
@@ -94,7 +93,7 @@ fn sender(device: &str, spec: &Spec) -> io::Result<UdpSocket> {
     let probe = open(device, to.is_ipv6(), spec.profile.dscp)?;
     probe.connect(&to.into())?;
     let mut from = local(&probe)?;
-    if from.ip().is_unspecified() {
+    if !source_ok(from.ip(), spec.destination) {
         return Err(io::ErrorKind::AddrNotAvailable.into());
     }
     from.set_port(0); // the kernel picks a random one
@@ -209,9 +208,16 @@ pub async fn run_session(mut session: Session, watchdog: PathBuf, shared: Shared
                     open = None;
                 }
             },
-            _ = close.tick() => {
-                let notes = session.close_interval(Instant::now());
+            // The scheduled instant: the moment of the handling has jitter, and the
+            // damping would skip an interval that looks a little too short.
+            end = close.tick() => {
+                let notes = session.close_interval(end.into_std());
                 log_notes(&session, notes);
+                // The address of the interface can be another one now: the next
+                // socket gets a new source.
+                if session.status().state == StampSessionState::Down {
+                    open = None;
+                }
             }
             _ = probe.tick() => {
                 if open.as_ref().is_some_and(|o| ifindex(&o.device) != o.index) {
@@ -221,7 +227,7 @@ pub async fn run_session(mut session: Session, watchdog: PathBuf, shared: Shared
                     tried = Some(Instant::now());
                     match open_session(&watchdog, &spec).await {
                         Ok(o) => {
-                            info!(session = %spec.name, destination = %spec.destination, device = %o.device, "stamp session socket opened");
+                            debug!(session = %spec.name, destination = %spec.destination, device = %o.device, "stamp session socket opened");
                             open = Some(o);
                         }
                         Err(e) => debug!(session = %spec.name, error = %e, "stamp session socket not opened"),

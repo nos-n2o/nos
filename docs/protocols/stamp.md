@@ -110,6 +110,8 @@ Each change floods the network and starts an SPF run on every router. So `nos-st
 - Delay = (round trip - time inside the reflector) / 2. The clocks of the two routers do not have to agree.
 - The kernel stamps the received packets. The transmit time is read just before the send, so the queue of the outgoing interface is part of the delay.
 - A probe without an answer after 3 s is lost.
+- The source address is chosen when the session starts, and again after each measurement interval without an answer. So a changed address is used at the latest one measurement interval after the state is `Down`.
+- An IPv6 session to a global address waits until the interface has a global address: it never sends from a link-local one.
 - A result is not used if the clock of the router stepped while the probe was out, or if the times are impossible (`discarded`).
 
 ## Protect the reflector
@@ -128,6 +130,7 @@ Each change floods the network and starts an SPF run on every router. So `nos-st
 - The first interval after a link comes up has the ARP or neighbour discovery wait in it: its average and maximum can be large, and the delay alarm can go on for one interval. The minimum is good.
 - Loss is round-trip loss: it does not say which direction lost the packet.
 - One delay per interface. On a LAN it is the delay to the one neighbour that is configured.
+- No link session on a port aggregate (`bond0.0`): OSPFv2, OSPFv3 and IS-IS do not run on its subinterfaces. Use a `routing-table` session to measure through it.
 - No session on a VLAN interface of a broadcast domain, no measurement of one member of a port aggregate, of a label stack or of an SRv6 path.
 - The IGP does not send the anomalous (A) bit, the average delay, the delay variation or the loss (RFC 7471, RFC 8570).
 - A new delay moves the paths of a delay algorithm. Short loops are possible while the routers converge.

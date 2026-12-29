@@ -104,6 +104,15 @@ impl Spec {
     }
 }
 
+/// Whether probes to `to` can leave from `from`, the source that the kernel picked.
+/// It picks no address on an IPv4 device without one, and the link-local address
+/// while the global one is tentative (DAD): the far end drops both.
+#[must_use]
+pub fn source_ok(from: IpAddr, to: IpAddr) -> bool {
+    let link_local = |a| matches!(a, IpAddr::V6(a) if a.is_unicast_link_local());
+    !from.is_unspecified() && (link_local(to) || !link_local(from))
+}
+
 /// What a closed measurement interval changed, for the log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
@@ -577,6 +586,22 @@ mod tests {
         assert_eq!((b.s.status().lost, b.s.status().last), (0, None));
         b.s.probe(b.now).unwrap();
         assert_eq!(b.s.status().blocked, "");
+    }
+
+    #[test]
+    fn a_source_that_the_reflector_drops_is_refused() {
+        for (from, to, ok) in [
+            ("10.0.0.1", "10.0.0.2", true),
+            ("0.0.0.0", "10.0.0.2", false),
+            ("169.254.0.1", "10.0.0.2", true),
+            ("2001:db8::1", "2001:db8::2", true),
+            ("::", "2001:db8::2", false),
+            ("fe80::1", "2001:db8::2", false),
+            ("fe80::1", "fe80::2", true),
+        ] {
+            let got = source_ok(from.parse().unwrap(), to.parse().unwrap());
+            assert_eq!(got, ok, "{from} to {to}");
+        }
     }
 
     #[test]

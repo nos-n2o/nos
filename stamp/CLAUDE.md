@@ -12,7 +12,9 @@
 
 - All damping is here. The IGPs put the value into the LSA or LSP as it is (`nos_daemon::stamp_client`).
 - `Damping::on_interval` is the only place where the advertised value changes, at the end of a measurement interval. A change of the maximum alone never floods.
-- `LinkDelays` (the snapshot) goes out only after the first config: an empty one before it would remove every measured delay after a restart.
+- `LinkDelays` (the snapshot) goes out only after the first config, with every link in one step (`Shared::set`): a missing link loses its held delay in the IGPs.
+- `close_interval` gets the scheduled instant of the tick, not the clock: jitter makes the damping skip an interval.
+- The source address is fixed when the socket opens (`source_ok`); a `Down` interval opens a new socket.
 - Reflector: the answer has the size of the probe (at least 44 octets), `allow-from` is mandatory, a probe from the reflector port is dropped (loop), one rate limit for all sockets, the HMAC is checked after these. Keep that order.
 - No packet says its mode: a keyed side checks the HMAC first, an open side refuses a zero time stamp.
 - T1 and T3 are read last before the send; T2 and T4 are kernel stamps. Nothing slow between the T1 read and the send.
