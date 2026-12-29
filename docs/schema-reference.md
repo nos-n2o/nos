@@ -70,6 +70,8 @@ Developer reference for the config tree types in `proto/src/schema/`, organised 
 
 ## Admin keystore (`Config.admin`, #383)
 
+- `RpkiCache.tls: Option<RpkiTls { trust_anchor, fingerprint, server_name }>`: the RTR session over TLS; exactly one of the first two, `server_name` mandatory with `trust_anchor` (`logging::valid_tls_identity`, shared with syslog), exclusive with `auth`; `nos-config` parses the PEM and the name at commit. `RpkiCache.port` is optional: `effective_port()` is 323, or 324 with `tls`.
+- `BgpPeerGroup.aspa_reject_invalid: bool` needs a `role`.
 - `Admin { keys: Vec<AdminKey> }`, `AdminKey { label, secret }`: a label (1-64 characters, the object-name charset, unique) and a secret (1-80 bytes, `#[cli(secret)]`, never the text `<hidden>`). It is the one place a secret lives; other sections store only the label (BGP MD5/TCP-AO and RPKI cache auth do since #508; OSPF since #509 and `BfdAuth.key` since #510).
 - `Config.admin` is last in `Config` and `#[serde(default)]`: a `config.yaml` saved before it loads with no keys.
 - `AdminOp::SetKey` upserts, `DeleteKey` fails with `OpError::AdminKeyNotFound`. Both `Debug` impls print `<hidden>`.

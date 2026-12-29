@@ -79,7 +79,10 @@ fn what_we_prepend_ourselves_is_not_verified() {
     .unwrap();
     announce(&mut rib, peer, LEAF, &[65001, 65010], &prepend);
     let route = &rib.adj_rib_in[&addr(peer)][&prefix(LEAF)][0].1;
-    assert_eq!(route.as_path.flat(), vec![65001, 65001, 65009, 65001, 65010]);
+    assert_eq!(
+        route.as_path.flat(),
+        vec![65001, 65001, 65009, 65001, 65010]
+    );
     assert_eq!((route.added_hops, route.aspa_state), (3, Some(Valid)));
     // Verified again from the held route, which has our ASNs in front.
     rib.apply_rpki(aspas(&[(65010, &[65002]), (65001, &[65555])]));
@@ -132,13 +135,7 @@ fn not_evaluated_to_unknown_is_no_change() {
     let mut rib = new_rib(65000);
     let peer = "10.0.0.1";
     let _rx = role_peer(&mut rib, peer, 65001, Some(Provider));
-    announce(
-        &mut rib,
-        peer,
-        LEAF,
-        &[65001, 65020],
-        &nos_rpl::ACCEPT_ALL,
-    );
+    announce(&mut rib, peer, LEAF, &[65001, 65020], &nos_rpl::ACCEPT_ALL);
     let data = aspas(&[(65010, &[65001])]);
     let delta = data.delta(rib.rpki());
     assert_eq!(delta.aspas, Changed::Everything);
@@ -190,7 +187,10 @@ fn reject_invalid_holds_the_route_but_does_not_use_it() {
     }
     let listed = rib.routes();
     assert_eq!(listed.len(), 1, "still listed");
-    assert_eq!((listed[0].aspa_state, listed[0].best), (Some(Invalid), false));
+    assert_eq!(
+        (listed[0].aspa_state, listed[0].best),
+        (Some(Invalid), false)
+    );
     assert_eq!(rib.accepted_prefixes(addr(leaker)), [1, 0, 0]);
 
     // The good path is taken, although longer.
@@ -236,7 +236,10 @@ fn a_policy_sees_the_state_and_a_retained_route_is_judged_again() {
     let mut pass = rib
         .begin_revalidation(addr(peer), policy.clone().into(), &delta)
         .unwrap();
-    assert_eq!(rib.reevaluate_chunk(&mut pass, 100), super::ChunkOutcome::Done);
+    assert_eq!(
+        rib.reevaluate_chunk(&mut pass, 100),
+        super::ChunkOutcome::Done
+    );
     assert_eq!(pass.families()[0].retained, 1, "only the affected prefix");
     assert_eq!(rib.accepted_prefixes(addr(peer)), [2, 0, 0]);
     assert_eq!(state(&rib, peer, LEAF), Some(Valid));
@@ -268,7 +271,11 @@ fn a_changed_vrp_touches_only_what_it_covers() {
     assert!(!d.vrps.touches_prefix(prefix("1.1.0.0/16")));
     assert!(!d.vrps.touches_prefix(prefix("2.0.0.0/7")), "not covered");
     assert!(!d.aspas.any());
-    d.merge(old.delta(&vrps(&[("1.0.0.0/8", 1), ("2.0.0.0/8", 2), ("9.0.0.0/8", 1)])));
+    d.merge(old.delta(&vrps(&[
+        ("1.0.0.0/8", 1),
+        ("2.0.0.0/8", 2),
+        ("9.0.0.0/8", 1),
+    ])));
     assert_eq!(
         d.vrps,
         Changed::These(vec![
@@ -282,5 +289,87 @@ fn a_changed_vrp_touches_only_what_it_covers() {
     let many: Vec<String> = (10..30).map(|i| format!("{i}.0.0.0/8")).collect();
     let mut list: Vec<(&str, u32)> = many.iter().map(|p| (p.as_str(), 1)).collect();
     list.push(("1.0.0.0/8", 1));
-    assert_eq!(vrps(&list).delta(&old).vrps, Changed::Everything, "too many");
+    assert_eq!(
+        vrps(&list).delta(&old).vrps,
+        Changed::Everything,
+        "too many"
+    );
+}
+
+/// A measurement, not a check: `make cargo ARGS='test --release -p nos-bgp
+/// --lib one_changed_record_cost -- --ignored --nocapture'`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn one_changed_record_cost() {
+    const PREFIXES: u32 = 1_000_000;
+    const PER_PATH: u32 = 5;
+    let mut rib = new_rib(65000);
+    let accept = &nos_rpl::ACCEPT_ALL;
+    let mut table = AspaTable::default();
+    for origin in 0..PREFIXES / PER_PATH {
+        table.announce(100_000 + origin, [64_512 + origin % 500][..].into());
+    }
+    let mut data = RpkiData {
+        aspas: Arc::new(table),
+        ..Default::default()
+    };
+    rib.apply_rpki(data.clone());
+    let peers = ["10.0.0.1", "10.0.0.2"];
+    for (peer, asn) in peers.into_iter().zip([65001, 65002]) {
+        let _ = role_peer(&mut rib, peer, asn, Some(Customer));
+        for origin in 0..PREFIXES / PER_PATH {
+            let mut u = ebgp_update(
+                vec![],
+                vec![asn, 64_512 + origin % 500, 100_000 + origin],
+                peer,
+            );
+            u.nlri = (0..PER_PATH)
+                .map(|i| {
+                    let a = 0x0100_0000 + ((origin * PER_PATH + i) << 8);
+                    format!("{}/24", Ipv4Addr::from(a)).parse().unwrap()
+                })
+                .collect();
+            rib.handle_update(addr(peer), false, v4("192.0.2.1"), &u, accept);
+        }
+    }
+    let mut t = (*data.aspas).clone();
+    t.announce(100_007, [64_999][..].into());
+    let new = RpkiData {
+        aspas: Arc::new(t),
+        ..Default::default()
+    };
+    let started = std::time::Instant::now();
+    let delta = new.delta(&data);
+    println!(
+        "compare two tables of {}: {:?}",
+        new.aspas.len(),
+        started.elapsed()
+    );
+    rib.set_rpki(new.clone(), &delta);
+    for peer in peers {
+        let started = std::time::Instant::now();
+        let r = rib.revalidate_peer(addr(peer), &delta);
+        let scanned = started.elapsed();
+        rib.redecide(&r.touched);
+        println!(
+            "{peer}: {} prefixes, verified {}, touched {}: lock held {scanned:?}, re-decided in {:?}",
+            PREFIXES,
+            r.verified,
+            r.touched.len(),
+            started.elapsed() - scanned
+        );
+    }
+    data.aspas = Arc::default();
+    let started = std::time::Instant::now();
+    let verified = rib.apply_rpki(data);
+    println!(
+        "the table emptied: {verified} verified, {:?}",
+        started.elapsed()
+    );
+    let started = std::time::Instant::now();
+    let verified = rib.apply_rpki(new);
+    println!(
+        "the table filled: {verified} verified, {:?}",
+        started.elapsed()
+    );
 }

@@ -28,13 +28,7 @@ fn lettered(records: &[(&str, &str)]) -> AspaTable {
 /// 2026), which the draft cites in section 6.1.
 #[test]
 fn the_examples_the_draft_cites() {
-    let simple = lettered(&[
-        ("A", "CD"),
-        ("B", "E"),
-        ("C", "F"),
-        ("D", "FG"),
-        ("G", "0"),
-    ]);
+    let simple = lettered(&[("A", "CD"), ("B", "E"), ("C", "F"), ("D", "FG"), ("G", "0")]);
     let complex = lettered(&[
         ("H", "0"),
         ("K", "0"),
@@ -142,11 +136,7 @@ fn prepends_count_once_and_an_empty_path_is_invalid() {
 #[test]
 fn a_set_or_a_confederation_segment_is_invalid() {
     let t = table(&[(10, &[20])]);
-    for kind in [
-        SegKind::Set,
-        SegKind::ConfedSequence,
-        SegKind::ConfedSet,
-    ] {
+    for kind in [SegKind::Set, SegKind::ConfedSequence, SegKind::ConfedSet] {
         let mut p: AsPath = vec![20].into();
         p.push_segment(kind, &[10]);
         assert_eq!(verify(&p, 20, Provider, &t), Invalid, "{kind:?}");

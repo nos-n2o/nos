@@ -1552,7 +1552,10 @@ mod tests {
 
     #[test]
     fn aspa_reject_invalid_needs_a_role() {
-        for (role, ok) in [(None, false), (Some(crate::schema::BgpRole::Customer), true)] {
+        for (role, ok) in [
+            (None, false),
+            (Some(crate::schema::BgpRole::Customer), true),
+        ] {
             let mut inst = instance("r1", 65000);
             let mut g = group_with_flags("pg1", 65001, false, false);
             g.aspa_reject_invalid = true;

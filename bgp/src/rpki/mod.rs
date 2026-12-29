@@ -135,11 +135,8 @@ impl RpkiData {
             self.aspas.changed_since(&old.aspas)
         };
         RpkiDelta {
-            vrps: Changed::new(
-                vrps,
-                self.vrps.is_empty() != old.vrps.is_empty(),
-            )
-            .capped(VRP_PREFIXES_MAX),
+            vrps: Changed::new(vrps, self.vrps.is_empty() != old.vrps.is_empty())
+                .capped(VRP_PREFIXES_MAX),
             aspas: Changed::new(aspas, self.aspas.is_empty() != old.aspas.is_empty()),
         }
     }

@@ -726,8 +726,7 @@ async fn aspa_changes_apply_in_place() {
     let mut to_a = peer(A, B, 65001);
     to_a.role = Some(BgpRole::Provider);
     to_a.soft_reconfiguration_inbound = true;
-    to_a.import_policy =
-        policy("if this.bgp.aspa_state == aspa.invalid:\n    reject\naccept\n");
+    to_a.import_policy = policy("if this.bgp.aspa_state == aspa.invalid:\n    reject\naccept\n");
     let caches = [nos_proto::RpkiCache {
         address: cache_addr.ip(),
         port: Some(cache_addr.port()),

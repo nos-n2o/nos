@@ -580,28 +580,14 @@ impl Client {
         super::socket_addr(&self.caches[i])
     }
 
-    async fn connect(
-        &self,
-        i: usize,
-    ) -> io::Result<Either<TcpStream, nos_pki::outbound::Stream>> {
+    async fn connect(&self, i: usize) -> io::Result<Either<TcpStream, nos_pki::outbound::Stream>> {
         let addr = self.addr(i);
         let tcp = timeout(
             CONNECT_TIMEOUT,
-            tcp::connect(
-                addr,
-                None,
-                self.vrf.as_deref(),
-                self.auths.get(&addr),
-                None,
-            ),
+            tcp::connect(addr, None, self.vrf.as_deref(), self.auths.get(&addr), None),
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "connect timed out",
-            ))
-        })?;
+        .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out")))?;
         let Some(tls) = &self.caches[i].tls else {
             return Ok(Either::Left(tcp));
         };
@@ -813,9 +799,7 @@ impl Client {
                         if *code == ERR_UNSUPPORTED_VERSION || frame.version < version =>
                     {
                         warn!(cache = %addr, version, code, text = %text, "rpki cache refused the query");
-                        return version
-                            .checked_sub(1)
-                            .map_or(End::Closed, End::Downgrade);
+                        return version.checked_sub(1).map_or(End::Closed, End::Downgrade);
                     }
                     _ if frame.version < version => return End::Downgrade(frame.version),
                     _ => {}
@@ -929,8 +913,7 @@ impl Client {
                             .refuse(i, &mut writer, bad("an end of data for another session"))
                             .await;
                     }
-                    if version >= 2
-                        && intervals.is_some_and(|v| v.expire <= v.refresh.max(v.retry))
+                    if version >= 2 && intervals.is_some_and(|v| v.expire <= v.refresh.max(v.retry))
                     {
                         return self
                             .refuse(

@@ -120,7 +120,12 @@ impl BgpRib {
                     let key = (std::sync::Arc::as_ptr(&route.as_path), route.added_hops);
                     *seen.entry(key).or_insert_with(|| {
                         out.verified += 1;
-                        aspa_state(&self.rpki.aspas, aspa_peer, &route.as_path, route.added_hops)
+                        aspa_state(
+                            &self.rpki.aspas,
+                            aspa_peer,
+                            &route.as_path,
+                            route.added_hops,
+                        )
                     })
                 } else {
                     route.aspa_state

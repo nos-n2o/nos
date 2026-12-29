@@ -12,8 +12,8 @@ use crate::ast::{BinOp, Expr, ExprKind, ExtKind, Policy, Postfix, Stmt, StmtKind
 use crate::schema::{self, FieldInfo, FieldType};
 use crate::symbols::Symbols;
 use crate::vm::{
-    AsPathRegexes, AspaState, CmpKind, CommunityValue, CompiledPolicy, Op, PrefixSet, Role, ValidationState,
-    MAX_CODE_OPS, MAX_STACK_DEPTH,
+    AsPathRegexes, AspaState, CmpKind, CommunityValue, CompiledPolicy, Op, PrefixSet, Role,
+    ValidationState, MAX_CODE_OPS, MAX_STACK_DEPTH,
 };
 use crate::CompileError;
 

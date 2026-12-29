@@ -592,6 +592,24 @@ fn rpki_cache_list() {
             tls: None,
         }]
     );
+    let base = "set bgp instance R1 rpki-cache 192.0.2.50 tls";
+    let mut doc = serde_json::to_value(populated()).unwrap();
+    run(&format!("{base} trust-anchor PEM"), &mut doc);
+    run(&format!("{base} server-name cache.example"), &mut doc);
+    let tls = |doc: &Value| {
+        let cfg: Config = serde_json::from_value(doc.clone()).unwrap();
+        cfg.bgp_instances[0].rpki_caches[0].tls.clone()
+    };
+    assert_eq!(
+        tls(&doc),
+        Some(nos_proto::RpkiTls {
+            trust_anchor: Some("PEM".into()),
+            fingerprint: None,
+            server_name: Some("cache.example".into()),
+        })
+    );
+    run("delete bgp instance R1 rpki-cache 192.0.2.50 tls", &mut doc);
+    assert_eq!(tls(&doc), None);
 }
 
 /// #78: aggregates, keyed by prefix, with their two flags.

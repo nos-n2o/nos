@@ -73,12 +73,7 @@ impl AspaTable {
 /// §5.4 to §5.6 for a path received from the eBGP neighbour `neighbor_as`,
 /// toward whom we are `our_role` (RFC 9234). `path` is the path as received:
 /// nothing of ours in front.
-pub fn verify(
-    path: &AsPath,
-    neighbor_as: u32,
-    our_role: BgpRole,
-    table: &AspaTable,
-) -> AspaState {
+pub fn verify(path: &AsPath, neighbor_as: u32, our_role: BgpRole, table: &AspaTable) -> AspaState {
     use AspaState::{Invalid, Unknown, Valid};
     if path.segments().any(|(k, _)| k != SegKind::Sequence) {
         return Invalid;

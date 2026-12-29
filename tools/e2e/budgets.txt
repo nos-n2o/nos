@@ -39,7 +39,7 @@ redistribute-ospf-bgp 120
 redistribute-loop 150
 maximum-prefix 100
 bgp-role 110
-rpki 120
+rpki 190
 bmp 110
 flowspec 80
 vpn 150

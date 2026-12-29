@@ -1085,12 +1085,7 @@ impl BgpRib {
             for (i, prefix) in mp.nlri.iter().enumerate() {
                 let candidate = RibRoute {
                     next_hop: Some(mp.next_hop),
-                    validation_state: ov_state(
-                        &self.rpki.vrps,
-                        *prefix,
-                        origin_as,
-                        received_ov,
-                    ),
+                    validation_state: ov_state(&self.rpki.vrps, *prefix, origin_as, received_ov),
                     aspa_state,
                     ..base_route.clone()
                 };

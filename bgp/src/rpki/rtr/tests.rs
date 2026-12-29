@@ -603,7 +603,10 @@ async fn violations_in_version_2_are_reported() {
             f.send(p).await.unwrap();
         }
         let e = f.next().await.unwrap().unwrap().pdu;
-        assert!(matches!(e, Pdu::ErrorReport { code: 0, .. }), "{why}: {e:?}");
+        assert!(
+            matches!(e, Pdu::ErrorReport { code: 0, .. }),
+            "{why}: {e:?}"
+        );
     }
     // A PDU of another version once the version is settled.
     let (l, addr) = local().await;

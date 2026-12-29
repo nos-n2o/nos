@@ -7264,8 +7264,7 @@ impl ServerCerts {
         let (other_pem, _) = ca("nos-e2e unrelated CA")?;
         let leaf = |key: &KeyPair| -> anyhow::Result<rcgen::Certificate> {
             let mut p = CertificateParams::new(vec![SERVER_DNS_NAME.to_string()])?;
-            p.subject_alt_names
-                .push(SanType::IpAddress(ip.parse()?));
+            p.subject_alt_names.push(SanType::IpAddress(ip.parse()?));
             Ok(p.signed_by(key, &issuer)?)
         };
         let ecdsa = KeyPair::generate()?;
