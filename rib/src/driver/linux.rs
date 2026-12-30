@@ -1652,7 +1652,10 @@ impl LinuxRibDriver {
             .iter()
             .map(|(slot, hops)| {
                 let via = slot_via(*slot, best_routes);
-                (*slot, (key(hops), self.form_for(table_id, hops, slot.1, via)))
+                (
+                    *slot,
+                    (key(hops), self.form_for(table_id, hops, slot.1, via)),
+                )
             })
             .collect();
 
@@ -4389,8 +4392,11 @@ mod tests {
         assert!(u.contains(100, &k) && !u.contains(101, &k));
         assert_eq!(u.of_table(100), vec![k.clone()]);
         u.drop_entry(100, &k);
-        assert!(!u.contains(100, &k), "an egress that is back is not remembered");
-        assert!(u.of_table(100).is_empty());
+        assert!(
+            !u.contains(100, &k),
+            "an egress that is back is not remembered"
+        );
+        assert_eq!(u.of_table(100).len(), 0);
     }
 
     #[test]

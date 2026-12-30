@@ -1215,11 +1215,6 @@ async fn srp_change(
     });
     let elapsed = changed?;
     let pinged = pinged?;
-    if let Ok(l) = w.dock.logs("router-a").await {
-        for line in l.lines().filter(|l| l.contains("no nexthop group") || l.contains("cannot replace") || l.contains("failed to add route")) {
-            log(format!("DIAG2086 step {what}: {}", &line[..line.len().min(400)]));
-        }
-    }
     let summary = pinged
         .lines()
         .find(|l| l.contains("packet loss"))
@@ -1433,20 +1428,6 @@ async fn srp_steps(w: &World) -> anyhow::Result<()> {
     )
     .await?;
 
-    // DIAG-2086 (temporary)
-    for _ in 0..6 {
-        srp_shut(w, true).await?;
-        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-        srp_shut(w, false).await?;
-        tokio::time::sleep(std::time::Duration::from_secs(12)).await;
-    }
-    for r in ["router-a", "router-b", "router-c", "router-d"] {
-        if let Ok(l) = w.dock.logs(r).await {
-            for line in l.lines().filter(|l| l.contains("no nexthop group") || l.contains("cannot replace") || l.contains("failed to add route") || l.contains("unresolved")) {
-                log(format!("DIAG2086 {r}: {}", &line[..line.len().min(400)]));
-            }
-        }
-    }
     log("drop-upon-invalid: a policy with no valid path drops its traffic");
     let discarded = crate::events::RouteQ::new(&last(SRP_GOLD), true).discard(true);
     let cur = a.events.cursor();
