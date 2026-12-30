@@ -2,6 +2,7 @@
 //! advertisement to a freshly established peer. Moved verbatim out of
 //! `rib.rs`.
 
+use super::opaque::is_opaque;
 use super::{
     build_advertisement, family_of, info, message, warn, AddressFamily, Arc, BgpRib,
     CompiledPolicy, Duration, EvpnRoute, HashSet, Instant, IpAddr, IpNet, NextHopMode,
@@ -169,6 +170,7 @@ impl BgpRib {
         self.announce_flowspec_to(peer);
         self.announce_vpn_to(peer);
         self.announce_labeled_to(peer);
+        self.announce_opaque_to(peer);
         self.announce_vpn_flow_to(peer);
         if add_path {
             let prefixes: Vec<IpNet> = self.loc_rib.keys().copied().collect();
@@ -239,7 +241,10 @@ impl BgpRib {
     /// initial update and End-of-RIB, and the next push to `nos-ribd` is a
     /// `Full` that replaces what it kept (§4.1: stale forwarding state goes).
     pub(super) fn maybe_end_deferral(&mut self, now: Instant) {
-        let Some(reason) = self.deferral.as_ref().and_then(|d| d.over(now)) else {
+        let over = self.deferral.as_ref().and_then(|d| d.over(now));
+        // The first topology of each `link-state-source` counts as our own
+        // routes: an End-of-RIB without it would make the peers purge it.
+        let Some(reason) = over.filter(|r| *r == "timer" || self.link_state_ready()) else {
             return;
         };
         self.deferral = None;
@@ -286,6 +291,10 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
         ) {
             self.resend_labeled(peer, family);
+        } else if is_opaque(family) {
+            for update in self.sent_opaque(peer, Some(family)) {
+                outbox.tx.send(update);
+            }
         } else if family == AddressFamily::RtConstraint {
             self.resend_rtc(peer);
         } else if outbox.add_path_tx.contains(&family) {
@@ -491,6 +500,9 @@ impl BgpRib {
         if is_labeled(family) {
             return self.mark_labeled_stale(peer, family);
         }
+        if is_opaque(family) {
+            return self.mark_opaque_stale(peer, family);
+        }
         if family == AddressFamily::L2vpnEvpn {
             if let Some(t) = self.evpn_adj_rib_in.get(&peer) {
                 self.evpn_stale
@@ -541,6 +553,7 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 return self.purge_stale_labeled(peer, family)
             }
+            AddressFamily::LinkState => return self.purge_stale_opaque(peer, family),
             _ => {}
         }
         let Some(set) = self.stale.get_mut(&peer) else {
@@ -621,7 +634,8 @@ impl BgpRib {
             s.iter()
                 .filter(|(p, _)| family.is_none_or(|f| family_of(*p) == f))
                 .count()
-        }) + self.stale_labeled(peer, family);
+        }) + self.stale_labeled(peer, family)
+            + self.stale_opaque(peer, family);
         let evpn = if family.is_none_or(|f| f == AddressFamily::L2vpnEvpn) {
             self.evpn_stale.get(&peer).map_or(0, HashSet::len)
         } else {
@@ -829,6 +843,7 @@ impl BgpRib {
             self.maybe_end_deferral(now);
         }
         self.orf_tick_at(now);
+        self.link_state_tick(now);
     }
 
     /// RFC 5882 §4.3.1: BFD declared `peer` down while its routes are stale
@@ -864,6 +879,7 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 self.llgr_mark_labeled(peer, family);
             }
+            AddressFamily::LinkState => self.llgr_mark_opaque(peer, family),
             _ => {}
         }
     }
@@ -1015,6 +1031,7 @@ impl BgpRib {
             }
         }
         self.labeled_peer_down(peer, families);
+        self.opaque_peer_down(peer, families);
         if families.contains(&AddressFamily::L2vpnEvpn) {
             if let Some(table) = self.evpn_adj_rib_in.get(&peer) {
                 self.evpn_stale

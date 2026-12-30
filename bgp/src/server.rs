@@ -16,7 +16,7 @@ use tracing::{debug, info, trace, warn};
 use crate::collision::FsmCommand;
 use crate::page::{Snapshot, PAGE_BYTES};
 use crate::rib::EvpnSource;
-use crate::session::{SessionManager, VpnAsk, VpnSnapshot};
+use crate::session::{LinkStateSnapshot, SessionManager, VpnAsk, VpnSnapshot};
 
 /// Binds `listen_socket` and spawns the IPC accept loop for session
 /// summaries.
@@ -57,6 +57,7 @@ fn allowed(role: Role, req: &BgpRequest) -> bool {
         | BgpRequest::GetFlowspecRoutesPage { .. }
         | BgpRequest::GetVpnRoutesPage { .. }
         | BgpRequest::GetLabeledRoutesPage { .. }
+        | BgpRequest::GetLinkStatePage { .. }
         | BgpRequest::GetRpkiSummary
         | BgpRequest::SubscribePeers
         | BgpRequest::ShowBmp { .. } => {
@@ -96,6 +97,7 @@ struct Snapshots {
     evpn: Snapshot<crate::rib::EvpnKey>,
     flowspec: Snapshot<crate::rib::FlowKey>,
     vpn: VpnSnapshot,
+    link_state: LinkStateSnapshot,
 }
 
 impl Snapshots {
@@ -164,6 +166,12 @@ impl Snapshots {
                 let (routes, next) = sessions.labeled_page(*family, after.as_ref(), *limit).await;
                 BgpEvent::LabeledRoutesPage { routes, next }
             }
+            BgpRequest::GetLinkStatePage { kind, after, limit } => {
+                let snapshot = &mut self.link_state;
+                sessions
+                    .link_state_page(snapshot, *kind, after.as_ref(), *limit, PAGE_BYTES)
+                    .await
+            }
             _ => return None,
         })
     }
@@ -224,7 +232,8 @@ async fn handle_connection(stream: Stream, role: Role, name: String, ctx: Ctx) {
             | BgpRequest::GetEvpnRoutesPage { .. }
             | BgpRequest::GetFlowspecRoutesPage { .. }
             | BgpRequest::GetVpnRoutesPage { .. }
-            | BgpRequest::GetLabeledRoutesPage { .. } => {}
+            | BgpRequest::GetLabeledRoutesPage { .. }
+            | BgpRequest::GetLinkStatePage { .. } => {}
             BgpRequest::SubscribePeers => {
                 stream_peers(sessions, &mut reader, &mut writer).await;
                 break;

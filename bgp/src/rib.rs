@@ -117,12 +117,14 @@ mod flowspec_validate;
 mod flowspec_vpn;
 mod gr;
 mod labeled;
+mod opaque;
 mod orf;
 mod outbox;
 mod retain;
 mod rpki;
 pub use gr::GsKnobs;
 pub use labeled::{AdvertisedLabeled, LabeledPath};
+pub use opaque::{AdvertisedOpaque, FeedUpdate, OpaqueKey, FEED_HOLD};
 mod rtc;
 mod shared;
 mod stats;
@@ -738,6 +740,9 @@ pub enum OutboundUpdate {
     /// A labeled-unicast route (see `labeled`).
     AnnounceLabeled(AdvertisedLabeled),
     WithdrawLabeled(IpNet),
+    /// A route of an opaque family, BGP-LS (see `opaque`).
+    AnnounceOpaque(AdvertisedOpaque),
+    WithdrawOpaque(OpaqueKey),
     /// The trailing id is the RFC 7911 path id, `Some` exactly toward a peer
     /// we send ADD-PATH to for the family.
     WithdrawVpn(VpnKey<IpNet>, Option<u32>),
@@ -1075,6 +1080,8 @@ pub struct BgpRib {
     vpn_adj_rib_in: vpn_in::VpnIn,
     /// RFC 8277 labeled unicast (#1819), see `labeled`.
     labeled: labeled::Labeled,
+    /// BGP-LS (#2061), see `opaque`.
+    opaque: opaque::Opaque,
     /// Received VPN Flowspec (SAFI 134) rules per peer (#1084).
     vpn_flow_adj_rib_in: HashMap<IpAddr, HashMap<VpnFlowCopy, FlowspecRoute>>,
     /// Per held SAFI 134 rule, its validity in each VRF table that imports it.
@@ -1305,6 +1312,7 @@ impl BgpRib {
             flowspec_validation: HashMap::new(),
             vpn_adj_rib_in: vpn_in::VpnIn::default(),
             labeled: labeled::Labeled::default(),
+            opaque: opaque::Opaque::default(),
             vpn_loc: HashMap::new(),
             vpn_local: HashMap::new(),
             vpn_adj_rib_out: HashMap::new(),
@@ -2158,6 +2166,7 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 self.accepted_labeled(peer, family)
             }
+            AddressFamily::LinkState => self.accepted_opaque(peer, family),
         }
     }
 
@@ -2226,6 +2235,7 @@ impl BgpRib {
         for prefix in prefixes {
             self.recompute_and_propagate(prefix);
         }
+        self.opaque_igp_changed((!first).then_some(&old));
         // A VRF imports only feasible VPN paths: a rule's validity there
         // moves with the IGP too (#1083).
         self.revalidate_all_vpn_flows();
@@ -2375,6 +2385,7 @@ impl BgpRib {
             return;
         }
         self.labeled_peer_down(peer, &[]);
+        self.opaque_peer_down(peer, &[]);
         self.path_counts.remove(&peer);
         self.stale.remove(&peer);
         self.evpn_stale.remove(&peer);

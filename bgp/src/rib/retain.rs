@@ -214,6 +214,9 @@ fn family_slot(f: AddressFamily) -> usize {
         AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
             unreachable!("labeled-unicast routes are never retained for soft reconfiguration")
         }
+        AddressFamily::LinkState => {
+            unreachable!("link-state routes are never retained: no policy applies")
+        }
     }
 }
 
@@ -461,6 +464,7 @@ impl BgpRib {
                     AddressFamily::RtConstraint
                         | AddressFamily::Ipv4LabeledUnicast
                         | AddressFamily::Ipv6LabeledUnicast
+                        | AddressFamily::LinkState
                 )
             })
         {

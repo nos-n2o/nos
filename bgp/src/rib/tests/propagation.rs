@@ -426,6 +426,8 @@ fn peer_disconnected_withdraws_every_route_it_contributed() {
         | OutboundUpdate::AnnounceVpnFlowspec(..)
         | OutboundUpdate::AnnounceLabeled(_)
         | OutboundUpdate::WithdrawLabeled(_)
+        | OutboundUpdate::AnnounceOpaque(_)
+        | OutboundUpdate::WithdrawOpaque(_)
         | OutboundUpdate::WithdrawVpnFlowspec(..) => String::new(),
     });
     assert_eq!(
@@ -1021,6 +1023,7 @@ fn prefix_counters_match_a_recount_through_every_mutation() {
     let withdraw = UpdateMessage {
         withdrawn_routes: vec!["1.0.0.0/24".parse().unwrap()],
         mp_unreach: vec![message::MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: 2,
             safi: 1,

@@ -221,6 +221,7 @@ fn flow_reach(rule: FlowSpec) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.attributes.as_mut().unwrap().extended_communities = vec![0x8006_0000_0000_0000];
     u.mp_reach = vec![message::MpReachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC,
@@ -238,6 +239,7 @@ fn flow_reach(rule: FlowSpec) -> UpdateMessage {
 
 fn mp_unreach(afi: u16, safi: u8) -> message::MpUnreachNlri {
     message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi,
         safi,
@@ -393,11 +395,16 @@ fn the_dump_walks_every_family_post_and_pre_policy() {
         &mut rib,
         &super::vpn::reach("192.0.2.7", vec![65001], vec![vpn_nlri(1)]),
     );
+    rib.set_peer_link_state_receive(peer, true);
+    feed(
+        &mut rib,
+        &super::link_state::reach(&[super::link_state::nlri(1)]),
+    );
     for post in [true, false] {
         let keys = rib.bmp_keys(peer, post);
-        assert_eq!(keys.len(), 4, "post={post}: one key per family");
+        assert_eq!(keys.len(), 5, "post={post}: one key per family");
         let updates = rib.bmp_updates(peer, post, &keys, &HashSet::new());
-        assert_eq!(updates.len(), 4);
+        assert_eq!(updates.len(), 5);
         assert_eq!(
             updates
                 .iter()
@@ -408,6 +415,7 @@ fn the_dump_walks_every_family_post_and_pre_policy() {
                 (Some((message::AFI_L2VPN, message::SAFI_EVPN)), 0),
                 (Some((1, message::SAFI_FLOWSPEC)), 0),
                 (Some((1, message::SAFI_VPN)), 0),
+                (Some((16388, 71)), 0),
             ])
         );
     }
@@ -422,5 +430,5 @@ fn the_dump_walks_every_family_post_and_pre_policy() {
             .count()
     };
     assert_eq!((evpn(true), evpn(false)), (0, 1));
-    assert_eq!(rib.bmp_families(peer).len(), 11);
+    assert_eq!(rib.bmp_families(peer).len(), 12);
 }

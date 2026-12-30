@@ -56,6 +56,8 @@ pub(super) struct Backlog {
     vpns: HashSet<VpnKey<IpNet>>,
     /// Labeled-unicast prefixes whose latest update was dropped (#1819).
     labeled: HashSet<IpNet>,
+    /// Opaque routes (BGP-LS) whose latest update was dropped (#2061).
+    opaques: HashSet<super::OpaqueKey>,
     /// ADD-PATH ids of a VPN key whose `WithdrawVpn` was dropped (the twin
     /// of `lost_ids`).
     vpn_lost: HashMap<VpnKey<IpNet>, HashSet<u32>>,
@@ -72,6 +74,7 @@ impl Backlog {
             && self.vpn_flows.is_empty()
             && self.vpns.is_empty()
             && self.labeled.is_empty()
+            && self.opaques.is_empty()
             && self.rtcs.is_empty()
             && self.markers.is_empty()
             && self.evpns.is_empty()
@@ -124,6 +127,12 @@ impl Backlog {
             OutboundUpdate::WithdrawLabeled(prefix) => {
                 self.labeled.insert(prefix);
             }
+            OutboundUpdate::AnnounceOpaque(adv) => {
+                self.opaques.insert(adv.key);
+            }
+            OutboundUpdate::WithdrawOpaque(key) => {
+                self.opaques.insert(key);
+            }
             OutboundUpdate::AnnounceRtc(adv) => {
                 self.rtcs.insert(adv.key);
             }
@@ -148,6 +157,7 @@ impl Backlog {
         }
         self.vpns.extend(newer.vpns);
         self.labeled.extend(newer.labeled);
+        self.opaques.extend(newer.opaques);
         for (k, ids) in newer.vpn_lost {
             self.vpn_lost.entry(k).or_default().extend(ids);
         }
@@ -327,6 +337,13 @@ impl BgpRib {
             self.labeled.out.get_mut(&peer).map(|t| t.remove(&prefix));
             self.sync_labeled_to(peer, prefix, true);
         }
+        // Batched like `dirty`: a topology can be larger than the queue.
+        let opaques: Vec<_> = backlog.opaques.iter().take(DRAIN_BATCH).cloned().collect();
+        for k in &opaques {
+            backlog.opaques.remove(k);
+            self.sync_opaque_to(peer, k, true);
+        }
+        backlog.drained += opaques.len();
         // Batched like `dirty`: a Type-5 burst can be a full table (#764).
         let mut evpns: Vec<_> = backlog.evpns.iter().cloned().collect();
         evpns.sort_by_key(super::evpn_out::evpn_send_rank);
@@ -341,7 +358,11 @@ impl BgpRib {
             tx.send(update);
         }
         backlog.drained += evpns.len();
-        if backlog.dirty.is_empty() && backlog.vpns.is_empty() && backlog.evpns.is_empty() {
+        if backlog.dirty.is_empty()
+            && backlog.vpns.is_empty()
+            && backlog.evpns.is_empty()
+            && backlog.opaques.is_empty()
+        {
             for m in trail {
                 tx.send(m);
             }

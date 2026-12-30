@@ -37,6 +37,7 @@ use tokio_util::codec::{Decoder, Encoder};
 use crate::as_path::{AsPath, SegKind};
 use crate::evpn::{self, EvpnNlri};
 use crate::flowspec::{self, FlowSpec, FlowSpecVpn};
+use crate::link_state::{self, AFI_LINK_STATE, ATTR_LINK_STATE, SAFI_LINK_STATE};
 use crate::vpn::{self, VpnNlri};
 
 pub const BGP_VERSION: u8 = 4;
@@ -643,6 +644,9 @@ pub struct MpReachNlri {
     pub rtc: Vec<RtcNlri>,
     /// AFI 1|2 / SAFI 4 routes (RFC 8277, #1819); `nlri` is empty for such a batch.
     pub labeled: Vec<crate::labeled::LabeledNlri>,
+    /// Whole NLRIs kept as they came: BGP-LS (#2061); `nlri` is empty for
+    /// such a batch.
+    pub opaque: Vec<Bytes>,
 }
 
 /// RFC 4760 `MP_UNREACH_NLRI`: one AFI/SAFI batch of withdrawn routes.
@@ -667,6 +671,8 @@ pub struct MpUnreachNlri {
     pub rtc: Vec<RtcNlri>,
     /// AFI 1|2 / SAFI 4 routes (labels 0); `withdrawn` is empty for such a batch.
     pub labeled: Vec<crate::labeled::LabeledNlri>,
+    /// Whole NLRIs as in [`MpReachNlri::opaque`].
+    pub opaque: Vec<Bytes>,
 }
 
 /// An RFC 4271 UPDATE message. `withdrawn_routes`/`nlri`/`attributes.next_hop`
@@ -1067,6 +1073,13 @@ fn split_update(
         .max_by_key(|(_, len)| *len)
         .expect("lists is never empty");
     if len < 2 {
+        if let Some(smaller) = shrink_opaque(update) {
+            return split_update(&smaller, two_octet_as, max_body, out);
+        }
+        if update.mp_unreach.iter().any(|m| !m.opaque.is_empty()) {
+            // The announcement did not fit either: the peer never had it.
+            return Ok(());
+        }
         return Err(WireError::BadLength(
             u16::try_from(HEADER_LEN + body.len()).unwrap_or(u16::MAX),
         ));
@@ -1275,6 +1288,67 @@ fn split_update(
     }
     split_update(&first, two_octet_as, max_body, out)?;
     split_update(&second, two_octet_as, max_body, out)
+}
+
+/// What to send instead of an announcement of opaque NLRI (one per UPDATE)
+/// that does not fit this session's message size: the same without its BGP-LS
+/// attribute (RFC 9552 section 5.3), and then its withdrawal, so the peer
+/// never keeps what it had before. `None` when `update` is no such
+/// announcement.
+fn shrink_opaque(update: &UpdateMessage) -> Option<UpdateMessage> {
+    let reach = update.mp_reach.first().filter(|m| !m.opaque.is_empty())?;
+    let nlri_len = reach.opaque[0].len();
+    let mut smaller = update.clone();
+    let attrs = smaller.attributes.as_mut()?;
+    if attrs.unknown.iter().any(|a| a.attr_type == ATTR_LINK_STATE) {
+        warn!(
+            nlri_len,
+            evt = "link-state-attribute-too-large-removed",
+            "link-state attribute does not fit the message size: sending the nlri without it"
+        );
+        let kept = attrs.unknown.iter();
+        attrs.unknown = kept
+            .filter(|a| a.attr_type != ATTR_LINK_STATE)
+            .cloned()
+            .collect();
+        return Some(smaller);
+    }
+    warn!(
+        afi = reach.afi,
+        safi = reach.safi,
+        nlri_len,
+        evt = "route-too-large-withdrawn",
+        "route does not fit the message size: withdrawing it from the peer"
+    );
+    Some(UpdateMessage {
+        mp_unreach: vec![unreach_of(reach.clone())],
+        ..Default::default()
+    })
+}
+
+/// The withdrawal of everything `m` announces.
+fn unreach_of(m: MpReachNlri) -> MpUnreachNlri {
+    MpUnreachNlri {
+        opaque: m.opaque,
+        labeled: m.labeled,
+        afi: m.afi,
+        safi: m.safi,
+        withdrawn: m.nlri,
+        withdrawn_path_ids: m.nlri_path_ids,
+        evpn: m.evpn,
+        flowspec: m.flowspec,
+        flowspec_vpn: m.flowspec_vpn,
+        vpn: m
+            .vpn
+            .into_iter()
+            .map(|n| VpnNlri {
+                path_id: None,
+                labels: vec![],
+                ..n
+            })
+            .collect(),
+        rtc: m.rtc,
+    }
 }
 
 /// RFC 4724 §2: the `(afi, safi)` an UPDATE body is the End-of-RIB of, if
@@ -1807,6 +1881,8 @@ struct ParsedAttributes {
     aggregator: Option<Aggregator>,
     otc: Option<u32>,
     unknown: Vec<RawAttribute>,
+    /// The BGP-LS attribute (RFC 9552), kept only with BGP-LS NLRI.
+    link_state: Option<Bytes>,
     /// Wire bytes of `unknown` so far, against `MAX_UNKNOWN_ATTR_BYTES`.
     unknown_bytes: usize,
     mp_reach: Vec<MpReachNlri>,
@@ -2031,6 +2107,7 @@ fn parse_one_attribute(
             Ok(m) => acc.out.mp_unreach.push(m),
             Err(e) => acc.out.disabled.push(mp_fault(value, false).ok_or(e)?),
         },
+        ATTR_LINK_STATE => acc.out.link_state = Some(Bytes::copy_from_slice(value)),
         _ => return parse_unknown_attribute(flags, attr_type, value, acc),
     }
     Ok(())
@@ -2377,6 +2454,7 @@ fn decode_mp_reach(
     }
     if (afi, safi) == (AFI_L2VPN, SAFI_EVPN) {
         return Ok(MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2390,8 +2468,25 @@ fn decode_mp_reach(
             rtc: Vec::new(),
         });
     }
+    if (afi, safi) == (AFI_LINK_STATE, SAFI_LINK_STATE) {
+        return Ok(MpReachNlri {
+            opaque: link_state::split_nlris(&data[pos..])?,
+            labeled: Vec::new(),
+            afi,
+            safi,
+            next_hop,
+            nlri: Vec::new(),
+            nlri_path_ids: Vec::new(),
+            evpn: Vec::new(),
+            flowspec: Vec::new(),
+            flowspec_vpn: Vec::new(),
+            vpn: Vec::new(),
+            rtc: Vec::new(),
+        });
+    }
     if safi == SAFI_RTC {
         return Ok(MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2409,6 +2504,7 @@ fn decode_mp_reach(
         let (flowspec_vpn, nlri_path_ids) =
             decode_flowspec_vpn(afi, &data[pos..], add_path_afis.contains(&(afi, safi)))?;
         return Ok(MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2424,6 +2520,7 @@ fn decode_mp_reach(
     }
     if safi == SAFI_FLOWSPEC {
         return Ok(MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2449,11 +2546,13 @@ fn decode_mp_reach(
             flowspec_vpn: Vec::new(),
             vpn: Vec::new(),
             rtc: Vec::new(),
+            opaque: Vec::new(),
             labeled: crate::labeled::decode_reach(afi, &data[pos..])?,
         });
     }
     if safi == SAFI_VPN {
         return Ok(MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2476,6 +2575,7 @@ fn decode_mp_reach(
         decode_prefixes(afi, &[], false)?
     };
     Ok(MpReachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi,
         safi,
@@ -2504,6 +2604,7 @@ fn decode_mp_unreach(
     let safi = data[2];
     if (afi, safi) == (AFI_L2VPN, SAFI_EVPN) {
         return Ok(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2516,8 +2617,24 @@ fn decode_mp_unreach(
             rtc: Vec::new(),
         });
     }
+    if (afi, safi) == (AFI_LINK_STATE, SAFI_LINK_STATE) {
+        return Ok(MpUnreachNlri {
+            opaque: link_state::split_nlris(&data[3..])?,
+            labeled: Vec::new(),
+            afi,
+            safi,
+            withdrawn: Vec::new(),
+            withdrawn_path_ids: Vec::new(),
+            evpn: Vec::new(),
+            flowspec: Vec::new(),
+            flowspec_vpn: Vec::new(),
+            vpn: Vec::new(),
+            rtc: Vec::new(),
+        });
+    }
     if safi == SAFI_RTC {
         return Ok(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2534,6 +2651,7 @@ fn decode_mp_unreach(
         let (flowspec_vpn, withdrawn_path_ids) =
             decode_flowspec_vpn(afi, &data[3..], add_path_afis.contains(&(afi, safi)))?;
         return Ok(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2548,6 +2666,7 @@ fn decode_mp_unreach(
     }
     if safi == SAFI_FLOWSPEC {
         return Ok(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2571,11 +2690,13 @@ fn decode_mp_unreach(
             flowspec_vpn: Vec::new(),
             vpn: Vec::new(),
             rtc: Vec::new(),
+            opaque: Vec::new(),
             labeled: crate::labeled::decode_unreach(afi, &data[3..])?,
         });
     }
     if safi == SAFI_VPN {
         return Ok(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -2595,6 +2716,7 @@ fn decode_mp_unreach(
         decode_prefixes(afi, &[], false)?
     };
     Ok(MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi,
         safi,
@@ -2713,6 +2835,7 @@ fn encode_mp_reach(mp: &MpReachNlri) -> Vec<u8> {
     vpn::encode_vpn_reach(&mp.vpn, &mut out);
     encode_rtc_nlris(&mp.rtc, &mut out);
     crate::labeled::encode_reach(&mp.labeled, &mut out);
+    out.extend(mp.opaque.iter().flatten());
     out
 }
 
@@ -2727,6 +2850,7 @@ fn encode_mp_unreach(mp: &MpUnreachNlri) -> Vec<u8> {
     vpn::encode_vpn_unreach(&mp.vpn, &mut out);
     encode_rtc_nlris(&mp.rtc, &mut out);
     crate::labeled::encode_unreach(&mp.labeled, &mut out);
+    out.extend(mp.opaque.iter().flatten());
     out
 }
 
@@ -2799,10 +2923,27 @@ fn parse_update(
     if body.len() < pos + attr_len {
         return Err(WireError::MalformedUpdate);
     }
-    let parsed = parse_path_attributes(&body[pos..pos + attr_len], add_path_afis, two_octet_as)?;
+    let mut parsed =
+        parse_path_attributes(&body[pos..pos + attr_len], add_path_afis, two_octet_as)?;
     pos += attr_len;
 
     let (nlri, nlri_path_ids) = decode_prefixes_v4(&body[pos..], with_ids_v4)?;
+
+    if let Some(value) = parsed.link_state.take()
+        && parsed.mp_reach.iter().any(|m| m.afi == AFI_LINK_STATE)
+    {
+        if link_state::attribute_well_formed(&value) {
+            parsed.unknown.push(link_state::raw_attribute(value));
+            parsed.unknown.sort_by_key(|a| a.attr_type);
+        } else {
+            // RFC 9552 section 8.2.2: attribute discard, the NLRI stay.
+            warn!(
+                len = value.len(),
+                evt = "malformed-link-state-attribute-discarded",
+                "malformed link-state attribute discarded"
+            );
+        }
+    }
 
     let announcing = !nlri.is_empty() || !parsed.mp_reach.is_empty();
     // RFC 8955 section 10 / RFC 7606: an undecodable traffic-action community
@@ -2875,34 +3016,14 @@ fn parse_update(
                         + m.vpn.len()
                         + m.rtc.len()
                         + m.labeled.len()
+                        + m.opaque.len()
                 })
                 .sum::<usize>();
         update.treat_as_withdraw_prefixes = u32::try_from(count).unwrap_or(u32::MAX);
         update.withdrawn_routes.append(&mut update.nlri);
         update.withdrawn_path_ids.append(&mut update.nlri_path_ids);
         let reach = std::mem::take(&mut update.mp_reach);
-        update.mp_unreach.extend(reach.into_iter().map(|m| {
-            MpUnreachNlri {
-                labeled: m.labeled,
-                afi: m.afi,
-                safi: m.safi,
-                withdrawn: m.nlri,
-                withdrawn_path_ids: m.nlri_path_ids,
-                evpn: m.evpn,
-                flowspec: m.flowspec,
-                flowspec_vpn: m.flowspec_vpn,
-                vpn: m
-                    .vpn
-                    .into_iter()
-                    .map(|n| VpnNlri {
-                        path_id: None,
-                        labels: vec![],
-                        ..n
-                    })
-                    .collect(),
-                rtc: m.rtc,
-            }
-        }));
+        update.mp_unreach.extend(reach.into_iter().map(unreach_of));
     }
     Ok(update)
 }
@@ -3032,7 +3153,13 @@ fn encode_path_attrs(
     }
     // RFC 4271 section 5: pass unrecognized transitive attributes on with Partial set.
     for a in attrs.unknown.iter() {
-        encode_attribute(out, a.flags | ATTR_FLAG_PARTIAL, a.attr_type, &a.value);
+        // Partial says that a speaker on the path did not know an optional
+        // transitive attribute; the BGP-LS attribute is non-transitive.
+        let partial = match a.flags & ATTR_FLAG_TRANSITIVE {
+            0 => 0,
+            _ => ATTR_FLAG_PARTIAL,
+        };
+        encode_attribute(out, a.flags | partial, a.attr_type, &a.value);
     }
     if let Some(local_pref) = attrs.local_pref {
         encode_attribute(
@@ -3198,6 +3325,7 @@ mod tests {
     #[test]
     fn v6_mp_reach_with_v4_next_hop_is_sent_mapped_and_unmapped_on_receive() {
         let mp = MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: AFI_IPV6,
             safi: SAFI_UNICAST,
@@ -3603,6 +3731,7 @@ mod tests {
         let mut update = as_path_update(vec![65001]);
         update.nlri = vec![];
         update.mp_unreach = vec![MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: 2,
             safi: 1,
@@ -3663,6 +3792,7 @@ mod tests {
     fn mp_attributes_are_encoded_first() {
         let mut update = as_path_update(vec![65001]);
         update.mp_unreach.push(MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: AFI_IPV6,
             safi: 1,
@@ -3819,6 +3949,7 @@ mod tests {
             0x80,
             ATTR_MP_REACH_NLRI,
             &encode_mp_reach(&MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
@@ -4088,6 +4219,7 @@ mod tests {
     #[test]
     fn ipv6_labeled_unicast_with_an_ipv4_next_hop_is_mapped_on_the_wire() {
         let reach = MpReachNlri {
+            opaque: vec![],
             labeled: vec![crate::labeled::LabeledNlri {
                 label: 3002,
                 prefix: "2001:db8::/32".parse().unwrap(),
@@ -4444,6 +4576,7 @@ mod tests {
                 ..attrs(vec![65001], Some(150))
             }),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,
@@ -4484,6 +4617,7 @@ mod tests {
     fn mp_unreach_ipv6_withdraw_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,
@@ -4533,6 +4667,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_L2VPN,
                 safi: SAFI_EVPN,
@@ -4557,6 +4692,7 @@ mod tests {
     fn mp_unreach_evpn_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_L2VPN,
                 safi: SAFI_EVPN,
@@ -4615,6 +4751,7 @@ mod tests {
                     ..attrs(vec![65001], Some(100))
                 }),
                 mp_reach: vec![MpReachNlri {
+                    opaque: Vec::new(),
                     labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC,
@@ -4651,6 +4788,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
@@ -4685,6 +4823,7 @@ mod tests {
     fn mp_unreach_flowspec_roundtrips() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
@@ -4730,6 +4869,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
@@ -4788,6 +4928,7 @@ mod tests {
     fn vpn_flowspec_path_ids_follow_the_negotiation() {
         let rules = vpn_flow_rules(flowspec::Afi::V4);
         let reach = |ids: Vec<u32>| MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: AFI_IPV4,
             safi: SAFI_FLOWSPEC_VPN,
@@ -4822,6 +4963,7 @@ mod tests {
         assert!(decode_mp_reach(&[0, 1, 134, 0, 0, 1, 2], &on).is_err());
         // Withdrawals carry ids the same way.
         let un = MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi: AFI_IPV4,
             safi: SAFI_FLOWSPEC_VPN,
@@ -4849,6 +4991,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
@@ -4897,6 +5040,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC,
@@ -4953,6 +5097,7 @@ mod tests {
                     ..attrs(vec![65001], Some(100))
                 }),
                 mp_reach: vec![MpReachNlri {
+                    opaque: Vec::new(),
                     labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC_VPN,
@@ -4966,6 +5111,7 @@ mod tests {
                     rtc: Vec::new(),
                 }],
                 mp_unreach: vec![MpUnreachNlri {
+                    opaque: Vec::new(),
                     labeled: Vec::new(),
                     afi: fa,
                     safi: SAFI_FLOWSPEC_VPN,
@@ -5092,6 +5238,7 @@ mod tests {
                 ..attrs(vec![65001], Some(100))
             }),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
@@ -5130,6 +5277,7 @@ mod tests {
         let update = UpdateMessage {
             attributes: Some(attrs(vec![65001], Some(100))),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_FLOWSPEC_VPN,
@@ -5181,6 +5329,7 @@ mod tests {
 
     fn vpn_reach(afi: u16, next_hop: IpAddr, vpn: Vec<VpnNlri>) -> MpReachNlri {
         MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi: SAFI_VPN,
@@ -5218,6 +5367,7 @@ mod tests {
     fn a_negotiated_vpn_send_set_fills_missing_ids_with_zero() {
         let update = UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_VPN,
@@ -5254,6 +5404,7 @@ mod tests {
             prefix: format!("2001:db8:{i}::/48").parse().unwrap(),
         };
         let withdrawn = |afi, vpn: Vec<VpnNlri>| MpUnreachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi: SAFI_VPN,
@@ -5419,6 +5570,7 @@ mod tests {
             &encode_mp_reach(&MpReachNlri {
                 safi: SAFI_LABELED,
                 vpn: vec![],
+                opaque: Vec::new(),
                 labeled: labeled.clone(),
                 ..vpn_reach(AFI_IPV4, Ipv4Addr::new(192, 0, 2, 1).into(), vec![])
             }),
@@ -5455,6 +5607,7 @@ mod tests {
                 routes.clone(),
             )],
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_VPN,
@@ -5510,6 +5663,7 @@ mod tests {
                 ..attrs(vec![], None)
             }),
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: 1,
@@ -5642,6 +5796,125 @@ mod tests {
                 "one legacy + one MP prefix"
             );
         }
+    }
+
+    /// A BGP-LS UPDATE as a peer sends it (`attr29`: its attribute's value).
+    fn link_state_update(nlris: &[u8], attr29: Option<&[u8]>) -> UpdateMessage {
+        let mut attrs = Vec::new();
+        encode_attribute(&mut attrs, 0x40, ATTR_ORIGIN, &[0]);
+        encode_attribute(&mut attrs, 0x40, ATTR_AS_PATH, &[]);
+        encode_attribute(&mut attrs, 0x40, ATTR_LOCAL_PREF, &[0, 0, 0, 100]);
+        let mut mp = vec![0x40, 0x04, 71, 4, 192, 0, 2, 1, 0];
+        mp.extend(nlris);
+        encode_attribute(&mut attrs, 0x80, ATTR_MP_REACH_NLRI, &mp);
+        if let Some(v) = attr29 {
+            encode_attribute(&mut attrs, 0x80, ATTR_LINK_STATE, v);
+        }
+        let mut body = vec![0, 0];
+        body.extend(u16::try_from(attrs.len()).unwrap().to_be_bytes());
+        body.extend(attrs);
+        parse_update(&body, &HashSet::new(), false).unwrap()
+    }
+
+    /// An NLRI of a type nobody knows, `len` bytes of value.
+    fn opaque_nlri(len: u16) -> Bytes {
+        let mut v = vec![0xAB, 0xCD];
+        v.extend(len.to_be_bytes());
+        v.resize(4 + usize::from(len), 7);
+        v.into()
+    }
+
+    #[test]
+    fn link_state_updates_round_trip_byte_for_byte() {
+        let (a, b) = (opaque_nlri(5), opaque_nlri(0));
+        // An unknown TLV of the attribute stays too.
+        let u = link_state_update(&[&a[..], &b].concat(), Some(&[0xFF, 1, 0, 2, 9, 9]));
+        assert_eq!(u.mp_reach[0].opaque, [a.clone(), b]);
+        let unknown = &u.attributes.as_ref().unwrap().unknown;
+        assert_eq!(
+            unknown[..],
+            [link_state::raw_attribute(vec![0xFF, 1, 0, 2, 9, 9].into())]
+        );
+        // Non-transitive: no Partial bit when it goes on.
+        assert_eq!(
+            roundtrip(BgpMessage::Update(u.clone())),
+            BgpMessage::Update(u)
+        );
+        let w = UpdateMessage {
+            mp_unreach: vec![MpUnreachNlri {
+                opaque: vec![a],
+                ..unreach_of(link_state_update(&[], None).mp_reach.remove(0))
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            roundtrip(BgpMessage::Update(w.clone())),
+            BgpMessage::Update(w)
+        );
+    }
+
+    #[test]
+    fn a_link_state_attribute_is_checked_and_belongs_to_its_nlri() {
+        let nlri = opaque_nlri(1);
+        // A length over the end: attribute discard.
+        let u = link_state_update(&nlri, Some(&[4, 0, 0, 9, 1]));
+        assert_eq!(u.mp_reach[0].opaque, [nlri]);
+        assert_eq!(u.attributes.unwrap().unknown[..], []);
+        // With another family it means nothing.
+        let mut attrs = valid_attrs();
+        attrs.extend([0x80, ATTR_LINK_STATE, 0]);
+        let u = parse_update(&body_with(&attrs), &HashSet::new(), false).unwrap();
+        assert_eq!(u.attributes.unwrap().unknown[..], []);
+        assert_eq!(u.nlri.len(), 1);
+    }
+
+    #[test]
+    fn a_broken_link_state_nlri_list_disables_the_family() {
+        let u = link_state_update(&[0, 1, 0, 200, 1], None);
+        assert_eq!(u.disabled.len(), 1);
+        assert_eq!(
+            (u.disabled[0].afi, u.disabled[0].safi),
+            (AFI_LINK_STATE, 71)
+        );
+    }
+
+    #[test]
+    fn a_bad_attribute_withdraws_the_link_state_nlri() {
+        let nlri = opaque_nlri(1);
+        let mut u = vec![0x40, ATTR_ORIGIN, 1, 9, 0x40, ATTR_AS_PATH, 0];
+        let mut mp = vec![0x40, 0x04, 71, 4, 192, 0, 2, 1, 0];
+        mp.extend(&nlri[..]);
+        encode_attribute(&mut u, 0x80, ATTR_MP_REACH_NLRI, &mp);
+        let u = parse_update(&body_with(&u), &HashSet::new(), false).unwrap();
+        assert_eq!((u.mp_reach.len(), u.mp_unreach[0].opaque.len()), (0, 1));
+        assert_eq!(u.treat_as_withdraw_prefixes, 2);
+    }
+
+    /// RFC 9552 section 5.3: the attribute goes first, then the route.
+    #[test]
+    fn a_link_state_route_too_large_for_the_session_shrinks() {
+        let pieces = |nlri_len, attr_len: usize| {
+            let mut attr = vec![0xFF, 0];
+            attr.extend(u16::try_from(attr_len).unwrap().to_be_bytes());
+            attr.resize(4 + attr_len, 1);
+            let u = link_state_update(&opaque_nlri(nlri_len), Some(&attr));
+            let mut out = Vec::new();
+            split_update(&u, false, 4096 - HEADER_LEN, &mut out).unwrap();
+            let parsed = out.iter();
+            parsed
+                .map(|b| parse_update(b, &HashSet::new(), false).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let whole = pieces(100, 3000);
+        assert_eq!(whole[0].attributes.as_ref().unwrap().unknown.len(), 1);
+        let bare = pieces(100, 5000);
+        assert_eq!(bare[0].mp_reach[0].opaque, [opaque_nlri(100)]);
+        assert_eq!(bare[0].attributes.as_ref().unwrap().unknown[..], []);
+        // Fits a withdrawal, not an announcement.
+        let gone = pieces(4055, 1);
+        assert_eq!((gone[0].mp_reach.len(), gone[0].mp_unreach.len()), (0, 1));
+        // Not even that: nothing is sent, the session stays.
+        assert_eq!(pieces(5000, 1), []);
     }
 
     fn body_attrs(extra: &[u8]) -> Result<ParsedAttributes, WireError> {
@@ -6300,6 +6573,7 @@ mod shutdown_message_tests {
         for nh in ["192.0.2.1", "2001:db8::1"] {
             let next_hop: IpAddr = nh.parse().unwrap();
             let reach = MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,
@@ -6315,6 +6589,7 @@ mod shutdown_message_tests {
             let back = decode_mp_reach(&encode_mp_reach(&reach), &HashSet::new()).unwrap();
             assert_eq!(back, reach);
             let un = MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,
@@ -6342,6 +6617,7 @@ mod shutdown_message_tests {
             attributes: None,
             mp_reach: vec![],
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV4,
                 safi: SAFI_RTC,

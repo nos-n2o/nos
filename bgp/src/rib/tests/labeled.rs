@@ -48,6 +48,7 @@ fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
         flowspec_vpn: vec![],
         vpn: vec![],
         rtc: vec![],
+        opaque: vec![],
         labeled: vec![LabeledNlri {
             label,
             prefix: prefix(p),
@@ -68,6 +69,7 @@ fn unreach(p: &str) -> UpdateMessage {
         flowspec_vpn: vec![],
         vpn: vec![],
         rtc: vec![],
+        opaque: vec![],
         labeled: vec![LabeledNlri {
             label: 0,
             prefix: prefix(p),

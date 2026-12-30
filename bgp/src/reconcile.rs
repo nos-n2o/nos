@@ -308,6 +308,7 @@ fn resolve_one(
         maximum_prefix: group.maximum_prefix,
         announce_rpki_state: group.announce_rpki_state,
         color_steering: group.color_steering,
+        link_state_receive: group.link_state_receive,
         aspa_reject_invalid: group.aspa_reject_invalid,
         soft_reconfiguration_inbound: group.soft_reconfiguration_inbound,
         blackhole: group.blackhole.as_ref().map(|b| {
@@ -367,6 +368,16 @@ pub(crate) fn gs_knobs(own: &nos_proto::BgpInstance) -> HashMap<IpAddr, crate::r
             (k != crate::rib::GsKnobs::default()).then_some((peer.remote_address, k))
         })
         .collect()
+}
+
+/// The per-instance settings that restart nothing.
+async fn apply_knobs(own: &nos_proto::BgpInstance, sessions: &SessionManager) {
+    sessions
+        .set_maximum_paths(own.maximum_paths, own.maximum_paths_weighted)
+        .await;
+    sessions.set_mac_mobility(own.mac_mobility).await;
+    sessions.set_graceful_shutdown(gs_knobs(own)).await;
+    sessions.set_graceful_restart(&own.graceful_restart).await;
 }
 
 /// `true` when the VRF handed to the sessions is still `Pending` (not resolved
@@ -491,6 +502,10 @@ async fn resync(
     // RFC 4684: our membership is every import RT of this instance.
     let mut rtc_membership = crate::rib::rtc_membership(&cfg, instance);
 
+    // Before the restart decision: a deferral waits for their first topology.
+    let link_state = crate::link_state_client::Source::from_config(own);
+    sessions.set_link_state_sources(link_state).await;
+
     let mut routing_table = own.routing_table.clone();
     if !*restart_decided {
         *restart_decided = restart_check(watchdog_socket, own, &vrf, &peers, sessions).await;
@@ -514,12 +529,7 @@ async fn resync(
         _ => bfd_client::Target::default(),
     });
     let pending = vrf == VrfRequirement::Pending;
-    sessions
-        .set_maximum_paths(own.maximum_paths, own.maximum_paths_weighted)
-        .await;
-    sessions.set_mac_mobility(own.mac_mobility).await;
-    sessions.set_graceful_shutdown(gs_knobs(own)).await;
-    sessions.set_graceful_restart(&own.graceful_restart).await;
+    apply_knobs(own, sessions).await;
     sessions
         .reconcile(
             vrf,

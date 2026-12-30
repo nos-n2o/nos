@@ -61,6 +61,7 @@ pub(super) fn flow_reach(peer_asn: u32, rts: Vec<u64>, rd: Rd, rule: FlowSpec) -
     ext.extend(rts);
     u.attributes.as_mut().unwrap().extended_communities = ext;
     u.mp_reach = vec![message::MpReachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC_VPN,
@@ -79,6 +80,7 @@ pub(super) fn flow_reach(peer_asn: u32, rts: Vec<u64>, rd: Rd, rule: FlowSpec) -
 fn flow_unreach(rd: Rd, rule: FlowSpec) -> UpdateMessage {
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_FLOWSPEC_VPN,
@@ -182,6 +184,7 @@ fn validity_follows_the_vpn_unicast_route_in_the_vrf() {
     // Withdrawn again: invalid again.
     let mut w = empty_update();
     w.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_VPN,
@@ -414,6 +417,7 @@ fn invalidating_the_copy_in_a_vrf_leaves_nothing_there() {
     let mut rib = two_copies(false);
     let mut w = empty_update();
     w.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: message::SAFI_VPN,

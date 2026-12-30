@@ -182,6 +182,7 @@ fn remote(enhanced: bool, route_refresh: bool) -> RemoteInfo {
         negotiated_flowspec: [false; 2],
         negotiated_vpn: [false; 2],
         negotiated_labeled: [false; 2],
+        negotiated_link_state: false,
         negotiated_flowspec_vpn: [false; 2],
         negotiated_rtc: false,
         orf_recv: [false; 2],

@@ -17,6 +17,8 @@ pub mod igp_client;
 pub mod interface_client;
 pub mod labeled;
 pub mod labeled_client;
+pub mod link_state;
+pub mod link_state_client;
 pub mod mac_mobility;
 pub mod message;
 pub mod mrai;

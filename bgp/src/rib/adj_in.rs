@@ -532,6 +532,9 @@ fn family_of(afi: u16, safi: u8) -> Option<AddressFamily> {
         (V6, SAFI_FLOWSPEC_VPN) => AddressFamily::Vpnv6Flowspec,
         (V4, SAFI_LABELED) => AddressFamily::Ipv4LabeledUnicast,
         (V6, SAFI_LABELED) => AddressFamily::Ipv6LabeledUnicast,
+        (crate::link_state::AFI_LINK_STATE, crate::link_state::SAFI_LINK_STATE) => {
+            AddressFamily::LinkState
+        }
         _ => return None,
     })
 }
@@ -707,6 +710,7 @@ impl BgpRib {
                                 || !m.evpn.is_empty()
                                 || !m.vpn.is_empty()
                                 || !m.labeled.is_empty()
+                                || !m.opaque.is_empty()
                                 || !m.rtc.is_empty()
                         })
                         .find(|m| {
@@ -918,6 +922,7 @@ impl BgpRib {
         }
         self.settle_evpn();
         self.drop_labeled_of(from, update, false);
+        self.drop_opaque_of(from, update, false);
         for u in &update.mp_unreach {
             self.drop_rtcs(from, &u.rtc);
             for n in &u.vpn {
@@ -1172,6 +1177,7 @@ impl BgpRib {
         self.learn_rtc(update, &base_route, from);
         self.learn_vpn(update, &base_route, (from, peer_as), import_policy);
         self.learn_labeled(update, &base_route, (from, peer_as), import_policy);
+        self.learn_opaque(update, &base_route, from);
         self.learn_flowspec_vpn(
             update,
             &super::flowspec_vpn::VpnFlowRx {
@@ -1200,6 +1206,7 @@ impl BgpRib {
             }
         }
         self.drop_labeled_of(from, update, true);
+        self.drop_opaque_of(from, update, true);
         for m in &update.mp_reach {
             self.drop_rtcs(from, &m.rtc);
             for n in &m.vpn {
