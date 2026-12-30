@@ -390,9 +390,21 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
     }
 
     log("the point-to-point link is cut: only its objects go");
-    w.set_link("router-a", "eth1", false).await?;
+    // By the configuration: nos-interfaced undoes a cut made by hand (#1879).
+    let shut = |on: bool| {
+        a.edit(move |c| {
+            let eth1 = c.interfaces.iter_mut().find(|i| i.name == "eth1");
+            eth1.context("no eth1")?.shutdown = on;
+            Ok(())
+        })
+    };
+    shut(true).await?;
+    let of_cut = |i: &Value| i["prefix"] == "10.64.2.0/24" || i["prefix"] == "2001:db8:64:2::/64";
     let cut = a
-        .wait_state(SHOW, 60, |v| sources_settled(v) && shape(v, 3, 4))
+        .wait_state(SHOW, 60, |v| {
+            let own = |i: &&Value| i["peer"].is_null() && of_cut(i);
+            sources_settled(v) && shape(v, 3, 4) && items(v).find(own).is_none()
+        })
         .await?;
     let left = own(&cut);
     anyhow::ensure!(left.is_subset(&all), "a new object after the cut");
@@ -402,7 +414,7 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
         }
         let of_link = match i["kind"].as_str() {
             Some("link") => !pseudonode(&i["node"]) && !pseudonode(&i["remote_node"]),
-            _ => i["prefix"] == "10.64.2.0/24" || i["prefix"] == "2001:db8:64:2::/64",
+            _ => of_cut(i),
         };
         anyhow::ensure!(of_link, "the cut also withdrew {i}");
     }
@@ -411,7 +423,7 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
     })
     .await?;
     log("the link is back, and so are its objects");
-    w.set_link("router-a", "eth1", true).await?;
+    shut(false).await?;
     a.wait_state(SHOW, 90, |v| own(v) == all).await?;
     crate::poll::until(30, "GoBGP follows the link", || async {
         Ok((gobgp_nlris(w).await?.len() == all.len()).then_some(()))
