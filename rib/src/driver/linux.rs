@@ -384,25 +384,31 @@ fn form(
 /// the hop set is `Form::Inline` in the desired and the installed shape, so a
 /// pass neither replaces its routes nor logs again.
 #[derive(Default)]
-struct Unresolved(HashSet<(u32, Key)>);
+struct Unresolved(HashMap<u32, HashSet<Key>>);
 
 impl Unresolved {
     /// `true` when the entry is new.
     fn mark(&mut self, table_id: u32, k: Key) -> bool {
-        self.0.insert((table_id, k))
+        self.0.entry(table_id).or_default().insert(k)
     }
     fn contains(&self, table_id: u32, k: &Key) -> bool {
-        self.0.iter().any(|(t, e)| *t == table_id && e == k)
+        self.0.get(&table_id).is_some_and(|s| s.contains(k))
     }
     fn of_table(&self, table_id: u32) -> Vec<Key> {
         self.0
-            .iter()
-            .filter(|(t, _)| *t == table_id)
-            .map(|(_, k)| k.clone())
-            .collect()
+            .get(&table_id)
+            .map_or_default(|s| s.iter().cloned().collect())
     }
     fn drop_entry(&mut self, table_id: u32, k: &Key) {
-        self.0.retain(|(t, e)| !(*t == table_id && e == k));
+        if let Some(s) = self.0.get_mut(&table_id) {
+            s.remove(k);
+        }
+    }
+    /// Drops the entries of `table_id` that no desired hop set uses any more.
+    fn prune(&mut self, table_id: u32, used: &HashSet<Key>) {
+        if let Some(s) = self.0.get_mut(&table_id) {
+            s.retain(|k| used.contains(k));
+        }
     }
 }
 
@@ -1648,6 +1654,9 @@ impl LinuxRibDriver {
             .iter()
             .flat_map(|(prefix, entry)| slots(*prefix, entry))
             .collect();
+        // A hop set no route wants any more is not waited for (#2086).
+        let used: HashSet<Key> = desired_full.values().map(|h| key(h)).collect();
+        self.unresolved.lock().unwrap().prune(table_id, &used);
         let desired: HashMap<Slot, Shape> = desired_full
             .iter()
             .map(|(slot, hops)| {
@@ -4397,6 +4406,12 @@ mod tests {
             "an egress that is back is not remembered"
         );
         assert_eq!(u.of_table(100).len(), 0);
+        let other: Key = vec![("10.63.9.2".parse().unwrap(), None, vec![], 1)];
+        u.mark(100, k.clone());
+        u.mark(100, other.clone());
+        u.prune(100, &HashSet::from([other.clone()]));
+        assert!(!u.contains(100, &k), "a withdrawn hop set is pruned");
+        assert!(u.contains(100, &other));
     }
 
     #[test]
