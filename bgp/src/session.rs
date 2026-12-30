@@ -2953,12 +2953,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn vpn_summaries_render_rd_labels_and_rts_and_filter_by_family_and_rd() {
-        let m = SessionManager::new("r1".into());
-        let peer: IpAddr = "10.0.0.1".parse().unwrap();
-        let rd = |n| [0, 0, 0xfd, 0xe9, 0, 0, 0, n];
-        let attrs = crate::message::PathAttributes {
+    fn attributes() -> crate::message::PathAttributes {
+        crate::message::PathAttributes {
             origin: crate::message::Origin::Igp,
             as_path: vec![65001].into(),
             next_hop: std::net::Ipv4Addr::UNSPECIFIED,
@@ -2977,7 +2973,61 @@ mod tests {
             ipv6_extended_communities: vec![],
             pmsi: None,
             pmsi_raw: None,
+        }
+    }
+
+    /// #2062: the reply of `soft-in` counts every prefix, also when a pass over
+    /// the few prefixes of an RPKI change runs.
+    #[tokio::test]
+    async fn a_soft_in_does_not_join_a_partial_pass() {
+        let m = Arc::new(SessionManager::new("r1".into()));
+        let addr: IpAddr = "10.0.0.1".parse().unwrap();
+        let slot = PeerSlot::new(ResolvedPeer {
+            soft_reconfiguration_inbound: true,
+            ..peer("10.0.0.1")
+        });
+        m.peers.write().await.insert(addr, slot.clone());
+        let [ours, theirs] = [1, 2].map(std::net::Ipv4Addr::from);
+        slot.on_open(Role::Active, ours, theirs, Arc::default(), false)
+            .await;
+        slot.mark_established(Role::Active, false, Arc::default())
+            .await;
+        let mut rib = m.bgp_rib.lock().await;
+        rib.set_peer_soft_reconfig(addr, true);
+        let update = crate::message::UpdateMessage {
+            nlri: vec![
+                "10.1.0.0/24".parse().unwrap(),
+                "10.2.0.0/24".parse().unwrap(),
+            ],
+            attributes: Some(crate::message::PathAttributes {
+                next_hop: "10.0.0.1".parse().unwrap(),
+                ..attributes()
+            }),
+            ..Default::default()
         };
+        let id = "10.0.0.1".parse().unwrap();
+        rib.handle_update(addr, false, id, &update, &nos_rpl::ACCEPT_ALL);
+        // Both passes wait for the RIB: the partial one is still at its start.
+        m.start_revalidation(
+            slot,
+            rpki::RpkiDelta {
+                vrps: rpki::Changed::These(vec!["10.1.0.0/24".parse().unwrap()]),
+                ..Default::default()
+            },
+        );
+        let (families, ()) = tokio::join!(m.soft_in_local(addr), async {
+            tokio::task::yield_now().await;
+            drop(rib);
+        });
+        assert_eq!(families.unwrap().unwrap()[0].retained, 2);
+    }
+
+    #[tokio::test]
+    async fn vpn_summaries_render_rd_labels_and_rts_and_filter_by_family_and_rd() {
+        let m = SessionManager::new("r1".into());
+        let peer: IpAddr = "10.0.0.1".parse().unwrap();
+        let rd = |n| [0, 0, 0xfd, 0xe9, 0, 0, 0, n];
+        let attrs = attributes();
         let update = crate::message::UpdateMessage {
             withdrawn_routes: vec![],
             withdrawn_path_ids: vec![],

@@ -224,6 +224,8 @@ pub type ReevalResult = Result<Vec<nos_proto::FamilyReeval>, String>;
 struct ReevalState {
     generation: u64,
     running: bool,
+    /// The running pass covers only the prefixes of an RPKI change.
+    partial: bool,
     waiters: Vec<tokio::sync::oneshot::Sender<ReevalResult>>,
 }
 
@@ -416,15 +418,17 @@ impl PeerSlot {
     /// Registers a re-evaluation pass. `supersede` (a policy change or flag
     /// enable) starts a new generation and answers the old waiters
     /// `REEVAL_SUPERSEDED`; otherwise (`soft-in`) a running pass is joined: the
-    /// waiter is queued and `None` returned. `Some(generation)`: the caller
-    /// must run the pass.
+    /// waiter is queued and `None` returned. A `partial` pass is never joined by
+    /// a full one, but replaced. `Some(generation)`: the caller must run the
+    /// pass.
     pub fn reeval_begin(
         &self,
         supersede: bool,
+        partial: bool,
         waiter: Option<tokio::sync::oneshot::Sender<ReevalResult>>,
     ) -> Option<u64> {
         let mut st = self.reeval_state();
-        if supersede {
+        if supersede || st.running && st.partial && !partial {
             st.generation += 1;
             for w in std::mem::take(&mut st.waiters) {
                 let _ = w.send(Err(REEVAL_SUPERSEDED.into()));
@@ -434,6 +438,7 @@ impl PeerSlot {
             return None;
         }
         st.running = true;
+        st.partial = partial;
         st.waiters.extend(waiter);
         Some(st.generation)
     }
@@ -1201,20 +1206,30 @@ mod tests {
         let slot = peer_slot();
         let (t1, mut r1) = channel();
         let (t2, mut r2) = channel();
-        let generation = slot.reeval_begin(false, Some(t1)).expect("first starts");
-        assert_eq!(slot.reeval_begin(false, Some(t2)), None, "second joins");
+        let generation = slot
+            .reeval_begin(false, false, Some(t1))
+            .expect("first starts");
+        assert_eq!(
+            slot.reeval_begin(false, false, Some(t2)),
+            None,
+            "second joins"
+        );
         slot.reeval_finish(generation, &Ok(Vec::new()));
         assert_eq!(r1.try_recv().unwrap(), Ok(Vec::new()));
         assert_eq!(r2.try_recv().unwrap(), Ok(Vec::new()));
 
         let (t3, mut r3) = channel();
-        let old = slot.reeval_begin(false, Some(t3)).unwrap();
-        let newer = slot.reeval_begin(true, None).unwrap();
+        let old = slot.reeval_begin(false, false, Some(t3)).unwrap();
+        let newer = slot.reeval_begin(true, false, None).unwrap();
         assert!(!slot.reeval_current(old) && slot.reeval_current(newer));
         assert_eq!(r3.try_recv().unwrap(), Err(REEVAL_SUPERSEDED.to_string()));
         slot.reeval_finish(old, &Ok(Vec::new())); // a stale finish is a no-op
         let (t4, mut r4) = channel();
-        assert_eq!(slot.reeval_begin(false, Some(t4)), None, "still running");
+        assert_eq!(
+            slot.reeval_begin(false, false, Some(t4)),
+            None,
+            "still running"
+        );
         slot.reeval_finish(newer, &Err("disabled".into()));
         assert_eq!(r4.try_recv().unwrap(), Err("disabled".to_string()));
     }
