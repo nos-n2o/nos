@@ -432,7 +432,11 @@ impl<L: Lsa> Lsdb<L> {
         for l in &flushed {
             self.emit(l, None, InstallOutcome::Superseded);
         }
-        if !evicted.is_empty() {
+        // SPF input changes when an LSA reaches `MaxAge`, not when the held
+        // `MaxAge` copy is evicted later: SPF skips it already, and a kick
+        // per eviction kept the SPF throttle in `LongWait` after a
+        // premature age (#2086).
+        if !flushed.is_empty() {
             self.kick();
         }
         evicted
@@ -800,6 +804,28 @@ mod tests {
         assert!(!fired(&n));
         db.remove(&key());
         assert!(fired(&n));
+    }
+
+    /// An LSA reaching `MaxAge` by aging wakes the notify; the later eviction
+    /// of a held `MaxAge` copy (premature-aged ones included) does not (#2086).
+    #[tokio::test]
+    async fn aging_to_max_age_notifies_but_eviction_does_not() {
+        let n = Arc::new(tokio::sync::Notify::new());
+        let mut db = Db::with_notify(Arc::clone(&n));
+        let fired = |n: &tokio::sync::Notify| n.notified().now_or_never().is_some();
+        db.install(lsa(1));
+        assert!(fired(&n));
+        assert_eq!(
+            db.age_and_evict(MAX_AGE, &HashSet::new()),
+            Vec::<u32>::new()
+        );
+        assert!(fired(&n), "reaching MaxAge changes the SPF input");
+        let mut evicted = false;
+        for _ in 0..MAX_AGE_HOLD_TICKS {
+            evicted |= !db.age_and_evict(1, &HashSet::new()).is_empty();
+            assert!(!fired(&n), "no kick on a tick or on the eviction");
+        }
+        assert!(evicted);
     }
 
     fn sink(db: &mut Db) -> tokio::sync::broadcast::Receiver<FloodEvent<L>> {

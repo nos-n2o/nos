@@ -376,6 +376,42 @@ fn form(
     Form::Group
 }
 
+/// Hop sets that cannot be a group right now because a member has no egress
+/// (#2086): a link is down or its address is not back yet. Unlike `rejected`
+/// (a kernel refusal) this is not remembered for ever: `recheck_unresolved`
+/// drops an entry once every member resolves again, and the next pass then
+/// moves the routes into the group by a route replace. While an entry is held
+/// the hop set is `Form::Inline` in the desired and the installed shape, so a
+/// pass neither replaces its routes nor logs again.
+#[derive(Default)]
+struct Unresolved(HashMap<u32, HashSet<Key>>);
+
+impl Unresolved {
+    /// `true` when the entry is new.
+    fn mark(&mut self, table_id: u32, k: Key) -> bool {
+        self.0.entry(table_id).or_default().insert(k)
+    }
+    fn contains(&self, table_id: u32, k: &Key) -> bool {
+        self.0.get(&table_id).is_some_and(|s| s.contains(k))
+    }
+    fn of_table(&self, table_id: u32) -> Vec<Key> {
+        self.0
+            .get(&table_id)
+            .map_or_default(|s| s.iter().cloned().collect())
+    }
+    fn drop_entry(&mut self, table_id: u32, k: &Key) {
+        if let Some(s) = self.0.get_mut(&table_id) {
+            s.remove(k);
+        }
+    }
+    /// Drops the entries of `table_id` that no desired hop set uses any more.
+    fn prune(&mut self, table_id: u32, used: &HashSet<Key>) {
+        if let Some(s) = self.0.get_mut(&table_id) {
+            s.retain(|k| used.contains(k));
+        }
+    }
+}
+
 /// Startup hold (#654, #1894): whether the removal of a kernel `slot` waits.
 /// Only a slot nobody wants and this process never installed (`own`, the
 /// record before this pass): a predecessor's route. A slot re-added with new
@@ -458,6 +494,7 @@ pub struct LinuxRibDriver {
     groups_disabled: AtomicBool,
     /// Hop sets the kernel refused as a group (`EINVAL`): inline for those.
     rejected: Mutex<HashSet<Key>>,
+    unresolved: Mutex<Unresolved>,
 }
 
 impl LinuxRibDriver {
@@ -483,6 +520,7 @@ impl LinuxRibDriver {
             create_lock: tokio::sync::Mutex::new(()),
             groups_disabled: AtomicBool::new(false),
             rejected: Mutex::new(HashSet::new()),
+            unresolved: Mutex::new(Unresolved::default()),
         })
     }
 
@@ -500,7 +538,15 @@ impl LinuxRibDriver {
 
     /// How `hops` at a slot want to be installed: a group for a primary
     /// multipath route unless groups are off or this hop set was refused.
-    fn form_for(&self, hops: &[NextHop], backup: bool, via: &[Via]) -> Form {
+    fn form_for(&self, table_id: u32, hops: &[NextHop], backup: bool, via: &[Via]) -> Form {
+        if self
+            .unresolved
+            .lock()
+            .unwrap()
+            .contains(table_id, &key(hops))
+        {
+            return Form::Inline;
+        }
         let disabled = self.groups_disabled.load(Ordering::SeqCst);
         form(
             disabled,
@@ -865,7 +911,7 @@ impl LinuxRibDriver {
     ) -> Result<Placed, DriverError> {
         let replace = old.is_some();
         let via = if backup { &[][..] } else { via };
-        let want_group = self.form_for(hops, backup, via) == Form::Group;
+        let want_group = self.form_for(table_id, hops, backup, via) == Form::Group;
         let gateway = show_gateways(hops.iter().map(|h| &h.gateway));
         // An `Evpn` route leaves `onlink` through the L3 VNI's bridge: its
         // gateway is the remote VTEP, resolved by `sync_l3vni`'s neighbour.
@@ -1257,6 +1303,7 @@ impl LinuxRibDriver {
         type Olds = HashMap<Slot, (Hops, Option<u32>)>;
         type Item = (IpNet, Olds, Slots, Option<RouteSource>, (bool, Vec<Via>));
         self.ensure_nh_table(table_id).await;
+        self.recheck_unresolved(table_id).await;
         let mut items: Vec<Item> = {
             let installed = self.installed.lock().unwrap();
             let nexthops = self.nexthops.lock().unwrap();
@@ -1362,7 +1409,7 @@ impl LinuxRibDriver {
                     let (o, n) = (old.get(&slot), new.get(&slot));
                     let old_shape = o.map(|(h, g)| (key(h), form_of(*g)));
                     let via = if slot.1 { &[][..] } else { &via[..] };
-                    let new_shape = n.map(|h| (key(h), self.form_for(h, slot.1, via)));
+                    let new_shape = n.map(|h| (key(h), self.form_for(table_id, h, slot.1, via)));
                     let op = slot_op(old_shape.as_ref(), new_shape.as_ref());
                     let step = match (op, o, n) {
                         (SlotOp::Remove, Some((o, g)), _) => self
@@ -1445,7 +1492,7 @@ impl LinuxRibDriver {
         let h = hops?;
         let tagged = !via.is_empty() && !slot.1;
         let v4 = slot.0.addr().is_ipv4();
-        let plain = self.form_for(h, slot.1, via) == Form::Group
+        let plain = self.form_for(table_id, h, slot.1, via) == Form::Group
             && source != Some(RouteSource::Evpn)
             && h.iter().all(|x| {
                 (tagged || x.labels.is_empty()) && (x.gateway.is_ipv4() == v4 || (tagged && v4))
@@ -1553,6 +1600,7 @@ impl LinuxRibDriver {
         best_routes: &HashMap<IpNet, RibEntry>,
         keep_stale: bool,
     ) -> Result<(), DriverError> {
+        self.recheck_unresolved(table_id).await;
         // Slots this process installed (#1894): read before this pass
         // overwrites the record.
         let own: HashSet<Slot> = self
@@ -1606,11 +1654,17 @@ impl LinuxRibDriver {
             .iter()
             .flat_map(|(prefix, entry)| slots(*prefix, entry))
             .collect();
+        // A hop set no route wants any more is not waited for (#2086).
+        let used: HashSet<Key> = desired_full.values().map(|h| key(h)).collect();
+        self.unresolved.lock().unwrap().prune(table_id, &used);
         let desired: HashMap<Slot, Shape> = desired_full
             .iter()
             .map(|(slot, hops)| {
                 let via = slot_via(*slot, best_routes);
-                (*slot, (key(hops), self.form_for(hops, slot.1, via)))
+                (
+                    *slot,
+                    (key(hops), self.form_for(table_id, hops, slot.1, via)),
+                )
             })
             .collect();
 
@@ -2661,7 +2715,12 @@ impl LinuxRibDriver {
                 None => self.egress_of(table_id, h.gateway).await,
             };
             let Some(oif) = oif else {
-                self.reject(hops, &std::io::Error::other("no egress for a member"));
+                // Not a refusal: the egress comes back with the link (#2086).
+                let k = key(hops);
+                if self.unresolved.lock().unwrap().mark(table_id, k.clone()) {
+                    let gateway = show_gateways(k.iter().map(|(gw, ..)| gw));
+                    warn!(%gateway, table_id, "no egress for a member of these hops, installing them inline until it is back");
+                }
                 return None;
             };
             let weight = u16::try_from(h.weight.unwrap_or(1).max(1)).unwrap_or(u16::MAX);
@@ -2692,6 +2751,8 @@ impl LinuxRibDriver {
             tables.get_mut(&table_id).and_then(|t| t.ensure(&members))
         };
         let Some(plan) = plan else {
+            // ponytail: stays remembered until restart (ids come back only by
+            // garbage collection); recheck like `Unresolved` if it ever bites.
             self.reject(hops, &std::io::Error::other("nexthop ids exhausted"));
             return Ok(None);
         };
@@ -2745,7 +2806,22 @@ impl LinuxRibDriver {
         }
     }
 
-    /// Remembers that `hops` cannot be a group (refused, no egress, no ids): they
+    /// Forgets the unresolved hop sets of `table_id` whose members all have an
+    /// egress again (#2086); the next pass moves their routes into the group.
+    async fn recheck_unresolved(&self, table_id: u32) {
+        let entries = self.unresolved.lock().unwrap().of_table(table_id);
+        for k in entries {
+            let mut back = true;
+            for (gw, ifindex, ..) in &k {
+                back &= ifindex.is_some() || self.egress_of(table_id, *gw).await.is_some();
+            }
+            if back {
+                self.unresolved.lock().unwrap().drop_entry(table_id, &k);
+            }
+        }
+    }
+
+    /// Remembers that `hops` cannot be a group (refused, no ids): they
     /// install inline, and a later pass does not try again (no replace loop).
     fn reject(&self, hops: &[NextHop], e: &std::io::Error) {
         let k = key(hops);
@@ -4313,6 +4389,29 @@ mod tests {
             &HashMap::from([(slot, group)]),
         );
         assert_eq!((add.len(), remove.len()), (1, 1));
+    }
+
+    #[test]
+    fn unresolved_hops_come_back_and_are_per_table() {
+        let k: Key = vec![("10.63.2.2".parse().unwrap(), None, vec![16004], 3)];
+        let mut u = Unresolved::default();
+        assert!(!u.contains(100, &k));
+        assert!(u.mark(100, k.clone()), "first mark is new");
+        assert!(!u.mark(100, k.clone()), "second mark logs nothing");
+        assert!(u.contains(100, &k) && !u.contains(101, &k));
+        assert_eq!(u.of_table(100), vec![k.clone()]);
+        u.drop_entry(100, &k);
+        assert!(
+            !u.contains(100, &k),
+            "an egress that is back is not remembered"
+        );
+        assert_eq!(u.of_table(100).len(), 0);
+        let other: Key = vec![("10.63.9.2".parse().unwrap(), None, vec![], 1)];
+        u.mark(100, k.clone());
+        u.mark(100, other.clone());
+        u.prune(100, &HashSet::from([other.clone()]));
+        assert!(!u.contains(100, &k), "a withdrawn hop set is pruned");
+        assert!(u.contains(100, &other));
     }
 
     #[test]

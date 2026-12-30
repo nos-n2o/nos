@@ -54,6 +54,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **SRv6 `End.X`** (#2058): the route now names its output interface, so a link-local next hop works (Linux 6.17), and `end-x ... function` keeps a SID when another entry is removed. One SID the kernel refuses no longer stops the others.
 - **IS-IS hello interval**: a level-2-only point-to-point circuit sends its hellos at `hello-interval-level-2`, the interval its holding time is computed from; before, it used the level 1 interval, so a short level 2 interval alone made the adjacency flap (#2059).
 - **BGP prefix ORF**: an entry a peer sends with the highest sequence number (4294967295) no longer permits every prefix that no entry matches (#2062).
+- **OSPF/OSPFv3 SPF throttle** (#2086): evicting a held `MaxAge` LSA no longer wakes the SPF throttle (an LSA that reaches `MaxAge` does), so the flush of a premature-aged LSA no longer holds the throttle in `long_wait` and delays the next real change by 5 s.
+- **Nexthop groups after a link flap** (#2086): `nos-ribd` no longer remembers a hop set whose egress was missing for a moment (link down, address not back yet) as "no group" until it restarts; its routes move back into the nexthop group once the egress resolves.
 
 ### Upgrade notes
 
