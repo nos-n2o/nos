@@ -1434,7 +1434,7 @@ async fn srp_steps(w: &World) -> anyhow::Result<()> {
     .await?;
 
     // DIAG-2086 (temporary)
-    for i in 0..6 {
+    for _ in 0..6 {
         srp_shut(w, true).await?;
         tokio::time::sleep(std::time::Duration::from_secs(4)).await;
         srp_shut(w, false).await?;
