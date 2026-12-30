@@ -91,6 +91,29 @@ set routing-table underlay segment-routing policy GOLD candidate-path 100 segmen
 - Do not put the uN of the endpoint at the end of the list: the service SID already contains it.
 - Traffic that is not a VPN route needs a last segment that removes the outer header (`End.DT46` or uDT46).
 
+## SR policies from BGP (RFC 9830)
+
+A controller can send candidate paths to `nos-bgpd` in the families `ipv4-sr-policy` and `ipv6-sr-policy` (SAFI 73). Each one is a candidate path of the policy for its (colour, endpoint), next to the paths that you configured.
+
+```
+edit bgp instance r1 peer-group controller
+set remote-as 65001
+set address-family ipv4-sr-policy
+set maximum-prefix ipv4-sr-policy limit 1000
+```
+
+- NOS uses a path when a Route Target (`<router-id>:0`) names the router ID of this BGP instance, or when it has no Route Target and has the `NO_ADVERTISE` community. It keeps the others, and reflects them, but does not use them.
+- The path with the highest preference is used (100 when the controller sends none). For equal preferences, a configured path comes before a BGP path.
+- A policy that only BGP gives has the name `bgp <colour> <endpoint>`.
+- The binding SID, the weights, the drop-upon-invalid flag and the policy name of the controller are used. A binding SID that is not free is ignored.
+- Segments of type A (MPLS label) and type B (SRv6 SID) are supported. A path with an other segment type or an SRv6 binding SID is not used; `nos-bgpd` says why in its debug log.
+- At most 64 lists for each path and 16 segments for each list.
+- A malformed path is treated as withdrawn; the session stays up.
+- NOS does not originate SR policies in BGP, and does not send them to eBGP peers. Import and export policies do not apply to these families.
+- SR policies are powerful: a controller can steer your traffic. Accept these families only from trusted iBGP peers.
+
+`show segment-routing policy` shows who sent the path: `from bgp <as>/<node>/<distinguisher>`.
+
 ## Check
 
 - `show segment-routing policy [table <t>]`: each policy, its candidate paths and lists, the active one, and the reason when a path or list is not used.
@@ -113,7 +136,7 @@ set routing-table underlay segment-routing policy GOLD candidate-path 100 segmen
 
 ## Limits
 
-- No steering per flow, composite path, BFD on a policy, SRLB, computation of a path from constraints, or PCEP. BGP does not distribute policies (SAFI 73).
+- No steering per flow, composite path, BFD on a policy, SRLB, computation of a path from constraints, or PCEP. NOS receives policies in BGP but does not originate them.
 - A transit router does not protect a segment: after a failure in the middle of the path, traffic waits for the IGP.
 - An SRv6 segment list uses one next hop, also when the route to its first segment has several.
 - When a local link goes down, the kernel removes the nexthop groups over it, and NOS then installs the routes again one by one. The backup route carries the traffic during that time.
@@ -139,4 +162,4 @@ All settings are under `routing-table <t> segment-routing`.
 
 `color-steering` (`true`, `false`; default `false`) is on a BGP peer-group.
 
-Test: `nos-e2e sr-policy` (SR-MPLS) and `nos-e2e srv6-usid` (SRv6).
+Test: `nos-e2e sr-policy` (SR-MPLS), `nos-e2e sr-policy-bgp` (policies from BGP) and `nos-e2e srv6-usid` (SRv6).

@@ -19,6 +19,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/bgp/flowspec` | One page of received Flowspec routes, per instance | show |
 | GET | `/v1/bgp/ipv4-labeled-unicast` | One page of received IPv4 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
 | GET | `/v1/bgp/ipv6-labeled-unicast` | One page of received IPv6 labeled-unicast routes (RFC 8277, SAFI 4), per instance | show |
+| GET | `/v1/bgp/link-state` | One page of BGP-LS objects (RFC 9552), per instance, optionally of one kind | show |
 | GET | `/v1/bgp/routes` | One page of IPv4/IPv6 unicast routes with RPKI origin validation state, per instance | show |
 | GET | `/v1/bgp/rpki` | RPKI cache sessions (RFC 8210), per instance | show |
 | GET | `/v1/bgp/summary` | BGP session summary, per instance | show |
@@ -119,4 +120,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1230 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1249 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

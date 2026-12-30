@@ -552,6 +552,8 @@ Limits against the RFCs:
 - Limit: the RFC 7166 authentication trailer is located without the LLS block, so a packet that carries both does not verify (#1810).
 - Limit: if two prefixes hash to the same Link State ID (probability 2^-32 per pair), the later one probes the next ID; after a restart the order of first use may differ and the two IDs may swap once.
 
+To send the topology to a controller, see [BGP-LS](bgp.md#bgp-ls-export-the-igp-topology-rfc-9552).
+
 ## Configuration reference
 
 Fields, types, defaults and validation are those of [OSPF](ospf.md#configuration-reference), with `ospfv3` for `ospf` in the commands and `ospfv3-instance` for `ospf-instance` in the paths. Only the differences are listed here. All paths are relative to `/v1/transactions/{tx}/`.

@@ -71,6 +71,7 @@ There is an external query API: `server.rs` serves `nos_proto::rib::{RibRequest,
 - `drop-upon-invalid`: a blackhole for the routes; no ILM entry for the binding SID, which drops too. During the startup hold (`sr_hold`) nothing is installed for it.
 - Order in one gate hold: the route deltas, then the ILM set, so a binding SID never goes before the routes that replace it.
 - A local link that goes down makes the kernel flush the nexthops and groups over it with their routes. The backup slot is a route of its own and carries the traffic; the routes are then installed one by one, not by a group replace.
+- BGP candidate paths (`PushSrPolicies`, #2061) have Protocol-Origin 20 and compete with the configured ones (30) by RFC 9256 section 2.9. `set_sr_bgp` replaces the whole set; a table without a `bgp-instance` has none. A binding SID that is another source's label is not used. While no policy exists at all, coloured routes have no steering key: when the first one comes or the last one goes, all coloured winners are applied again.
 - `SrPolicyChanged` (event) and `sr policy changed` (log) on each change of the active path.
 - `ponytail:` an SRv6 list uses the first hop of the route to its first segment only (no ECMP).
 

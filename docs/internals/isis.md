@@ -19,6 +19,7 @@ How `nos-isis` (binary `nos-isisd`) is built. The rules to respect when editing 
 - `auth.rs`: RFC 5304/5310 sign and verify over a PDU buffer (`KeySet`). MD5: digest zeroed while hashing. SHA: key Ko of exactly L bytes (zero-padded, or H(K)), digest field filled with Apad (`0x878FE1F3` repeated); LSP checksum and lifetime zero for the hash. TLV 10 is placed first; hellos are signed after padding. A scope whose secret is unknown fails closed.
 - `bfd_client.rs`: the IS-IS `Host` of `nos_daemon::bfd_client`: sessions keyed by (neighbour address, device), one per address family; the profile map lives outside `CircuitSpec`, so adding BFD restarts no circuit.
 - `restart.rs`: RFC 8706, pure: TLV 211 flag rules, T1 per circuit, T2 per level, T3 from the RA times, the helper hold per adjacency, the marker file `<state-dir>/<instance>.gr` (planned: written at SIGTERM; unplanned: rewritten every 5 s in mode `restarter`).
+- `topology.rs` (#2061): the LSDBs as neutral objects (`nos_proto::topology`) for the BGP-LS export of `nos-bgpd`. Pure; runs after an SPF run, only while `SubscribeTopology` has a subscriber (`nos_daemon::topology::TopologyFeed`).
 - `sr.rs`: RFC 8667: one `SrDb` per level from the LSDB (first SRGB range, algorithm 0, conflicts: lowest system ID wins), the label stack per next hop, the dynamic Adj-SID labels (from 24000, one per circuit, neighbour and family, never freed), the ILM builder and `IsisSrSummary`.
 
 ## Wire constants and their sources

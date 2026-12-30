@@ -259,6 +259,8 @@ commit
 
 A database row has the LSP ID, level, sequence number, checksum and remaining lifetime. A route row has the prefix, level, metric and next hops. `show route` lists the installed routes with source `isis`.
 
+To send the IS-IS topology to a controller, see [BGP-LS](bgp.md#bgp-ls-export-the-igp-topology-rfc-9552). For that, the LSPs always have the link address sub-TLVs (6 and 8, 12 and 13, or the link identifiers 4 when there is no address).
+
 A neighbour row has the system ID, hostname, interface, level, state (`Down`, `Initializing`, `Up`), SNPA, hold time, area addresses, priority, the three-way state, the neighbour's IPv4 and IPv6 addresses, `bfd`, `topologies` and `restart_hold_secs`. A circuit row has the circuit type, link type, state, DIS per level, metrics, the adjacency count and the counters `padded_hellos`, `oversize_dropped` and `auth_failures`. A route row also has `labels` and `backup`. The status has the restart mode, state and timers, the per-level authentication failures and the topologies.
 
 ## Verification notes

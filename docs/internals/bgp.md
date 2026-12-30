@@ -186,6 +186,8 @@ A `BgpPeerGroup`'s `maximum_prefix` (`nos_proto::BgpMaximumPrefix`, one `Option<
 - Stale sweeps (RFC 7313 purge, GR) remove the raw copy only for keys that were held; a rejected route the peer silently stops sending after a refresh stays retained until its withdrawal or the session ends (`ponytail`, same as unicast).
 - Verified by `nos-e2e policy` (two nos routers), `soft-reconfig-frr` (FRR with `dont-capability-negotiate`), and, for #866, the `evpn`, `vpn` and `flowspec` phases.
 
+- `soft-in` joins a running full pass, but replaces a partial one (`start_revalidation`, the prefixes of an RPKI change), so its reply always counts all prefixes (#2061).
+
 ### BMP exporter (RFC 7854, #878)
 
 - Code: `bmp.rs` (pure codec, then `Hub` and the station task). One `Hub` per instance lives in `SharedRib` (`bgp_rib.bmp()`); it is always there and does nothing without stations.
@@ -547,6 +549,17 @@ Done in #1084 (receive side) and #1085 (selection and propagation, below). The a
 - A change of `color-steering` restarts the session, like `announce-rpki-state`.
 - `vpn_push_client`: the key of a resolution is `NextHopQuery` (PE or service SID, colours). The answer has the transport stack; the received labels go under it. `Following` keeps one `SubscribeRouteChanges` on the underlay table and wakes the client only for a change that covers a PE.
 
+### BGP-LS and SR Policy (#2061)
+
+- `rib/opaque.rs` holds both families. The key is the whole NLRI as bytes; attribute 29 and attribute 23 stay in `RibRoute::unknown`. So an object goes out as it came in, unknown types and TLVs included. Decision, propagation, graceful restart, LLGR, maximum-prefix and BMP follow the other families.
+- `link_state.rs` is the only place that knows the BGP-LS TLVs: `split_nlris` and `attribute_well_formed` for received data (RFC 9552 section 8.2.2), `encode_nlri` and `encode_attribute` for ours, `describe` for `show`.
+- `link_state_client.rs`: one task for each `link-state-source`. It resolves the IGP daemon at the broker, sends `SubscribeTopology` and gives the objects to `BgpRib::link_state_feed` in chunks of 512. The first message is a whole topology.
+- Feed loss: the objects become stale with a deadline of 60 s (`FEED_HOLD`). A new whole topology confirms, replaces or adds at once; an object that it does not have goes at the deadline (5 s tick), because the first database of a restarted daemon is partial.
+- After a restart of `nos-bgpd`, the selection deferral also waits for the first whole topology of each source (`link_state_ready`).
+- A pseudonode link has no link descriptor, as in RFC 9552 sections 5.2.2, 5.10 and 5.11. FRR 10.7.1 resets the session on it.
+- `sr_policy.rs` parses SAFI 73: `well_formed` decides treat-as-withdraw, `candidate` gives the path of a best route that this router can use. `BgpRib::sr_policies` collects them, and `rib_push_client` sends the full set with `PushSrPolicies` when it changes, before the routes, so that a route does not go on the IGP path first.
+- A route of SAFI 73 is not advertised outside the AS or the confederation.
+
 ### Policy hooks on VPN routes (#582)
 
 - Import policy runs in `vpn_out::learn_batch` through `apply_policy(.., Some(rd))` when the path is stored, before VRF import by RT: an RT added there steers the route into other tables, a reject withdraws a held copy, and the stored and reflected path carries the edit.
@@ -598,6 +611,7 @@ Reachable through the watchdog with no watchdog code changes, via its existing o
 
 | Module | Role |
 |--------|------|
+| `link_state.rs`, `link_state_client.rs`, `sr_policy.rs`, `rib/opaque.rs` | BGP-LS and SR Policy, see "BGP-LS and SR Policy" above |
 | `main.rs` | Arg parsing (`--instance`, `--watchdog-socket`, `--listen-socket`, `--log-socket`), resolves `nos-configd`'s address via the watchdog broker before starting, SIGINT+SIGTERM shutdown wait, spawns `reconcile::run` and `server::start` sharing one `Arc<SessionManager>`. Built with `--features dhat-heap`, it also swaps in the `dhat` global allocator and writes a heap-profile report (`--profile-memory-out`, default `dhat-heap.json`) on any exit path — see "Memory profiling" below |
 | `rib_client.rs` | One-shot `get_vrf_name` — the client side of `RibRequest::GetVrfName` |
 | `rib_push_client.rs` | Pushes this instance's current best-path routes (peer-learned only — a `Local`-origin/redistributed loc-rib entry has no real next-hop and is never pushed) to the owning `nos-ribd` instance for kernel installation, via `RibRequest::PushBgpRoutes` over a persistent connection (`Full` on connect, diffed `Add`/`Remove` after) — the reverse-direction structural twin of `nos-rib`'s `bgp_client.rs`. Change-driven (#420): the shared RIB is a `rib::SharedRib` whose write guard bumps a `watch<u64>` generation on release (`SessionManager::push_changed`), so every mutation path wakes the push tasks without a hook per call site (a `watch` rather than a `Notify`, because three tasks — this one and the two `fdb_push_client` feeds — share it and `Notify` loses or single-delivers wakeups). After a wake it holds down 50ms (a UPDATE burst becomes one diff), snapshots and diffs; a 10s fallback tick re-diffs when nothing was signalled. `ponytail:` any `&mut` access bumps, including per-peer settings that cannot change the snapshot — a spurious wake costs one snapshot + diff. Over mutually authenticated TLS (`nos_pki::connect(.., Role::Ribd, &table)`); `nos-ribd` accepts `PushBgpRoutes` only from the `bgpd` role. Measured cost of TLS on this stream is negligible (postcard dominates: a 100k-route `Full` is ~1 MiB, ~10ms end to end either way; `tools/bench-bgp.sh`'s convergence and `updates_per_s` are unchanged). Every push goes through `BgpRouteUpdate::frames` (at most 2048 routes per frame, so a full table with IPv6 routes and backups never trips the 16 MiB `MAX_FRAME`); a larger `Full` is sent as `FullPart`s closed by a `Full`, which `nos-ribd` assembles before applying (`nos-e2e bgp-push-chunked`). **Known limitation, independent of TLS:** the inner loop writes only when the route diff is non-empty, so a `nos-ribd` restart (which loses this instance's routes from its in-memory RIB) isn't noticed until the next route change — nothing detects the dead connection meanwhile. Fix by reading the (reply-less) connection for EOF alongside the wake-up (as `fdb_push_client` does), or resending a `Full` periodically. A freshly started process sends no `Full` until `reconcile::restart_check` has run: when `nos-ribd` still holds BGP routes, not until the selection deferral ends (`push_snapshot` returns no table meanwhile), so its first `Full` is the re-selected RIB; otherwise it is the still-empty RIB, which replaces whatever `nos-ribd` held — why the F bit is then 0 (see "Graceful restart"). |

@@ -382,7 +382,7 @@ Unrecognized path attributes (RFC 4271 sections 5 and 6.3):
 
 ### Address families
 
-`set address-family ipv4|ipv6|l2vpn-evpn|ipv4-flowspec|ipv6-flowspec|vpnv4|vpnv6` adds an address family to a peer-group, and `delete address-family <af>` removes one. A peer-group needs at least one. The address families are independent of whether the peer is reached over IPv4 or IPv6: an IPv6 peer can carry IPv4 routes and the reverse.
+`set address-family ipv4|ipv6|l2vpn-evpn|ipv4-flowspec|ipv6-flowspec|vpnv4|vpnv6|link-state|ipv4-sr-policy|ipv6-sr-policy` adds an address family to a peer-group, and `delete address-family <af>` removes one. A peer-group needs at least one. The address families are independent of whether the peer is reached over IPv4 or IPv6: an IPv6 peer can carry IPv4 routes and the reverse.
 
 - IPv6 routes over an IPv4 session need no Extended Next Hop capability (RFC 4798, RFC 8950 section 1): the next hop is IPv4-mapped (`::ffff:a.b.c.d`, 16 octets), unmapped to the IPv4 address on receipt and sent as our session address; `nos-ribd` does not program the resulting unlabelled IPv6 route (see [routing tables](routing-tables.md)); an IPv6 labeled route over an IPv4 next hop is installed (6PE, see [Labeled unicast](#labeled-unicast-rfc-8277)). A mapped next hop on an IPv6 session is still invalid. IPv4 routes over an IPv6 session still need the peer's Extended Next Hop capability (RFC 8950).
 
@@ -390,10 +390,12 @@ Unrecognized path attributes (RFC 4271 sections 5 and 6.3):
 - `l2vpn-evpn` (RFC 7432) carries EVPN routes for VXLAN broadcast domains. It is described with the rest of EVPN.
 - `ipv4-flowspec` and `ipv6-flowspec` (RFC 8955, RFC 8956) carry Flowspec rules. See [Flowspec](#flowspec-rfc-8955-rfc-8956).
 - `vpnv4` and `vpnv6` (RFC 4364, RFC 4659) are the L3VPN families. See [L3VPN](#l3vpn-vpnv4vpnv6).
+- `link-state` (RFC 9552) carries the topology of an IGP. See [BGP-LS](#bgp-ls-export-the-igp-topology-rfc-9552).
+- `ipv4-sr-policy` and `ipv6-sr-policy` (RFC 9830) receive SR policies from a controller. See [SR policies from BGP](segment-routing.md#sr-policies-from-bgp-rfc-9830).
 
 NLRI of a family the session did not negotiate (including SAFI 2 multicast, which NOS never negotiates) is ignored, never installed as unicast. One rate-limited warning per peer says `family not negotiated on this session, ignored`; the session stays up and nothing is withdrawn.
 
-Over REST the list is `address_families`, with the values `Ipv4Unicast`, `Ipv6Unicast`, `L2vpnEvpn`, `Ipv4Flowspec`, `Ipv6Flowspec`, `Vpnv4Unicast` and `Vpnv6Unicast`: `PUT …/peer-group/pg1/address-family/Ipv6Unicast` with body `"Ipv6Unicast"` adds one, and `DELETE` on the same path removes it.
+Over REST the list is `address_families`, with the values `Ipv4Unicast`, `Ipv6Unicast`, `L2vpnEvpn`, `Ipv4Flowspec`, `Ipv6Flowspec`, `Vpnv4Unicast`, `Vpnv6Unicast`, `LinkState`, `Ipv4SrPolicy` and `Ipv6SrPolicy`: `PUT …/peer-group/pg1/address-family/Ipv6Unicast` with body `"Ipv6Unicast"` adds one, and `DELETE` on the same path removes it.
 
 ### L3VPN (VPNv4/VPNv6)
 
@@ -1198,7 +1200,7 @@ $C -X PUT -H 'Content-Type: application/json' -d '{"address":"192.0.2.50","port"
   $B/v1/transactions/t9/bgp-instance/r1/rpki-cache/192.0.2.50
 ```
 
-The port defaults to 323 (324 with [TLS](#rtr-over-tls)) and the preference to 0. The instance's nos-bgpd connects to the caches from inside the instance's VRF, over the RTR protocol.
+The port defaults to 323 (324 with [TLS](#rtr-over-tls); a port that the saved configuration holds, 323 included, stays when `tls` is added: remove it to get 324) and the preference to 0. The instance's nos-bgpd connects to the caches from inside the instance's VRF, over the RTR protocol.
 
 - It starts with version 2 (draft-ietf-sidrops-8210bis), the only version that carries [ASPA records](#aspa-path-verification). If the cache refuses it, or closes without an answer, it goes down one version at a time: 1 (RFC 8210), then 0 (RFC 6810).
 - A cache that answered with version 2 is not downgraded while its data is in use: a close without an answer is then only a failure.
@@ -1373,6 +1375,61 @@ Before you turn it on:
 - Only the AS path as received is verified: the `local-as` and what your import policy prepends are left out.
 - IPv4 and IPv6 unicast only.
 
+### BGP-LS: export the IGP topology (RFC 9552)
+
+BGP-LS sends the nodes, links and prefixes of an IGP domain to a controller, a path computation element for example. NOS takes the topology from its own IS-IS, OSPFv2 or OSPFv3 daemon and sends it in the `link-state` family. NOS itself does not use the data that it receives: it stores and reflects it.
+
+**Before you start**
+
+- The topology is confidential: it shows the whole network. Send it to trusted iBGP peers only.
+- Use a session of its own, better a separate route reflector, so that a fault in this family does not reset your route sessions.
+- The peer must negotiate the family. FRR 10.7.1 and GoBGP 4.9.0 do. FRR 10.7.1 resets the session when it receives a link of a LAN pseudonode, because this link has no link descriptor (RFC 9552 section 5.2.2 permits that). Send BGP-LS to FRR only from a domain with point-to-point links alone.
+
+**Export a domain**
+
+```
+set bgp instance r1 link-state-source core protocol isis
+set bgp instance r1 link-state-source core igp-instance isis1
+set bgp instance r1 link-state-source core instance-id 100
+edit bgp instance r1 peer-group controller
+set remote-as 65001
+set address-family link-state
+```
+
+- Two routers or more must export one domain, so that the topology survives the loss of one. On all of them, set the same `instance-id` and the same `link-state-as` (default: `asn`).
+- Two IGP domains need two identifiers. NOS cannot see a wrong value on another router: the controller then holds each object two times, or mixes two domains.
+- The IGP instance can be in another routing table than the BGP instance. An IGP instance without a source does no extra work.
+
+**Receive and reflect**
+
+- By default, the BGP-LS objects of a peer are read and dropped. On the route reflector, set `link-state-receive` on the peer-group of the producers, and a limit: `set maximum-prefix link-state limit 100000`.
+- An object is reflected byte for byte, with its next hop, also when NOS does not know its type or its TLVs.
+- An object with TLVs in the wrong order is discarded. A malformed attribute is dropped and its object kept. The session stays up in both cases.
+
+**What is exported**
+
+- Nodes: name, flags, router IDs, IS-IS areas, SRGB, algorithms, flexible algorithm definitions.
+- Links, one for each direction: metrics, administrative groups, bandwidth and delay when the IGP has them, Adj-SIDs.
+- Prefixes: metric, tag, OSPF route type and forwarding address, Prefix-SIDs.
+- Not exported: virtual links, objects of a node that SPF cannot reach, SRv6 SIDs, SRLGs.
+
+**Withdrawal**
+
+- A link or a prefix that goes away is withdrawn at once, and nothing else is.
+- When the IGP daemon stops, its objects stay for 60 seconds. When it returns in that time, nothing is withdrawn.
+- When you remove the source, its objects are withdrawn at once.
+
+**Check**
+
+- `show bgp link-state [node|link|prefix]` starts with one line for each source: connected or not, the number of objects and of stale objects.
+- `GET /v1/bgp/link-state` gives the same with the raw NLRI in hex. Parameters: `kind`, `instance`, and with `instance` also `limit` (default 1000) and `after`.
+
+**Limits**
+
+- Import and export policies and soft reconfiguration do not apply to this family.
+- NOS does not limit the rate of BGP-LS updates (RFC 9552 proposes 200 per second). The SPF throttle of the IGP limits the changes.
+- An own object larger than 3800 bytes is not sent, and a warning is logged.
+
 ### ADD-PATH (RFC 7911)
 
 ADD-PATH lets one session carry several paths for the same prefix, each under its own path identifier. Turn it on per peer-group:
@@ -1539,6 +1596,8 @@ Created with `edit bgp instance <name>`; deleted with `delete bgp instance <name
 | listen-limit | `set bgp instance <i> listen-limit <n>`; `delete … listen-limit` | `…/listen-limit`, number or `null` | 1 to 5000; default 100 | none | Most dynamic peers at once | `show log nos-bgpd[<i>]` |
 | listen-idle | `set bgp instance <i> listen-idle <s>`; `delete … listen-idle` | `…/listen-idle`, number or `null` | seconds, at least 1; default 60 | none | How long a down dynamic peer is kept | `show bgp summary` |
 | interface-peer | `set bgp instance <i> interface-peer <ifname> peer-group <g>`; `delete … interface-peer <ifname>` | `…/interface-peer/<ifname>`, `{"interface":"eth1","peer_group":"fabric"}` | list, keyed by interface; default: none | interface exists with an ra-profile; group exists, no MD5/TCP-AO | Unnumbered peer; see [Unnumbered peers](#unnumbered-peers-interface-peer) | `show bgp summary` (`Interface`) |
+| link-state-source | `set bgp instance <i> link-state-source <name> protocol isis\|ospf\|ospfv3 igp-instance <n> instance-id <id>`; `delete … link-state-source <name>` | `…/link-state-source/<name>`, `{"name":"core","protocol":"isis","igp_instance":"isis1","instance_id":100}` | list, keyed by name; default: none; `instance-id` 0 to 18446744073709551615 | the IGP instance exists | Exports the topology of that IGP instance, see [BGP-LS](#bgp-ls-export-the-igp-topology-rfc-9552) | `show bgp link-state` |
+| link-state-as | `set bgp instance <i> link-state-as <n>`; `delete … link-state-as` | `…/link-state-as`, number or `null` | default: `asn` | 1 to 4294967294 | AS number in the node descriptors | `show bgp link-state` |
 | routing table | `set routing-table <t> bgp-instance <i>`; `delete routing-table <t> bgp-instance` | `routing-table/<t>/bgp-instance`, `"r1"` | name; default: none | instance must exist; one table per instance | Runs the instance in that table's VRF. Without it, the instance opens no session | `show bgp summary` |
 
 `bgp-instance/<name>/routing-table` and `bgp-instance/<name>/redistribute-policy` also appear in the REST tree. They are read-only copies of the routing table's settings, recomputed at every commit; set the routing table's fields instead.
@@ -1555,7 +1614,7 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | flowspec-export-policy | `… flowspec-export-policy <policy>` / `set flowspec-export-policy <policy>`; `delete flowspec-export-policy` | `…/flowspec-export-policy`, a policy name or `null` | policy name; default: advertise every rule | `accept-all`, `deny-all` or an existing policy-definition | Accepts, rejects or rewrites Flowspec rules advertised to the peers; applied in place | peer's `show bgp flowspec` |
 | flowspec-validation | `… flowspec-validation disable-dest-prefix-rule <bool>` / `set flowspec-validation disable-dest-prefix-rule <bool>` | `…/flowspec-validation`, `{"disable_dest_prefix_rule":false}` | bool; default false | none | Accepts Flowspec rules without a destination prefix (RFC 8955 section 6 rule (a)); changing it restarts the sessions | `show bgp flowspec` |
 | flowspec-validation rfc8955-strict | `… flowspec-validation rfc8955-strict <bool>` / `set flowspec-validation rfc8955-strict <bool>` | `…/flowspec-validation`, `{"rfc8955_strict":false}` | bool; default false (RFC 9117) | none | Validates as RFC 8955 section 6 is written; changing it restarts the sessions | `show bgp flowspec` |
-| address-family | `… address-family ipv4\|ipv6\|l2vpn-evpn\|ipv4-flowspec\|ipv6-flowspec\|vpnv4\|vpnv6` / `set address-family <af>`; `delete address-family <af>` | `…/address-family/<af>`, `"Ipv4Unicast"`, `"Ipv6Unicast"`, `"L2vpnEvpn"`, `"Ipv4Flowspec"`, `"Ipv6Flowspec"`, `"Vpnv4Unicast"`, `"Vpnv6Unicast"` | list; at least one required | not empty, no duplicates | Address families negotiated with the peer | `show config` |
+| address-family | `… address-family ipv4\|ipv6\|l2vpn-evpn\|ipv4-flowspec\|ipv6-flowspec\|vpnv4\|vpnv6\|link-state\|ipv4-sr-policy\|ipv6-sr-policy` / `set address-family <af>`; `delete address-family <af>` | `…/address-family/<af>`, `"Ipv4Unicast"`, `"Ipv6Unicast"`, `"L2vpnEvpn"`, `"Ipv4Flowspec"`, `"Ipv6Flowspec"`, `"Vpnv4Unicast"`, `"Vpnv6Unicast"` | list; at least one required | not empty, no duplicates | Address families negotiated with the peer | `show config` |
 | source-address | `… source-address interface <if> [label <l>]` or `… source-address loopback [label <l>]` / `set source-address …`; `delete source-address` | `…/source-address`, `{"Interface":{"interface":"eth0","label":null}}` or `{"Loopback":{"label":null}}` | default: chosen by the kernel | none at commit; resolved when connecting | Local address of the session | `show log nos-bgpd[<i>]` |
 | hold-time | `… hold-time <s>` / `set hold-time <s>`; `delete hold-time` | `…/hold-time`, number or `null` | 0 to 65535 seconds; default 90 | 0 or ≥ 3 | Proposed hold time; the lower of both sides is used; 0 disables keepalives | `show bgp summary` (`Hold`) |
 | keepalive-interval | `… keepalive-interval <s>` / `set keepalive-interval <s>`; `delete keepalive-interval` | `…/keepalive-interval`, number or `null` | seconds; default: negotiated hold time / 3 | < hold-time when both are set | Interval between KEEPALIVEs | `GET /v1/bgp/summary` (`negotiated_keepalive`) |
@@ -1589,7 +1648,8 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | evpn-import-policy | `… evpn-import-policy <policy>` / `set evpn-import-policy <policy>`; `delete evpn-import-policy` | `…/evpn-import-policy`, a policy name or `null` | policy name; default: accept every EVPN route | `accept-all`, `deny-all` or an existing policy-definition | Accepts or rejects received EVPN routes (types 1, 2, 3, 5), see [EVPN](evpn-vxlan.md#filter-received-evpn-routes-trust-model) | `show config`; `show bgp evpn` |
 | evpn-export-policy | `… evpn-export-policy <policy>` / `set evpn-export-policy <policy>`; `delete evpn-export-policy` | `…/evpn-export-policy`, a policy name or `null` | policy name; default: local and iBGP-reflected routes only | `accept-all`, `deny-all` or an existing policy-definition | Accepts or rejects the EVPN routes sent to the peers, local and received; a received route crosses eBGP only with it set, see [EVPN route reflection](evpn-vxlan.md#route-reflection) | `show config`; `show bgp evpn` |
 | shutdown | `… shutdown [<message>]` / `set shutdown [<message>]`; `delete shutdown` | `…/shutdown`, `{"message":"…"}` or `{"message":null}` or `null` | message up to 255 bytes; default: not shut | message ≤ 255 bytes | Closes and keeps closed every session of the group | `show bgp summary` (`Status` `AdminShutdown`) |
-| maximum-prefix | `… maximum-prefix ipv4\|ipv6\|l2vpn-evpn\|ipv4-flowspec\|ipv6-flowspec\|vpnv4\|vpnv6 limit <n> [warning-only] [restart-interval <s>]` / `set maximum-prefix …`; `delete maximum-prefix <family>` | `…/maximum-prefix/<family>`, `{"limit":1000,"warning_only":false,"restart_interval":0}` or `null` | limit 0 (uncapped) to 4294967295; default: no limit; restart-interval 0 (stay down) | the family must be in address-family | Closes the session with Cease subcode 1 when a peer sends more prefixes | `show bgp summary` (`Status` `MaxPrefix`, `PfxRcd`) |
+| maximum-prefix | `… maximum-prefix ipv4\|ipv6\|l2vpn-evpn\|ipv4-flowspec\|ipv6-flowspec\|vpnv4\|vpnv6\|link-state\|ipv4-sr-policy\|ipv6-sr-policy limit <n> [warning-only] [restart-interval <s>]` / `set maximum-prefix …`; `delete maximum-prefix <family>` | `…/maximum-prefix/<family>`, `{"limit":1000,"warning_only":false,"restart_interval":0}` or `null` | limit 0 (uncapped) to 4294967295; default: no limit; restart-interval 0 (stay down) | the family must be in address-family | Closes the session with Cease subcode 1 when a peer sends more prefixes | `show bgp summary` (`Status` `MaxPrefix`, `PfxRcd`) |
+| link-state-receive | `… link-state-receive` / `set link-state-receive`; `delete link-state-receive` | `…/link-state-receive`, boolean | default `false` | needs the `link-state` family | Stores the BGP-LS objects that these peers send; applied live | `show bgp link-state` |
 
 `show config` and `show this` end each peer-group line with its `import-policy` and `export-policy` (`default (deny-all)` when unset). Over REST, `GET …/peer-group/<g>/import-policy`.
 
@@ -1611,9 +1671,10 @@ Created with `set bgp instance <i> peer <address> peer-group <g>` (or `set peer 
 | `show bgp evpn` | `GET /v1/bgp/evpn` | EVPN routes received, per instance |
 | `show bgp flowspec [family <f> \| vrf <table>]` | `GET /v1/bgp/flowspec[?family=<f>\|?vrf=<table>]` | Flowspec rules received, per instance (SAFI 133; `family`/`vrf` for SAFI 134) |
 | `show bgp vpnv4\|vpnv6 [rd <rd>]` | `GET /v1/bgp/vpnv4\|vpnv6[?rd=<rd>]` | VPN routes received, per instance |
+| `show bgp link-state [node\|link\|prefix]` | `GET /v1/bgp/link-state[?kind=<k>]` | BGP-LS objects, own and received, and the state of each `link-state-source` |
 | `show route <table> [<address>]` | `GET /v1/routes/{table}[/{addr}]` | Installed routes, BGP ones marked `bgp` |
 | `clear bgp <instance> <peer> soft-in` | `POST /v1/bgp/{instance}/peer/{peer}/soft-in` | Route refresh request to one peer |
 | `clear bgp <instance> <peer>` | `POST /v1/bgp/{instance}/peer/{peer}/clear` | Releases a maximum-prefix hold; resets an Established session |
 | `show log nos-bgpd[<instance>]` | `GET /v1/logs?source=nos-bgpd%5B<instance>%5D` | The instance's log: sessions, NOTIFICATIONs, learned routes, damping |
 
-- `show bgp routes|evpn|flowspec|vpnv4|vpnv6` are paged, in the CLI and over REST: the CLI prints each page as it arrives; REST returns `{"items": [...], "pagination": {"limit", "next"}}` per instance, and you continue with `?instance=<name>&after=<pagination.next>` until `next` is `null` (`?limit=` 1 to 1000; `after`/`limit` without `?instance=` are `400`). Details: [REST API guide](../api.md).
+- `show bgp routes|evpn|flowspec|vpnv4|vpnv6|link-state` are paged, in the CLI and over REST: the CLI prints each page as it arrives; REST returns `{"items": [...], "pagination": {"limit", "next"}}` per instance, and you continue with `?instance=<name>&after=<pagination.next>` until `next` is `null` (`?limit=` 1 to 1000; `after`/`limit` without `?instance=` are `400`). Details: [REST API guide](../api.md).
