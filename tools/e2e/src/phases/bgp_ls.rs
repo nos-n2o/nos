@@ -24,7 +24,7 @@ const ASN: u32 = ASN_A;
 /// router-f, the FRR (or scripted) receiver.
 const IP_F: Addr = Addr("10.50.0.65");
 const RID_F: &str = "7.7.7.7";
-const SHOW: &str = "/v1/bgp/link-state?limit=1000";
+const SHOW: &str = "/v1/bgp/link-state";
 /// The BGP-LS identifiers of the IS-IS, `OSPFv2` and `OSPFv3` domains.
 const DOMAINS: [(&str, LinkStateProtocol, &str, u64); 3] = [
     ("isis", LinkStateProtocol::Isis, "isis1", 101),
@@ -53,6 +53,18 @@ fn link_state_only(c: &mut Config, peers: &[Addr]) -> anyhow::Result<()> {
 }
 
 // --- bgp-ls ---
+
+/// The three IGPs on eth0, or none.
+fn lan_igps(c: &mut Config, on: bool) -> anyhow::Result<()> {
+    let eth0 = c.interfaces.iter_mut().find(|i| i.name == "eth0");
+    let sub = eth0.and_then(|i| i.subinterfaces.first_mut());
+    let sub = sub.context("no eth0.0")?;
+    let lan = on.then(|| "lan".to_string());
+    sub.isis_profile.clone_from(&lan);
+    sub.ospf_profile.clone_from(&lan);
+    sub.ospfv3_profiles = lan.into_iter().collect();
+    Ok(())
+}
 
 /// Router `n` with the three IGPs on `iface`: a LAN circuit on eth0, a
 /// point-to-point one on eth1; its loopback has a Prefix-SID in each.
@@ -109,7 +121,6 @@ fn igp_flags(id: Id, n: usize, iface: &str) -> Vec<String> {
         // router-b is the DIS: its pseudonode outlives a restart of router-a.
         "--isis-priority",
         if n == 2 { "100" } else { "10" },
-        "--isis-loopback",
         "--isis-srgb",
         "16000:8000",
         "--isis-prefix-sid",
@@ -128,8 +139,6 @@ fn igp_flags(id: Id, n: usize, iface: &str) -> Vec<String> {
         network,
         "--ospf-interface-profile",
         profile,
-        "--ospf-loopback-profile",
-        "p2p",
         "--ospf-prefix-sid",
         &format!("{lo}={n}"),
         "--ospf-flex-algorithm",
@@ -148,16 +157,24 @@ fn igp_flags(id: Id, n: usize, iface: &str) -> Vec<String> {
         network,
         "--ospfv3-interface-profile",
         profile,
-        "--ospfv3-loopback-address",
-        &format!("{lo6}/128"),
-        "--ospfv3-loopback-profile",
-        "p2p",
         "--ospfv3-extended-lsa",
         "--ospfv3-segment-routing",
         "on",
         "--ospfv3-prefix-sid",
         &format!("{lo6}={n}"),
     ]));
+    if !lan {
+        // No loopback runs a broadcast profile.
+        f.extend(strings(&[
+            "--isis-loopback",
+            "--ospf-loopback-profile",
+            profile,
+            "--ospfv3-loopback-address",
+            &format!("{lo6}/128"),
+            "--ospfv3-loopback-profile",
+            profile,
+        ]));
+    }
     f
 }
 
@@ -174,11 +191,31 @@ fn own(v: &Value) -> BTreeSet<String> {
         .collect()
 }
 
+/// The NLRIs router-b sent, in hex.
+fn of_b(v: &Value) -> BTreeSet<String> {
+    items(v)
+        .filter(|i| i["peer"] == IP_B.s())
+        .filter_map(|i| i["nlri"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The own objects of the domain `id`.
+fn own_of(v: &Value, id: u64) -> impl Iterator<Item = &Value> {
+    items(v).filter(move |i| i["peer"].is_null() && i["instance_id"] == id)
+}
+
 /// How many own objects of `kind` the domain `id` has.
 fn count(v: &Value, id: u64, kind: &str) -> usize {
-    items(v)
-        .filter(|i| i["peer"].is_null() && i["instance_id"] == id && i["kind"] == kind)
+    own_of(v, id)
+        .filter(|i| i["kind"] == kind)
         .fold(0, |n, _| n + 1)
+}
+
+/// Every domain has that many nodes and half links.
+fn shape(v: &Value, nodes: usize, links: usize) -> bool {
+    DOMAINS
+        .iter()
+        .all(|(.., id)| count(v, *id, "node") == nodes && count(v, *id, "link") == links)
 }
 
 fn has_attr(item: &Value, text: &str) -> bool {
@@ -191,9 +228,7 @@ fn has_attr(item: &Value, text: &str) -> bool {
 /// Two routers, a LAN and a point-to-point link: per domain two routers and a
 /// pseudonode, four half links through it and two between the routers.
 fn complete(v: &Value) -> bool {
-    DOMAINS.iter().all(|(.., id)| {
-        count(v, *id, "node") == 3 && count(v, *id, "link") == 6
-    }) && sources_settled(v)
+    shape(v, 3, 6) && sources_settled(v)
 }
 
 fn sources_settled(v: &Value) -> bool {
@@ -224,14 +259,16 @@ async fn gobgp_nlris(w: &World) -> anyhow::Result<serde_json::Map<String, Value>
 /// routing, run on both. Both export the three domains in BGP-LS to FRR
 /// (router-f), router-a also to GoBGP (router-g) and router-b to router-a.
 ///
-/// - `GET /v1/bgp/link-state`: per domain three nodes (a pseudonode), six half
-///   links, the loopbacks with their Prefix-SID, SRGB, Adj-SIDs, the FAD.
-/// - FRR holds each object once with two paths: both producers sent the same
-///   NLRI. GoBGP holds the same number of objects and reads the SR attributes.
+/// - With the veth alone: FRR holds each object once with two paths, both
+///   producers sent the same NLRI. Another identifier on router-b for IS-IS:
+///   FRR holds two objects.
+/// - With the LAN: `GET /v1/bgp/link-state` has per domain three nodes (a
+///   pseudonode), six half links, the loopbacks with their Prefix-SID, SRGB,
+///   Adj-SIDs, the FAD. GoBGP holds the same number of objects and reads the
+///   SR attributes.
 /// - The point-to-point link cut: only its half links and prefixes go.
 /// - `nos-isisd` killed: every object stays, in GoBGP too, and is confirmed
 ///   when it is back.
-/// - Another identifier on router-b for IS-IS: FRR holds two objects.
 /// - The source removed on router-b: its objects go at once.
 pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[])]).await?;
@@ -242,7 +279,7 @@ pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
         (B, 2, &[IP_A, IP_F][..]),
     ] {
         let r = w.get(id)?;
-        for iface in ["eth0", "eth1"] {
+        for iface in ["eth1", "eth0"] {
             let mut f = igp_flags(id, n, iface);
             f.extend(strings(&[
                 "--asn",
@@ -257,6 +294,7 @@ pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
             r.provision_flags(&f).await?;
         }
         r.edit(|c| {
+            lan_igps(c, false)?;
             link_state_only(c, peers)?;
             let bgp = &mut c.bgp_instances[0];
             bgp.peer_groups[0].link_state_receive = n == 1;
@@ -280,8 +318,9 @@ pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
          address-family link-state link-state\n  neighbor {IP_A} activate\n  \
          neighbor {IP_B} activate\n exit-address-family\nexit\n"
     );
-    frr_start(w, "router-f", NET, IP_F.s(), &["bgpd"], "", &conf).await?;
+    // router-g first: its start removes a router-f left at its address.
     start_gobgp_as(w, &["ls"], ASN).await?;
+    frr_start(w, "router-f", NET, IP_F.s(), &["bgpd"], "", &conf).await?;
     let steps = bgp_ls_steps(w).await;
     let out = match steps {
         Ok(()) => Ok(()),
@@ -302,29 +341,48 @@ pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
 #[allow(clippy::too_many_lines)]
 async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
-    log("both routers originate the three domains");
-    let v = a.wait_state(SHOW, 120, complete).await?;
-    b.wait_state(SHOW, 60, complete).await?;
-    check_attributes(&v)?;
+    log("a point-to-point link alone: router-a holds router-b's copy of each own object");
+    let same = |v: &Value| of_b(v) == own(v) && sources_settled(v);
+    let v = a
+        .wait_state(SHOW, 120, |v| shape(v, 2, 2) && same(v))
+        .await?;
+    let isis = own_of(&v, DOMAINS[0].3).fold(0, |n, _| n + 1);
+    let total = own(&v).len();
 
-    log("router-a holds router-b's copy of each of its own objects");
-    let same = |v: &Value| {
-        let of_b: BTreeSet<String> = items(v)
-            .filter(|i| i["peer"] == IP_B.s())
-            .filter_map(|i| i["nlri"].as_str().map(str::to_string))
-            .collect();
-        of_b == own(v)
+    log("FRR holds each object once, with the paths of both producers");
+    let frr_holds = |total: usize, single: usize| async move {
+        let what = format!("FRR holds {total} objects, {single} of one producer");
+        crate::poll::until(60, &what, || async {
+            let paths = frr_paths(w).await.unwrap_or_default();
+            let ones = paths.iter().filter(|n| **n == 1).fold(0, |n, _| n + 1);
+            let twos = paths.iter().filter(|n| **n == 2).fold(0, |n, _| n + 1);
+            Ok(((ones, twos) == (single, total - single)).then_some(()))
+        })
+        .await
     };
-    let v = a.wait_state(SHOW, 60, |v| complete(v) && same(v)).await?;
+    frr_holds(total, 0).await?;
+    log("router-b exports IS-IS under another identifier: two objects");
+    for (id, objects, single) in [(201, total + isis, 2 * isis), (DOMAINS[0].3, total, 0)] {
+        b.edit(|c| {
+            c.bgp_instances[0].link_state_sources[0].instance_id = id;
+            Ok(())
+        })
+        .await?;
+        frr_holds(objects, single).await?;
+    }
+    // FRR 10.7.1 resets the session on a link NLRI without a link descriptor,
+    // which RFC 9552 section 5.2.2 allows: a pseudonode's links have none.
+    w.dock.container_remove("router-f").await;
+
+    log("the LAN too: a pseudonode per domain");
+    for r in [a, b] {
+        r.edit(|c| lan_igps(c, true)).await?;
+    }
+    let v = a.wait_state(SHOW, 120, |v| complete(v) && same(v)).await?;
+    check_attributes(&v)?;
     let all = own(&v);
     log(format!("{} objects", all.len()));
 
-    log("FRR holds each object once, with the paths of both producers");
-    crate::poll::until(60, "FRR holds every object with two paths", || async {
-        let paths = frr_paths(w).await.unwrap_or_default();
-        Ok((paths.len() == all.len() && paths.iter().all(|n| *n == 2)).then_some(()))
-    })
-    .await?;
     log("GoBGP holds the same objects and reads the segment routing attributes");
     let held = crate::poll::until(60, "GoBGP holds every object", || async {
         let held = gobgp_nlris(w).await?;
@@ -339,12 +397,7 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
     log("the point-to-point link is cut: only its objects go");
     w.set_link("router-a", "eth1", false).await?;
     let cut = a
-        .wait_state(SHOW, 60, |v| {
-            sources_settled(v)
-                && DOMAINS
-                    .iter()
-                    .all(|(.., id)| count(v, *id, "node") == 3 && count(v, *id, "link") == 4)
-        })
+        .wait_state(SHOW, 60, |v| sources_settled(v) && shape(v, 3, 4))
         .await?;
     let left = own(&cut);
     anyhow::ensure!(left.is_subset(&all), "a new object after the cut");
@@ -389,26 +442,6 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
         "GoBGP lost objects over the restart of nos-isisd"
     );
 
-    log("router-b exports IS-IS under another identifier: two objects");
-    let isis = items(&v)
-        .filter(|i| i["peer"].is_null() && i["instance_id"] == DOMAINS[0].3)
-        .fold(0, |n, _| n + 1);
-    b.edit(|c| {
-        c.bgp_instances[0].link_state_sources[0].instance_id = 201;
-        Ok(())
-    })
-    .await?;
-    let frr_holds = |total: usize, single: usize| async move {
-        let what = format!("FRR holds {total} objects, {single} of one producer");
-        crate::poll::until(60, &what, || async {
-            let paths = frr_paths(w).await.unwrap_or_default();
-            let ones = paths.iter().filter(|n| **n == 1).fold(0, |n, _| n + 1);
-            Ok((paths.len() == total && ones == single).then_some(()))
-        })
-        .await
-    };
-    frr_holds(all.len() + isis, 2 * isis).await?;
-
     log("router-b drops the source: its objects go at once");
     let removed = b.events.cursor();
     b.edit(|c| {
@@ -418,7 +451,12 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
     .await?;
     b.wait_pat(removed, pat("link-state-source-removed", &source("isis")), 20)
         .await?;
-    frr_holds(all.len(), isis).await
+    a.wait_state(SHOW, 30, |v| {
+        let isis = |i: &&Value| i["peer"] == IP_B.s() && i["instance_id"] == DOMAINS[0].3;
+        items(v).find(isis).is_none() && own(v) == all
+    })
+    .await
+    .map(drop)
 }
 
 /// Whether `node` is a LAN: `0000.0000.0001.02` (IS-IS), `<router>:<dr>` (OSPF).
@@ -460,7 +498,7 @@ fn check_attributes(v: &Value) -> anyhow::Result<()> {
 /// bodies in hex; the first goes out at session up, [`next_step`] sends the next.
 pub(super) async fn scripted(
     w: &World,
-    (name, ip, rid): (&str, Addr, &str),
+    (name, ip, rid, asn): (&str, Addr, &str, u32),
     families: &[(u16, u8)],
     steps: &[Vec<String>],
 ) -> anyhow::Result<()> {
@@ -479,7 +517,7 @@ pub(super) async fn scripted(
         .collect();
     let script = include_str!("bgp_script.py")
         .replace("@IP_A@", IP_A.s())
-        .replace("@ASN@", &ASN.to_string())
+        .replace("@ASN@", &asn.to_string())
         .replace("@RID@", rid)
         .replace("@CAPS@", &caps.concat())
         .replace("@STEPS@", &serde_json::to_string(steps)?);
@@ -493,7 +531,7 @@ pub(super) async fn scripted(
             ("/etc", "bgp_script.py", script.as_bytes()),
         )
         .await?;
-    tp_wait_log(w, name, "speaker: step 0 sent", 60)
+    tp_wait_log(w, name, "speaker: session up", 60)
         .await
         .map(drop)
 }
@@ -560,7 +598,7 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
     })
     .await?;
 
-    let nh = format!("04{}", hex4(IP_G)?);
+    let nh = format!("04{}", hex4(IP_G.s())?);
     let reach = |nlris: &[String]| {
         attr(0x80, 14, &format!("400447{nh}00{}", nlris.concat()))
     };
@@ -584,8 +622,9 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
         vec![update(&[unreach(&[node(1), unknown.clone()])])],
     ];
     let ls = [(16388, 71)];
-    scripted(w, ("router-f", IP_F, RID_F), &ls, &[]).await?;
-    scripted(w, ("router-g", IP_G, RID_G), &ls, &steps).await?;
+    // router-g first: its start removes a router-f left at its address.
+    scripted(w, ("router-g", IP_G, RID_G, ASN), &ls, &steps).await?;
+    scripted(w, ("router-f", IP_F, RID_F, ASN), &ls, &[]).await?;
 
     log("router-a holds the good objects, the unknown one in hex");
     let v = a
@@ -660,7 +699,7 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
 }
 
 /// `ip` as four octets in hex.
-pub(super) fn hex4(ip: Addr) -> anyhow::Result<String> {
-    let ip: std::net::Ipv4Addr = ip.s().parse()?;
+pub(super) fn hex4(ip: &str) -> anyhow::Result<String> {
+    let ip: std::net::Ipv4Addr = ip.parse()?;
     Ok(format!("{:08x}", u32::from(ip)))
 }
