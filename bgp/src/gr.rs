@@ -29,6 +29,8 @@ fn bit(family: AddressFamily) -> u16 {
         AddressFamily::Ipv4LabeledUnicast => 1024,
         AddressFamily::Ipv6LabeledUnicast => 2048,
         AddressFamily::LinkState => 4096,
+        AddressFamily::Ipv4SrPolicy => 8192,
+        AddressFamily::Ipv6SrPolicy => 16384,
     }
 }
 
@@ -51,6 +53,8 @@ pub fn afi_safi(family: AddressFamily) -> (u16, u8) {
             crate::link_state::AFI_LINK_STATE,
             crate::link_state::SAFI_LINK_STATE,
         ),
+        AddressFamily::Ipv4SrPolicy => (1, crate::sr_policy::SAFI_SR_POLICY),
+        AddressFamily::Ipv6SrPolicy => (2, crate::sr_policy::SAFI_SR_POLICY),
     }
 }
 
@@ -420,7 +424,7 @@ mod tests {
             let (afi, safi) = afi_safi(f);
             assert_eq!(family_of(afi, safi), Some(f));
         }
-        assert_eq!(seen, 0x1fff);
+        assert_eq!(seen, 0x7fff);
         assert_eq!(afi_safi(AddressFamily::RtConstraint), (1, 132));
         let gr = cap(true, &[(AddressFamily::RtConstraint, true)]);
         assert!(gr.has(AddressFamily::RtConstraint) && !gr.has(AddressFamily::Vpnv4Unicast));

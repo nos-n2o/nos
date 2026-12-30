@@ -34,6 +34,7 @@ pub mod rib_push_client;
 pub mod rpki;
 pub mod server;
 pub mod session;
+pub mod sr_policy;
 pub mod status;
 pub mod tcp;
 pub mod unnumbered;

@@ -47,6 +47,7 @@ mod retain;
 mod rpki;
 mod rpl_path;
 mod rtc;
+mod sr_policy;
 mod stats;
 mod summary_counts;
 mod unicast_feed;

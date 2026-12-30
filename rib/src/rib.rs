@@ -431,7 +431,9 @@ pub struct Rib {
     gw_labeled: HashSet<Via>,
     /// The table's `segment-routing` section (#2059).
     sr_config: TableSegmentRouting,
-    /// `sr_config` over the current ILM set and routes.
+    /// The candidate paths `nos-bgpd` received (#2061).
+    sr_bgp: Vec<nos_proto::BgpSrPath>,
+    /// `sr_config` and `sr_bgp` over the current ILM set and routes.
     sr: Policies,
     /// The startup hold runs: a `drop-upon-invalid` policy that is not valid
     /// yet installs nothing, so the predecessor's route stays.
@@ -476,10 +478,10 @@ impl Rib {
         } else {
             self.ilm.insert(owner, routes);
         }
-        if self.sr_config.is_empty() {
-            HashMap::new()
-        } else {
+        if self.sr_in_use() {
             self.resolution_changes()
+        } else {
+            HashMap::new()
         }
     }
 
@@ -515,6 +517,36 @@ impl Rib {
             self.sr_config = cfg.clone();
             let _ = self.resolution_changes();
         }
+    }
+
+    /// Replaces the candidate paths received in BGP (#2061) and returns the
+    /// winners that move, as `resolution_changes`.
+    pub fn set_sr_bgp(
+        &mut self,
+        paths: Vec<nos_proto::BgpSrPath>,
+    ) -> HashMap<IpNet, Option<RibEntry>> {
+        if self.sr_bgp == paths {
+            return HashMap::new();
+        }
+        let was = self.sr_in_use();
+        self.sr_bgp = paths;
+        let mut out = self.resolution_changes();
+        if was != self.sr_in_use() {
+            // `to_kernel` installs a coloured hop differently in a table with
+            // policies, moved or not.
+            let coloured = self.gw_index.iter().filter(|((_, c), _)| !c.is_empty());
+            for p in coloured.flat_map(|(_, prefixes)| prefixes) {
+                if let Some(e) = self.best_route(p).filter(|e| e.source == RouteSource::Bgp) {
+                    out.insert(*p, Some(e.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the table has an SR policy, configured or from BGP.
+    fn sr_in_use(&self) -> bool {
+        !self.sr_config.is_empty() || !self.sr_bgp.is_empty()
     }
 
     /// `None` when no SR policy moved since the last call; otherwise the
@@ -553,7 +585,7 @@ impl Rib {
 
     /// Re-evaluates the SR policies over the ILM set and the routes.
     fn refresh_sr(&mut self) {
-        if self.sr_config.is_empty() {
+        if !self.sr_in_use() {
             self.sr_moved |= self.sr != Policies::default();
             self.sr = Policies::default();
             return;
@@ -567,7 +599,7 @@ impl Rib {
                 c.next_hops.clone()
             })
         };
-        let mut sr = Policies::evaluate(&self.sr_config, &ilm, &reach);
+        let mut sr = Policies::evaluate(&self.sr_config, &self.sr_bgp, &ilm, &reach);
         let taken: HashSet<u32> = ilm.iter().map(|r| r.label).chain(self.vpn_label).collect();
         sr.mark_clashes(|l| taken.contains(&l));
         self.sr_moved |= self.sr != sr;
@@ -1546,7 +1578,7 @@ impl Rib {
         let mut groups: Vec<(u32, Vec<(u32, NextHop)>)> = Vec::new();
         // A coloured hop keeps its key while it is on-link, so steering it
         // is a replace of its group.
-        let coloured = !self.sr_config.is_empty() && !e.colors.is_empty();
+        let coloured = self.sr_in_use() && !e.colors.is_empty();
         let mut resolved = coloured;
         let mut steered: Vec<(&NextHop, Steering)> = Vec::new();
         let mut dropped = false;

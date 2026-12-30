@@ -1,8 +1,9 @@
-//! Families whose NLRI the RIB holds as opaque bytes: BGP-LS (RFC 9552,
-//! #2061). One Adj-RIB-In copy per (peer, NLRI), the normal decision process,
-//! the normal propagation rules; the BGP-LS attribute travels in
-//! `RibRoute::unknown`. Nothing of it goes to `nos-ribd`: no decision of this
-//! router reads it.
+//! Families whose NLRI the RIB holds as opaque bytes: BGP-LS (RFC 9552) and
+//! SR Policy (RFC 9830), #2061. One Adj-RIB-In copy per (peer, NLRI), the normal decision process,
+//! the normal propagation rules; the BGP-LS and the Tunnel Encapsulation
+//! attributes travel in `RibRoute::unknown`. Nothing of BGP-LS goes to
+//! `nos-ribd`: no decision of this router reads it. The SR policies this
+//! router may use do ([`BgpRib::sr_policies`]).
 //!
 //! The objects of our own IGP instances (`link_state_client`) are `Local`
 //! candidates, one [`Feed`] per `link-state-source`.
@@ -76,11 +77,16 @@ pub(super) struct Opaque {
     stale: HashMap<IpAddr, HashSet<OpaqueKey>>,
     /// Peers whose BGP-LS is stored (`link-state-receive`).
     receive: HashSet<IpAddr>,
+    /// Counts the changes of [`BgpRib::sr_policies`].
+    pub(super) sr_version: u64,
 }
 
 /// Whether `family` lives here.
 pub(crate) fn is_opaque(family: AddressFamily) -> bool {
-    family == AddressFamily::LinkState
+    matches!(
+        family,
+        AddressFamily::LinkState | AddressFamily::Ipv4SrPolicy | AddressFamily::Ipv6SrPolicy
+    )
 }
 
 fn keys_of(afi: u16, safi: u8, nlris: &[Bytes]) -> impl Iterator<Item = OpaqueKey> + '_ {
@@ -289,6 +295,9 @@ impl BgpRib {
                 Some(n) => self.opaque.loc.insert(key.clone(), n),
                 None => self.opaque.loc.remove(key),
             };
+            if key.0 != AddressFamily::LinkState {
+                self.opaque.sr_version += 1;
+            }
             self.loc_tap_opaque(key);
         }
         if self.deferring() {
@@ -320,10 +329,14 @@ impl BgpRib {
 
     /// The best path of `key` rewritten for `peer`. The next hop is unchanged
     /// toward an iBGP peer and our session address for a route of our own
-    /// (RFC 9552 section 5.5).
+    /// (RFC 9552 section 5.5). SR policies stay inside the AS (RFC 9830
+    /// section 4.2.3), a confederation being one.
     fn advertise_opaque(&self, peer: IpAddr, key: &OpaqueKey) -> Option<AdvertisedRoute> {
         let best = self.opaque.loc.get(key)?;
         let outbox = self.peer_outboxes.get(&peer)?;
+        if key.0 != AddressFamily::LinkState && !outbox.is_ibgp && !outbox.is_confed {
+            return None;
+        }
         build_advertisement(
             IpNet::V4(Ipv4Net::default()),
             best,
@@ -363,6 +376,30 @@ impl BgpRib {
                 }
             }
         }
+    }
+
+    /// The candidate paths of the SR policies this router may use, unless
+    /// `sent` is their version already. For `nos-ribd`.
+    // ponytail: the whole set at each change; `nos-ribd` evaluates every
+    // policy at each change anyway.
+    #[must_use]
+    pub fn sr_policies(&self, sent: Option<u64>) -> Option<(u64, Vec<nos_proto::BgpSrPath>)> {
+        let version = self.opaque.sr_version;
+        if sent == Some(version) {
+            return None;
+        }
+        let mut routes: Vec<_> = self
+            .opaque
+            .loc
+            .iter()
+            .filter(|((f, _), _)| *f != AddressFamily::LinkState)
+            .collect();
+        routes.sort_by_key(|((_, n), _)| n);
+        let paths = routes.into_iter().filter_map(|((f, n), r)| {
+            let (afi, _) = crate::gr::afi_safi(*f);
+            crate::sr_policy::candidate(afi, n, r, self.local_asn, self.local_router_id)
+        });
+        Some((version, paths.collect()))
     }
 
     /// Initial advertisement to a just-established peer.

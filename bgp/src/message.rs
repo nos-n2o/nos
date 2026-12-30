@@ -38,6 +38,7 @@ use crate::as_path::{AsPath, SegKind};
 use crate::evpn::{self, EvpnNlri};
 use crate::flowspec::{self, FlowSpec, FlowSpecVpn};
 use crate::link_state::{self, AFI_LINK_STATE, ATTR_LINK_STATE, SAFI_LINK_STATE};
+use crate::sr_policy::{self, is_sr_policy, ATTR_TUNNEL_ENCAP};
 use crate::vpn::{self, VpnNlri};
 
 pub const BGP_VERSION: u8 = 4;
@@ -1931,6 +1932,9 @@ struct AttrAcc {
     out: ParsedAttributes,
     as4_path: Option<AsPath>,
     as4_aggregator: Option<Aggregator>,
+    /// The Tunnel Encapsulation attribute (flags, value): what it means
+    /// depends on the NLRI, which may come after it.
+    tunnel_encap: Option<(u8, Bytes)>,
 }
 
 /// Decodes one path attribute's `value` into `acc` — the per-type `match` of
@@ -2108,6 +2112,7 @@ fn parse_one_attribute(
             Err(e) => acc.out.disabled.push(mp_fault(value, false).ok_or(e)?),
         },
         ATTR_LINK_STATE => acc.out.link_state = Some(Bytes::copy_from_slice(value)),
+        ATTR_TUNNEL_ENCAP => acc.tunnel_encap = Some((flags, Bytes::copy_from_slice(value))),
         _ => return parse_unknown_attribute(flags, attr_type, value, acc),
     }
     Ok(())
@@ -2254,10 +2259,12 @@ fn parse_path_attributes(
         data = &data[header_len + len..];
     }
 
+    settle_tunnel_encap(&mut acc)?;
     let AttrAcc {
         mut out,
         as4_path,
         as4_aggregator,
+        tunnel_encap: _,
     } = acc;
     out.unknown.sort_by_key(|a| a.attr_type);
     // RFC 6793 §4.2.3, see `AsPath::merge_as4`.
@@ -2273,6 +2280,31 @@ fn parse_path_attributes(
     }
 
     Ok(out)
+}
+
+/// The Tunnel Encapsulation attribute, once the NLRI are known: checked and
+/// kept whole with SR policies (RFC 9830 section 4.2.1), a transitive
+/// attribute like any other with every other family.
+fn settle_tunnel_encap(acc: &mut AttrAcc) -> Result<(), WireError> {
+    let attribute = acc.tunnel_encap.take();
+    let mp = &acc.out.mp_reach;
+    if !mp.iter().any(|m| is_sr_policy(m.afi, m.safi)) {
+        return match attribute {
+            Some((flags, v)) => parse_unknown_attribute(flags, ATTR_TUNNEL_ENCAP, &v, acc),
+            None => Ok(()),
+        };
+    }
+    let attribute = attribute.filter(|(flags, _)| {
+        flags & ATTR_FLAG_OPTIONAL_TRANSITIVE == ATTR_FLAG_OPTIONAL_TRANSITIVE
+    });
+    let value = attribute.as_ref().map(|(_, v)| &v[..]);
+    if !sr_policy::well_formed(value, &acc.out.communities, &acc.out.extended_communities) {
+        acc.out.withdraw = true;
+    } else if let Some((flags, v)) = attribute {
+        let flags = flags & !ATTR_FLAG_EXTENDED_LENGTH;
+        acc.out.unknown.push(sr_policy::raw_attribute(flags, v));
+    }
+    Ok(())
 }
 
 /// `flags(1) type(1) label(3) tunnel-id`; anything but ingress replication
@@ -2468,9 +2500,9 @@ fn decode_mp_reach(
             rtc: Vec::new(),
         });
     }
-    if (afi, safi) == (AFI_LINK_STATE, SAFI_LINK_STATE) {
+    if let Some(opaque) = split_opaque(afi, safi, &data[pos..])? {
         return Ok(MpReachNlri {
-            opaque: link_state::split_nlris(&data[pos..])?,
+            opaque,
             labeled: Vec::new(),
             afi,
             safi,
@@ -2590,6 +2622,18 @@ fn decode_mp_reach(
     })
 }
 
+/// The NLRIs of a family that the RIB holds as opaque bytes; `None` for the
+/// others.
+fn split_opaque(afi: u16, safi: u8, nlri: &[u8]) -> Result<Option<Vec<Bytes>>, WireError> {
+    if (afi, safi) == (AFI_LINK_STATE, SAFI_LINK_STATE) {
+        link_state::split_nlris(nlri).map(Some)
+    } else if is_sr_policy(afi, safi) {
+        sr_policy::split_nlris(afi, nlri).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 /// RFC 4760 `MP_UNREACH_NLRI` value: `AFI(2) SAFI(1) WithdrawnNLRI...`.
 /// `add_path_afis` decides whether this batch's own `afi` carries a leading
 /// Path Identifier per withdrawn entry.
@@ -2617,9 +2661,9 @@ fn decode_mp_unreach(
             rtc: Vec::new(),
         });
     }
-    if (afi, safi) == (AFI_LINK_STATE, SAFI_LINK_STATE) {
+    if let Some(opaque) = split_opaque(afi, safi, &data[3..])? {
         return Ok(MpUnreachNlri {
-            opaque: link_state::split_nlris(&data[3..])?,
+            opaque,
             labeled: Vec::new(),
             afi,
             safi,
@@ -2813,7 +2857,8 @@ fn encode_mp_reach(mp: &MpReachNlri) -> Vec<u8> {
     } else {
         match mp.next_hop {
             // RFC 4798: IPv6 NLRI with an IPv4 next hop is IPv4-mapped.
-            IpAddr::V4(a) if mp.afi == AFI_IPV6 => {
+            // An SR policy keeps its next hop as it came (RFC 9830 section 2.1).
+            IpAddr::V4(a) if mp.afi == AFI_IPV6 && !is_sr_policy(mp.afi, mp.safi) => {
                 out.push(16);
                 out.extend_from_slice(&a.to_ipv6_mapped().octets());
             }
@@ -3087,12 +3132,14 @@ fn encode_aggregator(out: &mut Vec<u8>, agg: Aggregator, two_octet_as: bool) {
 
 /// The attributes `encode_attributes` writes from `UpdateMessage::attributes`
 /// (everything but `PMSI_TUNNEL` and the `MP_*` batches), split out for
-/// length (#425). `has_nlri` gates `NEXT_HOP`.
+/// length (#425). `has_nlri` gates `NEXT_HOP`; `sr_policy`: they belong to SR
+/// policies.
 fn encode_path_attrs(
     out: &mut Vec<u8>,
     attrs: &PathAttributes,
     has_nlri: bool,
     two_octet_as: bool,
+    sr_policy: bool,
 ) {
     encode_attribute(
         out,
@@ -3154,10 +3201,13 @@ fn encode_path_attrs(
     // RFC 4271 section 5: pass unrecognized transitive attributes on with Partial set.
     for a in attrs.unknown.iter() {
         // Partial says that a speaker on the path did not know an optional
-        // transitive attribute; the BGP-LS attribute is non-transitive.
-        let partial = match a.flags & ATTR_FLAG_TRANSITIVE {
-            0 => 0,
-            _ => ATTR_FLAG_PARTIAL,
+        // transitive attribute; the BGP-LS attribute is non-transitive, and
+        // the one of an SR policy is known.
+        let known = sr_policy && a.attr_type == ATTR_TUNNEL_ENCAP;
+        let partial = if known || a.flags & ATTR_FLAG_TRANSITIVE == 0 {
+            0
+        } else {
+            ATTR_FLAG_PARTIAL
         };
         encode_attribute(out, a.flags | partial, a.attr_type, &a.value);
     }
@@ -3271,7 +3321,14 @@ fn encode_attributes(update: &UpdateMessage, two_octet_as: bool) -> Vec<u8> {
         );
     }
     if let Some(attrs) = &update.attributes {
-        encode_path_attrs(&mut out, attrs, !update.nlri.is_empty(), two_octet_as);
+        let sr_policy = update.mp_reach.iter().any(|m| is_sr_policy(m.afi, m.safi));
+        encode_path_attrs(
+            &mut out,
+            attrs,
+            !update.nlri.is_empty(),
+            two_octet_as,
+            sr_policy,
+        );
     }
     if let Some(a) = update.attributes.as_ref()
         && let Some(value) = a
@@ -5890,6 +5947,61 @@ mod tests {
         assert_eq!(u.treat_as_withdraw_prefixes, 2);
     }
 
+    /// An SR Policy UPDATE as a peer sends it: IPv6 endpoint, IPv4 next hop.
+    /// `more`: attributes after the MP attribute.
+    fn sr_policy_update(more: &[(u8, u8, &[u8])]) -> UpdateMessage {
+        let mut attrs = vec![0x40, ATTR_ORIGIN, 1, 0, 0x40, ATTR_AS_PATH, 0];
+        let mut mp = vec![0, 2, 73, 4, 192, 0, 2, 1, 0, 192, 0, 0, 0, 7, 0, 0, 0, 100];
+        mp.extend(Ipv6Addr::LOCALHOST.octets());
+        encode_attribute(&mut attrs, 0x80, ATTR_MP_REACH_NLRI, &mp);
+        for (flags, kind, value) in more {
+            encode_attribute(&mut attrs, *flags, *kind, value);
+        }
+        let mut body = vec![0, 0];
+        body.extend(u16::try_from(attrs.len()).unwrap().to_be_bytes());
+        body.extend(attrs);
+        parse_update(&body, &HashSet::new(), false).unwrap()
+    }
+
+    const SR_TUNNEL: &[u8] = &[0, 15, 0, 8, 12, 6, 0, 0, 0, 0, 0, 9];
+    const SR_RT: &[u8] = &[1, 2, 10, 255, 0, 1, 0, 0];
+
+    #[test]
+    fn sr_policy_updates_round_trip_unaltered() {
+        let u = sr_policy_update(&[
+            (0xC0, ATTR_EXTENDED_COMMUNITIES, SR_RT),
+            (0xC0, ATTR_TUNNEL_ENCAP, SR_TUNNEL),
+        ]);
+        assert_eq!(u.mp_reach[0].opaque.len(), 1);
+        assert_eq!(u.mp_reach[0].next_hop, Ipv4Addr::new(192, 0, 2, 1));
+        // The next hop stays IPv4, the attribute gets no Partial bit.
+        assert_eq!(
+            roundtrip(BgpMessage::Update(u.clone())),
+            BgpMessage::Update(u)
+        );
+    }
+
+    #[test]
+    fn a_malformed_sr_policy_is_withdrawn() {
+        let rt = (0xC0, ATTR_EXTENDED_COMMUNITIES, SR_RT);
+        let cases: [&[(u8, u8, &[u8])]; 4] = [
+            // No attribute, wrong flags, wrong syntax, no Route Target.
+            &[rt],
+            &[rt, (0x80, ATTR_TUNNEL_ENCAP, SR_TUNNEL)],
+            &[rt, (0xC0, ATTR_TUNNEL_ENCAP, &SR_TUNNEL[..9])],
+            &[(0xC0, ATTR_TUNNEL_ENCAP, SR_TUNNEL)],
+        ];
+        for more in cases {
+            let u = sr_policy_update(more);
+            assert_eq!((u.mp_reach.len(), u.mp_unreach[0].opaque.len()), (0, 1));
+        }
+        // With another family the attribute is one we do not know.
+        let mut attrs = valid_attrs();
+        encode_attribute(&mut attrs, 0xC0, ATTR_TUNNEL_ENCAP, &[1]);
+        let u = parse_update(&body_with(&attrs), &HashSet::new(), false).unwrap();
+        assert_eq!(u.attributes.unwrap().unknown.len(), 1);
+    }
+
     /// RFC 9552 section 5.3: the attribute goes first, then the route.
     #[test]
     fn a_link_state_route_too_large_for_the_session_shrinks() {
@@ -6687,7 +6799,7 @@ mod shutdown_message_tests {
         let mut p = attrs_default();
         p.unknown = a.unknown.into();
         let mut out = Vec::new();
-        encode_path_attrs(&mut out, &p, true, false);
+        encode_path_attrs(&mut out, &p, true, false, false);
         let again = parse_path_attributes(&out, &HashSet::new(), false).unwrap();
         assert_eq!(raw(&again), [(0xe0, 99, 300)]);
     }

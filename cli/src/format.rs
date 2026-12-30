@@ -2903,7 +2903,13 @@ pub fn render_sr_policies(table: &str, p: &nos_proto::SrPolicies) -> String {
             s.name, s.color, s.endpoint
         ));
         for c in &s.candidate_paths {
-            let kind = c.algorithm.map_or_default(|a| format!(" algorithm {a}"));
+            let mut kind = c.algorithm.map_or_default(|a| format!(" algorithm {a}"));
+            if let Some(o) = &c.originator {
+                let _ = write!(kind, " from bgp {o}");
+            }
+            if let Some(n) = &c.name {
+                let _ = write!(kind, " name {n}");
+            }
             let state = match (c.active, c.valid) {
                 (true, _) => "active",
                 (false, true) => "valid",
@@ -3850,6 +3856,8 @@ mod tests {
         let path = |preference, algorithm, active, valid, reason: Option<&str>| SrPathState {
             preference,
             protocol_origin: 30,
+            originator: None,
+            name: None,
             algorithm,
             active,
             valid,
@@ -3883,6 +3891,13 @@ mod tests {
         down.up = false;
         down.drop_upon_invalid = true;
         down.binding_sid = None;
+        let mut received = path(50, None, false, true, None);
+        received.originator = Some("65000/10.255.0.9/1".into());
+        received.name = Some("from-pce".into());
+        let policy = SrPolicyState {
+            candidate_paths: [policy.candidate_paths, vec![received]].concat(),
+            ..policy
+        };
         down.candidate_paths = vec![path(1, None, false, false, Some("no valid segment list"))];
         let mut all = SrPolicies {
             policies: vec![policy, down.clone()],
@@ -3906,7 +3921,8 @@ mod tests {
              candidate-path 200: active\n      \
              via 10.0.2.3 labels 16003/16004\n      \
              segment-list VIA-C weight 3: valid\n    \
-             candidate-path 100 algorithm 128: valid: lower preference\n  \
+             candidate-path 100 algorithm 128: valid: lower preference\n    \
+             candidate-path 50 from bgp 65000/10.255.0.9/1 name from-pce: valid\n  \
              policy GOLD color 100 endpoint 10.255.0.4: down, drops\n    \
              candidate-path 1: invalid: no valid segment list\n  \
              on-demand color 200 algorithm 128: next hops 10.255.0.4\n  \

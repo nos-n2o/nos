@@ -2,7 +2,7 @@
 
 BGP-4 implementation for NOS (binary `nos-bgpd`, one process per `BgpInstance`, dynamically spawned by `nos-watchdog` — see `docs/architecture/supervision.md`).
 
-Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; notes and ceilings: `docs/internals/bgp.md`; e2e: `docs/e2e-phases.md`. Editing rules only.
+Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; notes and ceilings: `docs/internals/bgp.md`; e2e: `docs/e2e-phases.md`.
 
 ## Scope
 
@@ -117,8 +117,9 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 
 - `AddressFamily::L2vpnEvpn` is appended last in the enum (postcard indexes by position). `evpn_adj_rib_in` is keyed by `EvpnNlri::route_key` (attribute fields zeroed, #188) and keeps every attribute; `evpn_loc` (#2057) picks what is *sent*, the fdbd/ribd feed reads all copies (internals page). Every mutation must reach `settle_evpn`. `evpn_import_policy` (#502, `None` = accept all) gates Type-1/2/3/5 in `learn_evpn` before mobility (reject = withdraw, Type-4 exempt).
 - MAC mobility state follows the routes (#1784, #1785): an entry lives while a route for its `(VNI, tag, MAC)` exists (Adj-RIB-In incl. GR-stale, or `evpn_local`); every Adj-RIB-In removal must reach `settle_evpn` (`EvpnIn` records vanished keys) so `MacMobility::reelect` runs.
-- Same ESI is not a move (#172): `MacMobility::holds`; else PEs on one segment freeze each other as duplicates.
-- Flowspec, VPN (copies by (RD, prefix, id), #1134), VRF import: internals page.
+- Same ESI is not a move (#172): `MacMobility::holds`; else PEs on one segment freeze each other.
+- Flowspec, VPN (copies by (RD, prefix, id), #1134), VRF import: internals.
+- BGP-LS, SR Policy (#2061): `rib/opaque.rs`, never re-encode.
 - `nos-bgpd` never originates on its own: `nos-fdbd`/`nos-ribd` supply RD, RTs, VTEP, VNI, label (`evpn_local`, `vpn_local` by table).
 
 ## L3VPN (#573), RT-Constraint (#875)
@@ -144,6 +145,4 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 
 - `server.rs`: `allowed(role, &request)` has no wildcard arm. Pushes wake on `SharedRib`'s write generation (#420); rib/fdb/vpn pushes EOF-watch via `push_conn` (#718). `page.rs` is the generic keyset paging (#722/#723).
 
-## Tests
-
-`bgp/tests/`, `reconcile_tests.rs`, `fsm_tests.rs` (#344).
+Tests: `bgp/tests/`, `*_tests.rs` (#344).

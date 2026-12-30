@@ -227,7 +227,12 @@ impl BgpRib {
             (2, crate::message::SAFI_FLOWSPEC_VPN, count_vpn_flow(2)),
             (1, SAFI_RTC, self.rtc_loc.len() as u64),
         ];
-        let opaque = [AddressFamily::LinkState].map(|f| {
+        let opaque = [
+            AddressFamily::LinkState,
+            AddressFamily::Ipv4SrPolicy,
+            AddressFamily::Ipv6SrPolicy,
+        ]
+        .map(|f| {
             let (afi, safi) = crate::gr::afi_safi(f);
             let n = self.opaque.loc.keys().filter(|k| k.0 == f).count() as u64;
             (afi, safi, n)

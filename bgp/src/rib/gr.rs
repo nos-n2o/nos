@@ -553,7 +553,7 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 return self.purge_stale_labeled(peer, family)
             }
-            AddressFamily::LinkState => return self.purge_stale_opaque(peer, family),
+            f if is_opaque(f) => return self.purge_stale_opaque(peer, family),
             _ => {}
         }
         let Some(set) = self.stale.get_mut(&peer) else {
@@ -879,7 +879,7 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 self.llgr_mark_labeled(peer, family);
             }
-            AddressFamily::LinkState => self.llgr_mark_opaque(peer, family),
+            f if is_opaque(f) => self.llgr_mark_opaque(peer, family),
             _ => {}
         }
     }

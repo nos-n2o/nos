@@ -1347,6 +1347,11 @@ impl SessionManager {
         self.bgp_rib.lock().await.quiet().unicast_drain()
     }
 
+    /// See `BgpRib::sr_policies`.
+    pub async fn sr_policies(&self, sent: Option<u64>) -> Option<(u64, Vec<nos_proto::BgpSrPath>)> {
+        self.bgp_rib.lock().await.sr_policies(sent)
+    }
+
     /// Delivers an operator-triggered `FsmCommand` to `peer`'s live session,
     /// for `server.rs`'s `BgpRequest::SendRouteRefresh` handler. `false` if
     /// `peer` isn't configured or has no `Established` session right now —

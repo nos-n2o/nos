@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use futures::SinkExt;
 use ipnet::IpNet;
-use nos_proto::{BgpRoute, BgpRouteUpdate, IpcCodec, RibRequest, Role, ServiceRef};
+use nos_proto::{BgpRoute, BgpRouteUpdate, BgpSrPath, IpcCodec, RibRequest, Role, ServiceRef};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_util::codec::FramedWrite;
@@ -60,6 +60,17 @@ struct Conn {
     table: String,
     writer: Writer,
     reader: PushReader,
+    /// The version of the SR policies `nos-ribd` holds (#2061).
+    sr_sent: Option<u64>,
+}
+
+impl Conn {
+    /// Withdraws everything from a table that is no longer ours, best-effort.
+    async fn retire(mut self) {
+        if send_policies(&mut self.writer, Vec::new()).await.is_ok() {
+            let _ = send(&mut self.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
+        }
+    }
 }
 
 async fn run(
@@ -79,32 +90,35 @@ async fn run(
         match sessions.bgp_push_drain().await {
             Err(table) => {
                 mirror.clear();
-                if let Some(mut c) = conn.take()
+                if let Some(c) = conn.take()
                     && table.is_none()
                 {
-                    // No owning table any more: withdraw everything from the
-                    // old one, best-effort. A deferral sends nothing (the
+                    // No owning table any more. A deferral sends nothing (the
                     // table keeps what it holds until the `Full` after it).
-                    let _ = send(&mut c.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
+                    c.retire().await;
                 }
             }
             Ok((table, drained)) => {
                 let updates = apply(&mut mirror, drained, &ifaces);
-                if let Some(mut c) = conn.take_if(|c| c.table != table) {
-                    let _ = send(&mut c.writer, vec![BgpRouteUpdate::Full(Vec::new())]).await;
+                if let Some(c) = conn.take_if(|c| c.table != table) {
+                    c.retire().await;
                 }
                 if conn.as_mut().is_some_and(|c| c.reader.closed()) {
                     warn!(table = %table, "nos-ribd closed the push connection, reconnecting");
                     conn = None;
                 }
+                let policies = sessions
+                    .sr_policies(conn.as_ref().and_then(|c| c.sr_sent))
+                    .await;
                 if let Some(c) = &mut conn {
-                    if send(&mut c.writer, updates).await.is_err() {
+                    if push(c, policies, updates).await.is_err() {
                         warn!(table = %table, "write failure sending bgp route update, reconnecting");
                         conn = None;
                         retry = true;
                     }
                 } else {
-                    conn = connect(&watchdog_socket, &table, &mirror, &ifaces).await;
+                    let policies = policies.unwrap_or_default();
+                    conn = connect(&watchdog_socket, &table, &mirror, &ifaces, policies).await;
                     retry = conn.is_none();
                 }
             }
@@ -134,6 +148,7 @@ async fn connect(
     table: &str,
     mirror: &Routes,
     ifaces: &Ifaces,
+    policies: (u64, Vec<BgpSrPath>),
 ) -> Option<Conn> {
     let Some(rib_socket) =
         resolve_once(watchdog_socket, &ServiceRef::RibTable(table.to_string())).await
@@ -154,23 +169,44 @@ async fn connect(
         }
     };
     let (write_half, reader) = split(stream);
-    let mut writer = FramedWrite::new(write_half, IpcCodec::<RibRequest>::default());
-    if send(
-        &mut writer,
-        vec![BgpRouteUpdate::Full(to_routes(mirror, ifaces))],
-    )
-    .await
-    .is_err()
-    {
+    let mut c = Conn {
+        table: table.to_string(),
+        writer: FramedWrite::new(write_half, IpcCodec::<RibRequest>::default()),
+        reader,
+        sr_sent: None,
+    };
+    let full = vec![BgpRouteUpdate::Full(to_routes(mirror, ifaces))];
+    if push(&mut c, Some(policies), full).await.is_err() {
         warn!(table = %table, "failed to send initial bgp route snapshot to nos-ribd, retrying");
         return None;
     }
     debug!(table = %table, routes = mirror.len(), evt = "sent-initial-bgp-route-snapshot", "sent initial bgp route snapshot to nos-ribd");
-    Some(Conn {
-        table: table.to_string(),
-        writer,
-        reader,
-    })
+    Some(c)
+}
+
+/// One push: the SR policies when they changed, then the routes (a coloured
+/// route is steered from the start, and `nos-ribd`'s startup hold ends with
+/// the routes).
+async fn push(
+    c: &mut Conn,
+    policies: Option<(u64, Vec<BgpSrPath>)>,
+    updates: Vec<BgpRouteUpdate>,
+) -> std::io::Result<()> {
+    if let Some((version, paths)) = policies {
+        send_policies(&mut c.writer, paths).await?;
+        c.sr_sent = Some(version);
+    }
+    send(&mut c.writer, updates).await
+}
+
+/// Sends the whole set of SR policy candidate paths.
+async fn send_policies(writer: &mut Writer, paths: Vec<BgpSrPath>) -> std::io::Result<()> {
+    for (more, paths) in BgpSrPath::frames(paths) {
+        writer
+            .feed(RibRequest::PushSrPolicies { more, paths })
+            .await?;
+    }
+    writer.flush().await
 }
 
 /// Brings `mirror` up to `drained` and returns the `Add`/`Remove`s that do
@@ -364,8 +400,11 @@ mod tests {
     /// The requests `f` gets next (5 s at most).
     async fn next_push(f: &nos_test_support::Server<RibRequest>) -> Vec<RibRequest> {
         for _ in 0..100 {
-            let seen = f.take_seen();
+            let mut seen = f.take_seen();
             if !seen.is_empty() {
+                // The policies and the routes are two frames of one write.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                seen.extend(f.take_seen());
                 return seen;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -396,7 +435,7 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let task = spawn(watchdog.path().to_path_buf(), sessions.clone(), rx);
         let seen = |i: usize| next_push(&fakes[i]);
-        let full = |s: &[RibRequest]| matches!(s, [RibRequest::PushBgpRoutes(u)] if matches!(&u[..], [BgpRouteUpdate::Full(r)] if r.is_empty()));
+        let full = |s: &[RibRequest]| matches!(s, [RibRequest::PushSrPolicies { more: false, paths }, RibRequest::PushBgpRoutes(u)] if paths.is_empty() && matches!(&u[..], [BgpRouteUpdate::Full(r)] if r.is_empty()));
         assert!(full(&seen(0).await));
         fakes[0].close_connections();
         assert!(full(&seen(0).await), "a Full again after a reconnect");

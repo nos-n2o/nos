@@ -220,9 +220,7 @@ fn shape(v: &Value, nodes: usize, links: usize) -> bool {
 
 fn has_attr(item: &Value, text: &str) -> bool {
     let attrs = item["attributes"].as_array().into_iter().flatten();
-    attrs
-        .filter_map(Value::as_str)
-        .any(|a| a.contains(text))
+    attrs.filter_map(Value::as_str).any(|a| a.contains(text))
 }
 
 /// Two routers, a LAN and a point-to-point link: per domain two routers and a
@@ -274,10 +272,7 @@ pub async fn bgp_ls(w: &mut World) -> anyhow::Result<()> {
     w.start_many(vec![(A, None, &[]), (B, None, &[])]).await?;
     w.dock.ensure_helper_image(NETNS_HELPER_IMAGE).await?;
     w.ensure_veth("eth1").await?;
-    for (id, n, peers) in [
-        (A, 1, &[IP_B, IP_F, IP_G][..]),
-        (B, 2, &[IP_A, IP_F][..]),
-    ] {
+    for (id, n, peers) in [(A, 1, &[IP_B, IP_F, IP_G][..]), (B, 2, &[IP_A, IP_F][..])] {
         let r = w.get(id)?;
         for iface in ["eth1", "eth0"] {
             let mut f = igp_flags(id, n, iface);
@@ -449,8 +444,12 @@ async fn bgp_ls_steps(w: &World) -> anyhow::Result<()> {
         Ok(())
     })
     .await?;
-    b.wait_pat(removed, pat("link-state-source-removed", &source("isis")), 20)
-        .await?;
+    b.wait_pat(
+        removed,
+        pat("link-state-source-removed", &source("isis")),
+        20,
+    )
+    .await?;
     a.wait_state(SHOW, 30, |v| {
         let isis = |i: &&Value| i["peer"] == IP_B.s() && i["instance_id"] == DOMAINS[0].3;
         items(v).find(isis).is_none() && own(v) == all
@@ -475,7 +474,10 @@ fn check_attributes(v: &Value) -> anyhow::Result<()> {
                 && prefix.is_none_or(|p| i["prefix"] == p)
                 && has_attr(i, text)
         });
-        anyhow::ensure!(found, "domain {id}: no {kind} {prefix:?} with {text:?}: {v}");
+        anyhow::ensure!(
+            found,
+            "domain {id}: no {kind} {prefix:?} with {text:?}: {v}"
+        );
         Ok(())
     };
     let (lo, lo6) = (format!("{}/32", ring_loopback(1)), "2001:db8:ff64::1/128");
@@ -543,7 +545,11 @@ pub(super) async fn next_step(w: &World, name: &str) -> anyhow::Result<()> {
 
 /// One path attribute in hex, extended length.
 pub(super) fn attr(flags: u8, kind: u8, value: &str) -> String {
-    format!("{:02x}{kind:02x}{:04x}{value}", flags | 0x10, value.len() / 2)
+    format!(
+        "{:02x}{kind:02x}{:04x}{value}",
+        flags | 0x10,
+        value.len() / 2
+    )
 }
 
 /// An UPDATE body of `attrs` alone.
@@ -554,7 +560,12 @@ pub(super) fn update(attrs: &[String]) -> String {
 
 /// ORIGIN, an empty `AS_PATH` and `LOCAL_PREF` 100.
 pub(super) fn ibgp_base() -> String {
-    [attr(0x40, 1, "00"), attr(0x40, 2, ""), attr(0x40, 5, "00000064")].concat()
+    [
+        attr(0x40, 1, "00"),
+        attr(0x40, 2, ""),
+        attr(0x40, 5, "00000064"),
+    ]
+    .concat()
 }
 
 // --- bgp-ls-reflect ---
@@ -599,9 +610,7 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
     .await?;
 
     let nh = format!("04{}", hex4(IP_G.s())?);
-    let reach = |nlris: &[String]| {
-        attr(0x80, 14, &format!("400447{nh}00{}", nlris.concat()))
-    };
+    let reach = |nlris: &[String]| attr(0x80, 14, &format!("400447{nh}00{}", nlris.concat()));
     let unreach = |nlris: &[String]| attr(0x80, 15, &format!("400447{}", nlris.concat()));
     let named = tlv(1026, "6e31") + &tlv(60000, "deadbeef");
     let unknown = tlv(0x1234, "0102030405060708090a0b0c0d");
@@ -609,9 +618,8 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
     // The AS after the router id: not in ascending order.
     let bad = node_nlri(&(tlv(515, "000000000009") + &tlv(512, &format!("{ASN:08x}"))));
     let malformed = "04020009".to_string();
-    let send = |nlris: &[String], ls: &str| {
-        update(&[ibgp_base(), reach(nlris), attr(0x80, 29, ls)])
-    };
+    let send =
+        |nlris: &[String], ls: &str| update(&[ibgp_base(), reach(nlris), attr(0x80, 29, ls)]);
     let steps = [
         vec![
             send(&[node(1)], &named),
@@ -661,7 +669,10 @@ pub async fn bgp_ls_reflect(w: &mut World) -> anyhow::Result<()> {
             .find(|l| l.contains(nlri.as_str()))
             .unwrap_or_default();
         let whole = format!(" 14/80/400447{nh}00");
-        anyhow::ensure!(line.contains(&whole) || line.contains(whole.trim()), "{line}");
+        anyhow::ensure!(
+            line.contains(&whole) || line.contains(whole.trim()),
+            "{line}"
+        );
         anyhow::ensure!(
             line.contains(" 9/80/06060606 ") && line.contains(" 10/80/"),
             "no ORIGINATOR_ID or CLUSTER_LIST: {line}"

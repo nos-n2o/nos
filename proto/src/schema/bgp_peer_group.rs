@@ -59,11 +59,18 @@ pub enum AddressFamily {
     #[cli(words = "link-state")]
     /// RFC 9552 BGP-LS (AFI 16388 / SAFI 71), the IGP topology (#2061).
     LinkState,
+    #[cli(words = "ipv4-sr-policy")]
+    /// RFC 9830 SR Policy with an IPv4 endpoint (AFI 1 / SAFI 73): candidate
+    /// paths a controller sends (#2061).
+    Ipv4SrPolicy,
+    #[cli(words = "ipv6-sr-policy")]
+    /// RFC 9830 SR Policy with an IPv6 endpoint (AFI 2 / SAFI 73).
+    Ipv6SrPolicy,
 }
 
 impl AddressFamily {
     /// Every variant, in declaration order.
-    pub const ALL: [AddressFamily; 13] = [
+    pub const ALL: [AddressFamily; 15] = [
         AddressFamily::Ipv4Unicast,
         AddressFamily::Ipv6Unicast,
         AddressFamily::L2vpnEvpn,
@@ -77,6 +84,8 @@ impl AddressFamily {
         AddressFamily::Ipv4LabeledUnicast,
         AddressFamily::Ipv6LabeledUnicast,
         AddressFamily::LinkState,
+        AddressFamily::Ipv4SrPolicy,
+        AddressFamily::Ipv6SrPolicy,
     ];
 
     /// The CLI spelling of the family.
@@ -95,6 +104,8 @@ impl AddressFamily {
             AddressFamily::Ipv4LabeledUnicast => "ipv4-labeled-unicast",
             AddressFamily::Ipv6LabeledUnicast => "ipv6-labeled-unicast",
             AddressFamily::LinkState => "link-state",
+            AddressFamily::Ipv4SrPolicy => "ipv4-sr-policy",
+            AddressFamily::Ipv6SrPolicy => "ipv6-sr-policy",
         }
     }
 }
@@ -461,6 +472,14 @@ pub struct BgpMaximumPrefix {
     #[cli(topic = BgpPeerGroupMaximumPrefix)]
     /// Limit for BGP-LS objects; `None` is unlimited.
     pub link_state: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for SR policies with an IPv4 endpoint; `None` is unlimited.
+    pub ipv4_sr_policy: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for SR policies with an IPv6 endpoint; `None` is unlimited.
+    pub ipv6_sr_policy: Option<BgpPrefixLimit>,
 }
 
 impl BgpMaximumPrefix {
@@ -480,6 +499,8 @@ impl BgpMaximumPrefix {
             AddressFamily::Ipv4LabeledUnicast => self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => self.ipv6_labeled,
             AddressFamily::LinkState => self.link_state,
+            AddressFamily::Ipv4SrPolicy => self.ipv4_sr_policy,
+            AddressFamily::Ipv6SrPolicy => self.ipv6_sr_policy,
         }
     }
 
@@ -499,6 +520,8 @@ impl BgpMaximumPrefix {
             AddressFamily::Ipv4LabeledUnicast => &mut self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => &mut self.ipv6_labeled,
             AddressFamily::LinkState => &mut self.link_state,
+            AddressFamily::Ipv4SrPolicy => &mut self.ipv4_sr_policy,
+            AddressFamily::Ipv6SrPolicy => &mut self.ipv6_sr_policy,
         }
     }
 }
@@ -2088,6 +2111,8 @@ mod tests {
             (8, Vpnv4Flowspec),
             (9, Vpnv6Flowspec),
             (12, LinkState),
+            (13, Ipv4SrPolicy),
+            (14, Ipv6SrPolicy),
         ] {
             let bytes = postcard::to_allocvec(&f).unwrap();
             assert_eq!(bytes, [i]);
@@ -2126,7 +2151,9 @@ mod tests {
                 "vpnv6-flowspec",
                 "ipv4-labeled-unicast",
                 "ipv6-labeled-unicast",
-                "link-state"
+                "link-state",
+                "ipv4-sr-policy",
+                "ipv6-sr-policy"
             ]
         );
         let roles = [

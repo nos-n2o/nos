@@ -316,6 +316,7 @@ impl FakeRibd {
                 | RibRequest::PushOspfRoutes { .. }
                 | RibRequest::PushIsisRoutes { .. }
                 | RibRequest::PushMplsRoutes { .. }
+                | RibRequest::PushSrPolicies { .. }
                 | RibRequest::PushEvpnRoutes(_)
                 | RibRequest::PushVpnRoutes(_)
                 | RibRequest::SubscribeBest
@@ -354,6 +355,7 @@ impl FakeRibd {
                         | RibRequest::PushOspfRoutes { .. }
                         | RibRequest::PushEvpnRoutes(_)
                         | RibRequest::PushMplsRoutes { .. }
+                        | RibRequest::PushSrPolicies { .. }
                 )
             })
             .collect()

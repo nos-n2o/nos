@@ -570,6 +570,10 @@ async fn resync(
             for owner in guard.retain_igp_owners(&keep) {
                 info!(table = %table, instance = %owner.name, family = ?owner.family, "igp owner withdrawn");
             }
+            // So do the SR policies it received (#2061).
+            if !configured_sources(&cfg, table).contains(&Pending::Source(RouteSource::Bgp)) {
+                let _ = guard.set_sr_bgp(Vec::new());
+            }
             guard.sr_hold = kernel.holding();
             guard.set_sr_config(
                 &cfg.routing_tables

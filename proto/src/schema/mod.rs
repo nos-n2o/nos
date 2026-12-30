@@ -202,8 +202,8 @@ pub use sflow::{
 };
 pub use spanning_tree::{MstInstance, SpanningTree, StpForceVersion, StpMode, StpRegion};
 pub use sr_policy::{
-    SrCandidatePath, SrOnDemand, SrPolicy, SrSegment, SrSegmentList, SrWeightedList,
-    TableSegmentRouting,
+    valid_segment, SrCandidatePath, SrOnDemand, SrPolicy, SrSegment, SrSegmentList, SrWeightedList,
+    TableSegmentRouting, SR_LIST_MAX_SEGMENTS,
 };
 pub use stamp::{StampProfile, StampReflector, StampSession, STAMP_PORT};
 pub use static_route::{StaticNextHop, StaticRoute};

@@ -36,6 +36,7 @@ use crate::message::{
 };
 use crate::rib::{OutboundUpdate, OutboxTx, SharedRib};
 use crate::session::{LocalIdentity, PeerKind};
+use crate::sr_policy::SAFI_SR_POLICY;
 use crate::status::{PeerState, PeerStatus};
 
 /// RFC 4760/8950 AFI values this crate understands.
@@ -63,11 +64,13 @@ fn afi_of(family: AddressFamily) -> u16 {
         | AddressFamily::Vpnv4Unicast
         | AddressFamily::Vpnv4Flowspec
         | AddressFamily::Ipv4LabeledUnicast
+        | AddressFamily::Ipv4SrPolicy
         | AddressFamily::RtConstraint => AFI_IPV4,
         AddressFamily::Ipv6Unicast
         | AddressFamily::Ipv6Flowspec
         | AddressFamily::Vpnv6Unicast
         | AddressFamily::Vpnv6Flowspec
+        | AddressFamily::Ipv6SrPolicy
         | AddressFamily::Ipv6LabeledUnicast => AFI_IPV6,
         AddressFamily::L2vpnEvpn => message::AFI_L2VPN,
         AddressFamily::LinkState => crate::link_state::AFI_LINK_STATE,
@@ -87,6 +90,7 @@ fn safi_of(family: AddressFamily) -> u8 {
             message::SAFI_LABELED
         }
         AddressFamily::LinkState => crate::link_state::SAFI_LINK_STATE,
+        AddressFamily::Ipv4SrPolicy | AddressFamily::Ipv6SrPolicy => SAFI_SR_POLICY,
     }
 }
 
@@ -469,6 +473,7 @@ struct RemoteInfo {
     negotiated_labeled: [bool; 2],
     /// BGP-LS negotiated (#2061).
     negotiated_link_state: bool,
+    negotiated_sr_policy: [bool; 2],
     /// VPN Flowspec negotiated, `[vpnv4, vpnv6]` (`negotiate_flowspec_vpn`).
     negotiated_flowspec_vpn: [bool; 2],
     /// RFC 4684 Route Target Constraint negotiated (`negotiate_rtc`).
@@ -545,6 +550,7 @@ enum Action {
         negotiated_labeled: [bool; 2],
         /// BGP-LS negotiated (#2061).
         negotiated_link_state: bool,
+        negotiated_sr_policy: [bool; 2],
         negotiated_flowspec_vpn: [bool; 2],
         negotiated_rtc: bool,
         add_path: [AddPathDir; 6],
@@ -658,6 +664,7 @@ fn step(state: State, event: Event, ctx: &NegotiationContext) -> (Option<State>,
                 negotiated_vpn: remote.negotiated_vpn,
                 negotiated_labeled: remote.negotiated_labeled,
                 negotiated_link_state: remote.negotiated_link_state,
+                negotiated_sr_policy: remote.negotiated_sr_policy,
                 negotiated_flowspec_vpn: remote.negotiated_flowspec_vpn,
                 negotiated_rtc: remote.negotiated_rtc,
                 add_path: remote.add_path,
@@ -830,6 +837,12 @@ fn handle_open(open: &OpenMessage, ctx: &NegotiationContext) -> (Option<State>, 
             ],
         ),
         negotiated_link_state: negotiate_family(open, ctx, AddressFamily::LinkState),
+        negotiated_sr_policy: negotiate_safi(
+            open,
+            ctx,
+            SAFI_SR_POLICY,
+            [AddressFamily::Ipv4SrPolicy, AddressFamily::Ipv6SrPolicy],
+        ),
         negotiated_flowspec_vpn: flowspec_vpn_afs,
         negotiated_rtc,
         add_path,
@@ -1249,6 +1262,8 @@ fn negotiated_wire_families(remote: &RemoteInfo) -> Vec<(u16, u8)> {
         remote
             .negotiated_link_state
             .then_some(crate::gr::afi_safi(AddressFamily::LinkState)),
+        remote.negotiated_sr_policy[0].then_some((AFI_IPV4, SAFI_SR_POLICY)),
+        remote.negotiated_sr_policy[1].then_some((AFI_IPV6, SAFI_SR_POLICY)),
     ]
     .into_iter()
     .flatten()
@@ -1892,6 +1907,7 @@ async fn report_established(
         negotiated_vpn,
         negotiated_labeled,
         negotiated_link_state,
+        negotiated_sr_policy,
         negotiated_flowspec_vpn,
         negotiated_rtc,
         add_path,
@@ -1939,6 +1955,8 @@ async fn report_established(
         (negotiated_flowspec_vpn[1], AddressFamily::Vpnv6Flowspec),
         (*negotiated_rtc, AddressFamily::RtConstraint),
         (*negotiated_link_state, AddressFamily::LinkState),
+        (negotiated_sr_policy[0], AddressFamily::Ipv4SrPolicy),
+        (negotiated_sr_policy[1], AddressFamily::Ipv6SrPolicy),
     ];
     negotiated_afs.extend(
         non_unicast
@@ -3743,6 +3761,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],
@@ -3779,6 +3798,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],
@@ -3818,6 +3838,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],
@@ -3892,6 +3913,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],
@@ -3926,6 +3948,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],
@@ -3960,6 +3983,7 @@ mod tests {
             negotiated_vpn: [false; 2],
             negotiated_labeled: [false; 2],
             negotiated_link_state: false,
+            negotiated_sr_policy: [false; 2],
             negotiated_flowspec_vpn: [false; 2],
             negotiated_rtc: false,
             orf_recv: [false; 2],

@@ -415,6 +415,7 @@ enum Op {
     NoIgp(u8),
     Ilm(u8),
     Config(u8),
+    SrBgp(u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -426,6 +427,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..3u8).prop_map(Op::NoIgp),
         2 => (0..8u8).prop_map(Op::Ilm),
         1 => (0..4u8).prop_map(Op::Config),
+        2 => (0..4u8).prop_map(Op::SrBgp),
     ]
 }
 
@@ -478,6 +480,39 @@ fn config_of(n: u8) -> TableSegmentRouting {
         _ => c.policies.clear(),
     }
     c
+}
+
+/// The paths of BGP, `n` of them: colours 100, 7 and 200.
+fn sr_bgp_of(n: u8) -> Vec<nos_proto::BgpSrPath> {
+    let path = |(color, preference, labels, drop_upon_invalid): (u32, u32, &[u32], bool)| {
+        nos_proto::BgpSrPath {
+            color,
+            endpoint: ip(D),
+            discriminator: 1,
+            originator: (65000, "10.255.0.9".parse().unwrap()),
+            preference,
+            binding_sid: Some(15000 + color),
+            binding_sid_only: false,
+            drop_upon_invalid,
+            name: None,
+            segment_lists: vec![nos_proto::BgpSrList {
+                weight: 1,
+                segments: labels
+                    .iter()
+                    .map(|l| nos_proto::BgpSrSegment {
+                        sid: nos_proto::BgpSrSid::Label(*l),
+                        verify: false,
+                    })
+                    .collect(),
+            }],
+        }
+    };
+    let all: [(u32, u32, &[u32], bool); 3] = [
+        (100, 300, &[16004], false),
+        (7, 1, &[16003, 16004], true),
+        (200, 100, &[16003, 16004], false),
+    ];
+    all.into_iter().take(n.into()).map(path).collect()
 }
 
 fn base() -> Rib {
@@ -541,6 +576,10 @@ proptest! {
                     kernel = rib.best_routes_for_kernel();
                     (3, 0)
                 }
+                Op::SrBgp(n) => {
+                    deltas = rib.set_sr_bgp(sr_bgp_of(*n));
+                    (4, 0)
+                }
             };
             last.insert(key, op);
             rib.filter_kernel_deltas(&mut deltas);
@@ -562,6 +601,7 @@ proptest! {
                 }
                 Op::Ilm(m) => { fresh.set_ilm(owner(), ilm_of(*m)); }
                 Op::Config(n) => fresh.set_sr_config(&config_of(*n)),
+                Op::SrBgp(n) => { fresh.set_sr_bgp(sr_bgp_of(*n)); }
                 Op::NoBgp(_) | Op::NoIgp(_) => {}
             }
         }

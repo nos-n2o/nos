@@ -54,7 +54,11 @@ pub(super) fn reach(nlris: &[Bytes]) -> UpdateMessage {
 }
 
 fn unreach(n: Bytes) -> UpdateMessage {
-    crate::bmp::monitor::opaque_withdraw_to_update(&(LS, n))
+    unreach_of(&(LS, n))
+}
+
+pub(super) fn unreach_of(k: &OpaqueKey) -> UpdateMessage {
+    crate::bmp::monitor::opaque_withdraw_to_update(k)
 }
 
 fn reg(rib: &mut BgpRib, peer: &str, ibgp: bool, client: bool) -> mpsc::Receiver<OutboundUpdate> {
@@ -63,13 +67,36 @@ fn reg(rib: &mut BgpRib, peer: &str, ibgp: bool, client: bool) -> mpsc::Receiver
     rx
 }
 
+/// A route reflector client of one opaque `family`.
+pub(super) fn reg_family(
+    rib: &mut BgpRib,
+    peer: &str,
+    ibgp: bool,
+    family: AddressFamily,
+) -> mpsc::Receiver<OutboundUpdate> {
+    let (tx, rx) = test_channel();
+    establish(rib, peer, ibgp, ibgp, family, tx);
+    rx
+}
+
 fn reg_on(rib: &mut BgpRib, peer: &str, ibgp: bool, client: bool, tx: OutboxTx) {
     rib.set_peer_link_state_receive(addr(peer), true);
+    establish(rib, peer, ibgp, client, LS, tx);
+}
+
+fn establish(
+    rib: &mut BgpRib,
+    peer: &str,
+    ibgp: bool,
+    client: bool,
+    family: AddressFamily,
+    tx: OutboxTx,
+) {
     rib.peer_established(
         addr(peer),
         ibgp,
         Some(addr("10.0.0.254")),
-        HashSet::from([LS]),
+        HashSet::from([family]),
         true,
         None,
         client,
@@ -80,7 +107,7 @@ fn reg_on(rib: &mut BgpRib, peer: &str, ibgp: bool, client: bool, tx: OutboxTx) 
     );
 }
 
-fn feed(rib: &mut BgpRib, peer: &str, ibgp: bool, u: &UpdateMessage) {
+pub(super) fn feed(rib: &mut BgpRib, peer: &str, ibgp: bool, u: &UpdateMessage) {
     rib.handle_update(addr(peer), ibgp, v4(peer), u, &nos_rpl::DENY_ALL);
 }
 
@@ -89,7 +116,9 @@ fn key(n: u8) -> OpaqueKey {
 }
 
 /// What came on `rx`: `(announced, withdrawn)`.
-fn got(rx: &mut mpsc::Receiver<OutboundUpdate>) -> (Vec<AdvertisedOpaque>, Vec<OpaqueKey>) {
+pub(super) fn got(
+    rx: &mut mpsc::Receiver<OutboundUpdate>,
+) -> (Vec<AdvertisedOpaque>, Vec<OpaqueKey>) {
     let (mut reach, mut gone) = (vec![], vec![]);
     for u in recv_all(rx) {
         match u {

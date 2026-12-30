@@ -1,7 +1,7 @@
 //! SR policies on the wire (RFC 9256, #2059): the colour of a BGP path and the
 //! rows of `RibRequest::GetSrPolicies`.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,89 @@ impl std::fmt::Display for SrColor {
         } else {
             write!(f, ":{}", self.co)
         }
+    }
+}
+
+/// One candidate path received in BGP (RFC 9830): the RIB's best path of one
+/// SR Policy NLRI that this router may use. As sent, not checked: `nos-ribd`
+/// decides what is valid.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgpSrPath {
+    /// The colour.
+    pub color: u32,
+    /// The endpoint.
+    pub endpoint: IpAddr,
+    /// The NLRI's distinguisher: the discriminator of the path.
+    pub discriminator: u32,
+    /// Who originated it: AS number and node (RFC 9256 section 2.4).
+    pub originator: (u32, Ipv4Addr),
+    /// Preference (100 when it was not sent).
+    pub preference: u32,
+    /// The binding SID, an MPLS label.
+    pub binding_sid: Option<u32>,
+    /// The path needs its binding SID (S-Flag).
+    pub binding_sid_only: bool,
+    /// Drop the policy's traffic while no path is valid (I-Flag).
+    pub drop_upon_invalid: bool,
+    /// The symbolic name, at most 255 bytes, control characters escaped.
+    pub name: Option<String>,
+    /// The segment lists.
+    pub segment_lists: Vec<BgpSrList>,
+}
+
+/// One segment list of a [`BgpSrPath`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgpSrList {
+    /// Its share of the traffic (1 when it was not sent).
+    pub weight: u32,
+    /// The segments in order.
+    pub segments: Vec<BgpSrSegment>,
+}
+
+/// One segment of a [`BgpSrList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BgpSrSegment {
+    /// The MPLS label or the `SRv6` SID.
+    pub sid: BgpSrSid,
+    /// The sender asks to verify the SID (V-Flag).
+    pub verify: bool,
+}
+
+/// The SID of a [`BgpSrSegment`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BgpSrSid {
+    /// Segment type A.
+    Label(u32),
+    /// Segment type B.
+    Srv6(Ipv6Addr),
+}
+
+/// Most bytes of paths one `RibRequest::PushSrPolicies` frame carries.
+const SR_PUSH_BYTES: usize = crate::codec::MAX_FRAME / 4;
+
+impl BgpSrPath {
+    /// A bound of its encoded size.
+    fn weight(&self) -> usize {
+        let lists = self.segment_lists.iter().map(|l| 8 + 20 * l.segments.len());
+        320 + lists.sum::<usize>()
+    }
+
+    /// Cuts a whole set into frames that each fit the codec; the first
+    /// element of each says that more follow.
+    #[must_use]
+    pub fn frames(paths: Vec<Self>) -> Vec<(bool, Vec<Self>)> {
+        let mut out = Vec::new();
+        let (mut frame, mut size) = (Vec::new(), 0);
+        for p in paths {
+            if size + p.weight() > SR_PUSH_BYTES && !frame.is_empty() {
+                out.push((true, std::mem::take(&mut frame)));
+                size = 0;
+            }
+            size += p.weight();
+            frame.push(p);
+        }
+        out.push((false, frame));
+        out
     }
 }
 
@@ -109,7 +192,7 @@ pub fn share_weights<T: PartialEq>(groups: Vec<(u32, Vec<(u32, T)>)>) -> Vec<(u3
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SrPolicies {
-    /// The configured policies.
+    /// The policies, configured or received in BGP.
     pub policies: Vec<SrPolicyState>,
     /// The on-demand colours.
     pub on_demand: Vec<SrOnDemandState>,
@@ -134,7 +217,7 @@ pub struct SrPolicyState {
     pub up: bool,
     /// The preference of the active candidate path.
     pub active_preference: Option<u32>,
-    /// The configured binding SID.
+    /// The binding SID: the configured one, else the active path's.
     pub binding_sid: Option<u32>,
     /// The binding SID is not installed: another source owns the label.
     pub binding_sid_conflict: bool,
@@ -150,8 +233,13 @@ pub struct SrPolicyState {
 pub struct SrPathState {
     /// Preference.
     pub preference: u32,
-    /// Protocol-Origin (RFC 9256 section 2.3): 30 is the configuration.
+    /// Protocol-Origin (RFC 9256 section 2.3): 30 is the configuration, 20
+    /// is BGP.
     pub protocol_origin: u8,
+    /// Who sent a BGP path: `<as>/<node>/<distinguisher>`.
+    pub originator: Option<String>,
+    /// The symbolic name of a BGP path.
+    pub name: Option<String>,
     /// The algorithm, for a path without segment lists.
     pub algorithm: Option<u8>,
     /// The policy uses this path.
@@ -229,6 +317,41 @@ mod tests {
         let many = (0..32).map(|k| (1, vec![(u32::MAX - 2 * k, k)]));
         let equal: Vec<_> = (0..32).map(|k| (1, k)).collect();
         assert_eq!(share_weights(many.collect()), equal);
+    }
+
+    #[test]
+    fn a_large_set_of_bgp_paths_is_cut_into_frames() {
+        let path = |n: u32| BgpSrPath {
+            color: n,
+            endpoint: Ipv6Addr::LOCALHOST.into(),
+            discriminator: u32::MAX,
+            originator: (u32::MAX, Ipv4Addr::BROADCAST),
+            preference: u32::MAX,
+            binding_sid: Some(u32::MAX),
+            binding_sid_only: true,
+            drop_upon_invalid: true,
+            name: Some("n".repeat(255)),
+            segment_lists: vec![BgpSrList {
+                weight: u32::MAX,
+                segments: vec![
+                    BgpSrSegment {
+                        sid: BgpSrSid::Srv6(Ipv6Addr::LOCALHOST),
+                        verify: true,
+                    };
+                    3000
+                ],
+            }],
+        };
+        let encoded = postcard::to_allocvec(&path(u32::MAX)).unwrap().len();
+        assert!(encoded <= path(u32::MAX).weight());
+        let frames = BgpSrPath::frames((0..100).map(path).collect());
+        assert!(frames.len() > 1);
+        let more: Vec<bool> = frames.iter().map(|f| f.0).collect();
+        assert_eq!(more.iter().rposition(|m| *m), Some(more.len() - 2));
+        assert!(!more[more.len() - 1]);
+        let colors: Vec<u32> = frames.iter().flat_map(|f| &f.1).map(|p| p.color).collect();
+        assert_eq!(colors, (0..100).collect::<Vec<_>>());
+        assert_eq!(BgpSrPath::frames(vec![]), [(false, vec![])]);
     }
 
     #[test]

@@ -183,6 +183,7 @@ fn remote(enhanced: bool, route_refresh: bool) -> RemoteInfo {
         negotiated_vpn: [false; 2],
         negotiated_labeled: [false; 2],
         negotiated_link_state: false,
+        negotiated_sr_policy: [false; 2],
         negotiated_flowspec_vpn: [false; 2],
         negotiated_rtc: false,
         orf_recv: [false; 2],
@@ -1976,8 +1977,11 @@ fn an_opaque_object_encodes_in_its_family() {
     )));
     let mp = &u.mp_reach[0];
     assert_eq!((mp.afi, mp.safi), (16388, 71));
-    assert_eq!(mp.next_hop, "192.0.2.9".parse::<std::net::IpAddr>().unwrap());
-    assert_eq!(mp.opaque, [key.1.clone()]);
+    assert_eq!(
+        mp.next_hop,
+        "192.0.2.9".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(mp.opaque, std::slice::from_ref(&key.1));
     let u = expect_update(outbound_update_to_message(OutboundUpdate::WithdrawOpaque(
         key.clone(),
     )));

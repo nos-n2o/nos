@@ -126,6 +126,7 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         RibRequest::PushBgpRoutes(_)
         | RibRequest::PushEvpnRoutes(_)
         | RibRequest::PushVpnRoutes(_)
+        | RibRequest::PushSrPolicies { .. }
         | RibRequest::AllocateBgpLabels { .. }
         | RibRequest::BgpRouteCount => role == Role::Bgpd,
         // `nos-ospfv3d` shares the OSPF route source: its SPF results are
@@ -355,6 +356,8 @@ struct FullStaging {
     ospf: HashMap<String, nos_proto::chunk::FullStaging<OspfRoute>>,
     /// Same, for `PushIsisRoutes`.
     isis: HashMap<String, nos_proto::chunk::FullStaging<nos_proto::IsisRoute>>,
+    /// The frames of a `PushSrPolicies` so far.
+    sr: Vec<nos_proto::BgpSrPath>,
 }
 
 impl FullStaging {
@@ -365,6 +368,13 @@ impl FullStaging {
     fn absorb(&mut self, table: &str, req: RibRequest) -> Option<RibRequest> {
         let updates = match req {
             RibRequest::PushBgpRoutes(u) => u,
+            RibRequest::PushSrPolicies { more, paths } => {
+                self.sr.extend(paths);
+                return (!more).then(|| RibRequest::PushSrPolicies {
+                    more,
+                    paths: std::mem::take(&mut self.sr),
+                });
+            }
             RibRequest::PushEvpnRoutes(u) => {
                 let (u, parts) = u.absorb(&mut self.evpn)?;
                 if parts > 1
@@ -591,20 +601,14 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             };
             let gate = ctx.kernel.lock().await;
             let deltas = ctx.rib.write().await.set_ilm(owner, routes);
-            // The routes first: a binding SID leaves after them (#2059).
-            if !deltas.is_empty() {
-                apply_deltas(
-                    &ctx.table,
-                    &ctx.rib,
-                    &ctx.kernel,
-                    &gate,
-                    ctx.driver.as_ref(),
-                    deltas,
-                    "failed to apply sr policy route deltas to kernel",
-                )
-                .await;
-            }
-            sr_changed(ctx, &gate, true).await;
+            apply_sr(ctx, &gate, deltas, true).await;
+            None
+        }
+        RibRequest::PushSrPolicies { paths, .. } => {
+            debug!(table = %ctx.table, paths = paths.len(), evt = "bgp-sr-policies-received", "sr policy candidate paths received from bgp");
+            let gate = ctx.kernel.lock().await;
+            let deltas = ctx.rib.write().await.set_sr_bgp(paths);
+            apply_sr(ctx, &gate, deltas, false).await;
             None
         }
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
@@ -651,6 +655,29 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         // Taken by `handle_connection` (a stream, not a reply).
         RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
+}
+
+/// Applies the winners the SR policies moved, then the policies' own state.
+async fn apply_sr(
+    ctx: &Context,
+    gate: &GateGuard<'_>,
+    deltas: HashMap<IpNet, Option<RibEntry>>,
+    ilm: bool,
+) {
+    // The routes first: a binding SID leaves after them (#2059).
+    if !deltas.is_empty() {
+        apply_deltas(
+            &ctx.table,
+            &ctx.rib,
+            &ctx.kernel,
+            gate,
+            ctx.driver.as_ref(),
+            deltas,
+            "failed to apply sr policy route deltas to kernel",
+        )
+        .await;
+    }
+    sr_changed(ctx, gate, ilm).await;
 }
 
 /// `reconcile::sr_changed` for this table.
@@ -1876,6 +1903,16 @@ mod authz_tests {
                 role == Role::Bgpd
             );
             assert_eq!(
+                allowed(
+                    role,
+                    &RibRequest::PushSrPolicies {
+                        more: false,
+                        paths: vec![]
+                    }
+                ),
+                role == Role::Bgpd
+            );
+            assert_eq!(
                 allowed(role, &RibRequest::PushVpnRoutes(vec![])),
                 role == Role::Bgpd
             );
@@ -2474,6 +2511,60 @@ mod authz_tests {
             panic!("no route");
         };
         assert_eq!(m.candidates[0].sr_policy, ["GOLD"]);
+
+        // #2061: the paths `nos-bgpd` received, in two frames; the next set
+        // replaces them.
+        let frame = |more, discriminator| RibRequest::PushSrPolicies {
+            more,
+            paths: vec![nos_proto::BgpSrPath {
+                color: 300,
+                endpoint: d,
+                discriminator,
+                originator: (65000, "10.255.0.9".parse().unwrap()),
+                preference: 100,
+                binding_sid: None,
+                binding_sid_only: false,
+                drop_upon_invalid: false,
+                name: None,
+                segment_lists: vec![nos_proto::BgpSrList {
+                    weight: 1,
+                    segments: vec![nos_proto::BgpSrSegment {
+                        sid: nos_proto::BgpSrSid::Label(16104),
+                        verify: false,
+                    }],
+                }],
+            }],
+        };
+        let mut staging = FullStaging::default();
+        assert!(staging.absorb("rt1", frame(true, 1)).is_none());
+        let set = staging.absorb("rt1", frame(false, 2)).unwrap();
+        let none = RibRequest::PushSrPolicies {
+            more: false,
+            paths: vec![],
+        };
+        for (push, want) in [
+            (set, vec!["65000/10.255.0.9/1", "65000/10.255.0.9/2"]),
+            (none, vec![]),
+        ] {
+            assert!(dispatch(&ctx, IgpFamily::Bgp, push).await.is_none());
+            let Some(RibEvent::SrPolicies(p)) =
+                dispatch(&ctx, IgpFamily::Ospf, RibRequest::GetSrPolicies).await
+            else {
+                panic!("no policies");
+            };
+            let mut held: Vec<_> = p
+                .policies
+                .iter()
+                .filter(|p| p.color == 300)
+                .flat_map(|p| {
+                    p.candidate_paths
+                        .iter()
+                        .filter_map(|c| c.originator.clone())
+                })
+                .collect();
+            held.sort_unstable();
+            assert_eq!(held, want);
+        }
     }
 
     /// #594: the same PE under two RDs with different labels is two next

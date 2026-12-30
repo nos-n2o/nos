@@ -106,6 +106,7 @@ ospf-ti-lfa 110
 ospfv3-ti-lfa 150
 ospf-flex-algo 170
 sr-policy 360
+sr-policy-bgp 240
 ospfv3-sr 100
 stamp 150
 pki 110

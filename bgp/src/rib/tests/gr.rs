@@ -367,6 +367,8 @@ fn maximum_prefix_families_are_independent_and_warning_only_never_trips() {
             vpnv4_flowspec: None,
             vpnv6_flowspec: None,
             link_state: None,
+            ipv4_sr_policy: None,
+            ipv6_sr_policy: None,
         },
     );
     let accept = &nos_rpl::ACCEPT_ALL;
@@ -407,6 +409,8 @@ fn maximum_prefix_families_are_independent_and_warning_only_never_trips() {
             vpnv4_flowspec: None,
             vpnv6_flowspec: None,
             link_state: None,
+            ipv4_sr_policy: None,
+            ipv6_sr_policy: None,
         },
     );
     assert_eq!(rib.check_max_prefix(peer), None, "warning-only never trips");

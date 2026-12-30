@@ -112,6 +112,10 @@ gnmi/ drivers
 isis/ isis isis-ext
 spf/ isis isis-ext ospf-resilience ospf-area
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
+bgp/src/link_state*.rs isis-ext
+bgp/src/rib/opaque.rs isis-ext ospf-area
+bgp/src/sr_policy.rs ospf-area
+rib/src/sr_policy.rs ospf-area
 bgp/ base rpl multi-bgp multi-vpn multi-evpn
 rpl/ base rpl multi-bgp multi-vpn multi-evpn
 fdb/ base rpl multi-bgp multi-vpn multi-evpn

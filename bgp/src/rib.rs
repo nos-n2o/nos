@@ -680,6 +680,12 @@ impl RibRoute {
     }
 }
 
+/// A route with nothing set, for the tests of the pure modules.
+#[cfg(test)]
+pub(crate) fn empty_route() -> RibRoute {
+    redistributed_route()
+}
+
 /// RFC 7999: `communities` carry BLACKHOLE and `prefix` is inside the peer's
 /// blackhole prefix-list (normal prefix-list `range` rules).
 pub(crate) fn blackhole_applies(
@@ -1397,6 +1403,9 @@ impl BgpRib {
     pub fn set_local_identity(&mut self, asn: u32, router_id: Ipv4Addr, cluster_id: Ipv4Addr) {
         let old = self.rtc_origin_as();
         self.local_asn = asn;
+        if self.local_router_id != router_id {
+            self.opaque.sr_version += 1;
+        }
         self.local_router_id = router_id;
         self.cluster_id = cluster_id;
         self.reoriginate_rtc(old);
@@ -2166,7 +2175,9 @@ impl BgpRib {
             AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast => {
                 self.accepted_labeled(peer, family)
             }
-            AddressFamily::LinkState => self.accepted_opaque(peer, family),
+            AddressFamily::LinkState
+            | AddressFamily::Ipv4SrPolicy
+            | AddressFamily::Ipv6SrPolicy => self.accepted_opaque(peer, family),
         }
     }
 

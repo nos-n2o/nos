@@ -229,7 +229,8 @@ pub use sflow::{
     SFLOW_PSAMPLE_GROUP,
 };
 pub use sr_policy::{
-    share_weights, SrColor, SrListState, SrOnDemandState, SrPathState, SrPolicies, SrPolicyState,
+    share_weights, BgpSrList, BgpSrPath, BgpSrSegment, BgpSrSid, SrColor, SrListState,
+    SrOnDemandState, SrPathState, SrPolicies, SrPolicyState,
 };
 pub use srv6::{
     LocatorSid, Srv6LocatorSummary, Srv6RouterSummary, Srv6Sid, Srv6SidSummary, Srv6Summary,

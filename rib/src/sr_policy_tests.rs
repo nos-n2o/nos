@@ -153,7 +153,7 @@ fn color(color: u32) -> SrColor {
 }
 
 fn eval(cfg: &TableSegmentRouting, ilm: &[IlmRoute]) -> Policies {
-    Policies::evaluate(cfg, ilm, &|_| None)
+    Policies::evaluate(cfg, &[], ilm, &|_| None)
 }
 
 /// The hops of an unlabelled IPv4 route with `colors` toward `nh`.
@@ -332,6 +332,8 @@ fn ties_follow_section_2_9() {
         origin: ORIGIN_CONFIG,
         originator: (0, ip("0.0.0.0")),
         discriminator: 0,
+        name: None,
+        binding_sid: None,
         algorithm: None,
         lists: vec![],
         members: Ok(vec![]),
@@ -563,7 +565,12 @@ fn an_srv6_list_is_packed_with_the_service_sid() {
     let eval6 = |segments: Vec<SrSegment>| {
         let mut p = gold(vec![explicit(1, &[("S", 1)])]);
         p.endpoint = Some(ip("fc00:0:4::"));
-        Policies::evaluate(&table(vec![list("S", segments)], vec![p]), &ilm(), &reach)
+        Policies::evaluate(
+            &table(vec![list("S", segments)], vec![p]),
+            &[],
+            &ilm(),
+            &reach,
+        )
     };
     let segments = |p: &Policies, sid: Option<&str>| {
         let Some(Steering::Policy { members, .. }) =
@@ -625,6 +632,7 @@ fn an_srv6_list_is_packed_with_the_service_sid() {
     b.binding_sid = Some(15100);
     let p = Policies::evaluate(
         &table(vec![list("S", vec![full_sid("fc00:0:3::1")])], vec![b]),
+        &[],
         &ilm(),
         &reach,
     );
@@ -707,4 +715,196 @@ proptest! {
             );
         }
     }
+}
+
+/// A path of colour 100 to d as BGP brings it, one list of `labels`.
+fn received(preference: u32, labels: &[u32]) -> BgpSrPath {
+    BgpSrPath {
+        color: 100,
+        endpoint: ip(D),
+        discriminator: 1,
+        originator: (65000, "10.255.0.9".parse().unwrap()),
+        preference,
+        binding_sid: None,
+        binding_sid_only: false,
+        drop_upon_invalid: false,
+        name: None,
+        segment_lists: vec![nos_proto::BgpSrList {
+            weight: 1,
+            segments: labels
+                .iter()
+                .map(|l| segment(BgpSrSid::Label(*l)))
+                .collect(),
+        }],
+    }
+}
+fn segment(sid: BgpSrSid) -> nos_proto::BgpSrSegment {
+    nos_proto::BgpSrSegment { sid, verify: false }
+}
+fn eval_bgp(cfg: &TableSegmentRouting, bgp: &[BgpSrPath]) -> Policies {
+    let reach = |a: Ipv6Addr| {
+        let known = v6("fc00:0:2::1") == a;
+        known.then(|| vec![hop("fe80::2", &[])])
+    };
+    Policies::evaluate(cfg, bgp, &ilm(), &reach)
+}
+/// Why each path of the first policy is not active, in selection order.
+fn reasons(p: &Policies) -> Vec<Option<String>> {
+    let s = p.show(|_| vec![]);
+    let paths = s.policies[0].candidate_paths.iter();
+    paths.map(|c| c.reason.clone()).collect()
+}
+
+#[test]
+fn a_bgp_path_competes_with_the_configured_ones() {
+    let cfg = table(
+        vec![list("C", vec![prefix(C), prefix(D)])],
+        vec![gold(vec![explicit(100, &[("C", 1)])])],
+    );
+    // One policy: a higher preference from BGP wins, an equal one does not
+    // (Protocol-Origin 30 against 20).
+    let p = eval_bgp(&cfg, &[received(100, &[24002, 7777])]);
+    assert_eq!(p.list().len(), 1);
+    assert_eq!(p.list()[0].name(), "GOLD");
+    assert_eq!(
+        steer(&p, D, &[color(100)]).unwrap(),
+        [hop("10.0.2.3", &[18004])]
+    );
+    let show = p.show(|_| vec![]);
+    let active: Vec<(u8, bool)> = show.policies[0]
+        .candidate_paths
+        .iter()
+        .map(|c| (c.protocol_origin, c.active))
+        .collect();
+    assert_eq!(active, [(30, true), (20, false)]);
+    assert_eq!(
+        reasons(&p),
+        [
+            None,
+            Some("another path of this preference is active".into())
+        ]
+    );
+    let mut b = received(200, &[24002, 7777]);
+    b.name = Some("from-pce".into());
+    let p = eval_bgp(&cfg, &[b]);
+    assert_eq!(
+        steer(&p, D, &[color(100)]).unwrap(),
+        [hop("10.0.2.3", &[7777])]
+    );
+    let first = &p.show(|_| vec![]).policies[0].candidate_paths[0];
+    assert_eq!(first.originator.as_deref(), Some("65000/10.255.0.9/1"));
+    assert_eq!(first.name.as_deref(), Some("from-pce"));
+
+    // Alone it makes its own policy; then the lower originator and the
+    // higher discriminator decide.
+    let none = TableSegmentRouting::default();
+    let mut other = received(200, &[24002, 1111]);
+    other.discriminator = 2;
+    let mut far = received(200, &[24002, 2222]);
+    far.originator.0 = 65001;
+    let p = eval_bgp(&none, &[far, received(200, &[24002, 7777]), other]);
+    assert_eq!(p.list()[0].name(), format!("bgp 100 {D}"));
+    assert_eq!(
+        steer(&p, D, &[color(100)]).unwrap(),
+        [hop("10.0.2.3", &[1111])]
+    );
+    assert_eq!(eval_bgp(&none, &[]), Policies::default());
+}
+
+#[test]
+fn an_unusable_bgp_path_says_why() {
+    let none = TableSegmentRouting::default();
+    let why = |b: BgpSrPath| {
+        let p = eval_bgp(&none, &[b]);
+        assert_eq!(steer(&p, D, &[color(100)]), None);
+        let s = p.show(|_| vec![]);
+        let c = &s.policies[0].candidate_paths[0];
+        let list = c.segment_lists.first().and_then(|l| l.reason.clone());
+        list.or(c.reason.clone()).unwrap()
+    };
+    let mut verify = received(1, &[24002, 7777]);
+    verify.segment_lists[0].segments[1].verify = true;
+    assert_eq!(why(verify), "segment 2: this router cannot verify the sid");
+    assert_eq!(
+        why(received(1, &[9999])),
+        "segment 1: no mpls entry for label 9999"
+    );
+    assert_eq!(
+        why(received(1, &[24002, 3])),
+        "segment 2: label must be 16 to 1048574"
+    );
+    assert_eq!(why(received(1, &[24002; 17])), "more than 16 segments");
+    assert_eq!(why(received(1, &[])), "no segment");
+    let mut zero = received(1, &[24002]);
+    zero.segment_lists[0].weight = 0;
+    assert_eq!(why(zero), "weight 0");
+    let mut mixed = received(1, &[24002]);
+    mixed.segment_lists[0]
+        .segments
+        .push(segment(BgpSrSid::Srv6(v6("fc00:0:2::1"))));
+    assert_eq!(why(mixed), "mixes SR-MPLS and SRv6 segments");
+    let mut many = received(1, &[24002]);
+    many.segment_lists = vec![many.segment_lists[0].clone(); 65];
+    assert_eq!(
+        eval_bgp(&none, &[many.clone()]).show(|_| vec![]).policies[0].candidate_paths[0].reason,
+        Some("more than 64 segment lists".into())
+    );
+    many.segment_lists.clear();
+    assert_eq!(why(many), "no valid segment list");
+}
+
+#[test]
+fn a_bgp_path_brings_its_binding_sid_and_the_drop() {
+    let none = TableSegmentRouting::default();
+    let sids = |p: &Policies| p.binding_sids().iter().map(|r| r.label).collect::<Vec<_>>();
+    let with = |label, only| {
+        let mut b = received(1, &[24002, 7777]);
+        b.binding_sid = Some(label);
+        b.binding_sid_only = only;
+        b
+    };
+    let p = eval_bgp(&none, &[with(15200, true)]);
+    assert_eq!(sids(&p), [15200]);
+    // A label that is in use: ignored, or the path is invalid (S-Flag).
+    let p = eval_bgp(&none, &[with(24001, false)]);
+    assert_eq!(sids(&p), [0; 0]);
+    assert!(steer(&p, D, &[color(100)]).is_some());
+    let p = eval_bgp(&none, &[with(24001, true)]);
+    assert_eq!(
+        reasons(&p),
+        [Some("its binding sid is not available".into())]
+    );
+    // Two policies with one label: the first has it.
+    let mut other = with(15200, false);
+    other.color = 200;
+    let mut p = eval_bgp(&none, &[with(15200, false), other]);
+    p.mark_clashes(|_| false);
+    assert_eq!(sids(&p), [15200]);
+    // The I-Flag of any path of the policy.
+    let mut bad = received(1, &[9999]);
+    bad.drop_upon_invalid = true;
+    let p = eval_bgp(&none, &[bad]);
+    assert!(matches!(
+        p.steer(&[ip(D)], &[color(100)]),
+        Some(Steering::Drop { .. })
+    ));
+}
+
+#[test]
+fn a_bgp_srv6_list_keeps_its_segments_apart() {
+    let mut b = received(1, &[]);
+    b.endpoint = ip("2001:db8::4");
+    b.binding_sid = Some(15200);
+    b.segment_lists[0].segments = ["fc00:0:2::1", "fc00:0:4::1"]
+        .map(|s| segment(BgpSrSid::Srv6(v6(s))))
+        .into();
+    let p = eval_bgp(&TableSegmentRouting::default(), &[b]);
+    assert_eq!(
+        steer(&p, "2001:db8::4", &[color(100)]).unwrap(),
+        [hop(
+            "fe80::2",
+            &srv6_labels(&[v6("fc00:0:2::1"), v6("fc00:0:4::1")])
+        )]
+    );
+    assert_eq!(p.binding_sids(), [], "an MPLS label cannot lead to SRv6");
 }

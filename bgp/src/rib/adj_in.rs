@@ -535,6 +535,8 @@ fn family_of(afi: u16, safi: u8) -> Option<AddressFamily> {
         (crate::link_state::AFI_LINK_STATE, crate::link_state::SAFI_LINK_STATE) => {
             AddressFamily::LinkState
         }
+        (V4, crate::sr_policy::SAFI_SR_POLICY) => AddressFamily::Ipv4SrPolicy,
+        (V6, crate::sr_policy::SAFI_SR_POLICY) => AddressFamily::Ipv6SrPolicy,
         _ => return None,
     })
 }
