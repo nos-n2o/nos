@@ -7399,37 +7399,10 @@ mod tests {
         assert!(ops.contains(op), "{op:?} missing from {ops:#?}");
     }
 
-    /// #1740/#1741 flags turn into their ops.
+    /// BGP-LS flags (#2061).
     #[test]
-    fn bgp_bundle_flags() {
+    fn link_state_flags() {
         let o = ops(&[
-            "--remote-as-kind",
-            "external",
-            "--allowas-in",
-            "2",
-            "--as-override",
-            "--remove-private-as",
-            "--remove-private-as-all",
-            "--default-originate-ipv4",
-            "--default-originate-policy",
-            "p",
-            "--listen-range",
-            "10.9.0.0/16",
-            "--listen-range-peer-group",
-            "pg1",
-            "--listen-limit",
-            "5",
-            "--listen-idle",
-            "7",
-            "--remove-listen-range",
-            "10.8.0.0/16",
-            "--remove-peer",
-            "10.0.0.9",
-            "--interface-peer",
-            "eth1",
-            "--remove-interface-peer",
-            "eth2",
-            "--labeled-unicast",
             "--link-state",
             "--link-state-receive",
             "--link-state-source",
@@ -7474,6 +7447,41 @@ mod tests {
             }),
         );
         assert!(ops(&["--link-state-source", "a:b"]).is_err());
+    }
+
+    /// #1740/#1741 flags turn into their ops.
+    #[test]
+    fn bgp_bundle_flags() {
+        let o = ops(&[
+            "--remote-as-kind",
+            "external",
+            "--allowas-in",
+            "2",
+            "--as-override",
+            "--remove-private-as",
+            "--remove-private-as-all",
+            "--default-originate-ipv4",
+            "--default-originate-policy",
+            "p",
+            "--listen-range",
+            "10.9.0.0/16",
+            "--listen-range-peer-group",
+            "pg1",
+            "--listen-limit",
+            "5",
+            "--listen-idle",
+            "7",
+            "--remove-listen-range",
+            "10.8.0.0/16",
+            "--remove-peer",
+            "10.0.0.9",
+            "--interface-peer",
+            "eth1",
+            "--remove-interface-peer",
+            "eth2",
+            "--labeled-unicast",
+        ])
+        .unwrap();
         has(
             &o,
             &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::AddAddressFamily {

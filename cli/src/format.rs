@@ -2245,9 +2245,14 @@ pub fn render_link_state_sources(sources: &[nos_proto::LinkStateSourceStatus]) -
 }
 
 fn link_state_node(n: &nos_proto::LinkStateNode) -> String {
-    let asn = n.asn.map(|a| format!(" as {a}")).unwrap_or_default();
-    let area = n.area.as_ref().map(|a| format!(" area {a}"));
-    format!("{}{asn}{}", n.router_id, area.unwrap_or_default())
+    let mut out = n.router_id.clone();
+    if let Some(a) = n.asn {
+        let _ = write!(out, " as {a}");
+    }
+    if let Some(a) = &n.area {
+        let _ = write!(out, " area {a}");
+    }
+    out
 }
 
 /// One line per BGP-LS path (no header), `>` marking the best per object, `S`
@@ -2276,16 +2281,16 @@ pub fn render_bgp_link_state_lines(routes: &[nos_proto::LinkStateRouteSummary]) 
             }
         };
         if let Some(n) = &r.remote_node {
-            line += &format!(" -> {}", link_state_node(n));
+            let _ = write!(line, " -> {}", link_state_node(n));
         }
         for p in [&r.route_type, &r.prefix].into_iter().flatten() {
-            line += &format!(" {p}");
+            let _ = write!(line, " {p}");
         }
         for d in &r.descriptors {
-            line += &format!(" {d}");
+            let _ = write!(line, " {d}");
         }
         if !r.attributes.is_empty() {
-            line += &format!(" [{}]", r.attributes.join(", "));
+            let _ = write!(line, " [{}]", r.attributes.join(", "));
         }
         match (r.peer, r.next_hop) {
             (Some(p), Some(nh)) => line + &format!(" next-hop {nh} from {p}"),

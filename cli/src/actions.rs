@@ -2639,7 +2639,7 @@ async fn show_bgp_link_state(
                     |page| {
                         out.page(page.is_empty(), || {
                             format::render_bgp_link_state_lines(page)
-                        })
+                        });
                     },
                 )
                 .await;
