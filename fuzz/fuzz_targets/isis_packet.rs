@@ -151,6 +151,8 @@ fuzz_target!(|data: &[u8]| {
                         system_id: *n,
                         nh4: Some(Ipv4Addr::LOCALHOST),
                         nh6: Some(Ipv6Addr::LOCALHOST),
+                        global6: None,
+                        remote_id: Some(7),
                         mt_ipv6: true,
                         adj_sid: [Some(24000), Some(24001)],
                     })

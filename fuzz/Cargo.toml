@@ -81,6 +81,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bgp_ls_nlri"
+path = "fuzz_targets/bgp_ls_nlri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rtr_codec"
 path = "fuzz_targets/rtr_codec.rs"
 test = false

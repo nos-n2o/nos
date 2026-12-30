@@ -413,7 +413,7 @@ fn encode_attr(a: &LsAttr) -> Tlv {
 /// Cuts an MP attribute's NLRI field into whole NLRIs. A length that runs over
 /// the end is an error (the family is disabled); an NLRI that is malformed
 /// inside is left out (RFC 9552 section 8.2.2, "NLRI discard").
-pub(crate) fn split_nlris(data: &[u8]) -> Result<Vec<Bytes>, WireError> {
+pub fn split_nlris(data: &[u8]) -> Result<Vec<Bytes>, WireError> {
     let mut out = Vec::new();
     let mut left = data;
     while !left.is_empty() {
@@ -468,7 +468,7 @@ fn check_nlri(nlri: &[u8]) -> Result<(), &'static str> {
 
 /// Whether every length in a BGP-LS attribute is right, the sub-TLVs of the
 /// TLVs we know included; else the attribute is discarded, the NLRI kept.
-pub(crate) fn attribute_well_formed(value: &[u8]) -> bool {
+pub fn attribute_well_formed(value: &[u8]) -> bool {
     // One level only: a peer chooses how deep it nests.
     let inside = |v: &[u8], skip: usize| v.get(skip..).is_some_and(|v| read_tlvs(v).is_some());
     read_tlvs(value).is_some_and(|tlvs| {

@@ -3417,6 +3417,23 @@ mod tests {
     }
 
     #[test]
+    fn link_state_negotiated_only_when_both_sides_advertise_it() {
+        let ls = AddressFamily::LinkState;
+        let mp = message::Capability::MultiProtocol {
+            afi: 16388,
+            safi: 71,
+        };
+        assert_eq!(build_mp_capabilities(&[ls], AFI_IPV4), vec![mp]);
+        let peer = open_with_mp(&[(16388, 71)]);
+        let ctx = ctx_with_afs(vec![ls], AFI_IPV4);
+        assert!(negotiate_family(&peer, &ctx, ls));
+        // The VPN SAFI (72) is another family; so is a family we left out.
+        assert!(!negotiate_family(&open_with_mp(&[(16388, 72)]), &ctx, ls));
+        let plain = ctx_with_afs(vec![AddressFamily::Ipv4Unicast], AFI_IPV4);
+        assert!(!negotiate_family(&peer, &plain, ls));
+    }
+
+    #[test]
     fn vpn_negotiated_per_afi_only_when_both_sides_advertise_it() {
         let ctx = ctx_with_afs(
             vec![
