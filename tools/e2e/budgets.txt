@@ -135,6 +135,8 @@ isis-remote-lfa-sr 160
 isis-ti-lfa 150
 srv6-usid 150
 srv6-frr 150
+bgp-ls 240
+bgp-ls-reflect 90
 vrrp 80
 mroute 150
 pim-ssm 90

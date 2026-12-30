@@ -8,6 +8,7 @@ mod bfd_echo;
 mod bfd_frr;
 mod bfd_link;
 mod bgp;
+mod bgp_ls;
 mod bgp_orf;
 mod bgp_peering;
 mod bmp;
@@ -272,6 +273,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "pim-ssm" => multicast_pim::pim_ssm(w).await,
         "pim-sm" => multicast_pim::pim_sm(w).await,
         "pim-bsr" => multicast_pim::pim_bsr(w).await,
+        "bgp-ls" => bgp_ls::bgp_ls(w).await,
+        "bgp-ls-reflect" => bgp_ls::bgp_ls_reflect(w).await,
         "isis-mt-frr" => isis_ext_frr::isis_mt_frr(w).await,
         "isis-sr-frr" => isis_ext_frr::isis_sr_frr(w).await,
         "ospfv3-auth-frr" => ospf_frr::ospfv3_auth_frr(w).await,
@@ -769,6 +772,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "isis-ti-lfa",
             "srv6-usid",
             "srv6-frr",
+            "bgp-ls",
+            "bgp-ls-reflect",
         ],
         // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR.
         "multicast" => &[
@@ -1055,6 +1060,8 @@ pub const ALL: &[&str] = &[
     "isis-ti-lfa",
     "srv6-usid",
     "srv6-frr",
+    "bgp-ls",
+    "bgp-ls-reflect",
     "vrrp",
     "mroute",
     "pim-ssm",
