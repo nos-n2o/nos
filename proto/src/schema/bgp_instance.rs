@@ -179,6 +179,108 @@ pub struct BgpInstance {
     #[garde(custom(|p: &Vec<BgpInterfacePeer>, ctx: &Config| valid_interface_peers(p, ctx)))]
     #[cli(topic = BgpInstanceInterfacePeer, words = "interface-peer")]
     pub interface_peers: Vec<BgpInterfacePeer>,
+
+    /// The IGP instances whose topology this instance originates as BGP-LS
+    /// (RFC 9552, #2061), toward the peer-groups with the `link-state` family.
+    #[serde(default)]
+    #[garde(custom(|s: &Vec<BgpLinkStateSource>, ctx: &Config| valid_link_state_sources(s, ctx)))]
+    #[cli(topic = BgpInstanceLinkStateSource, words = "link-state-source")]
+    pub link_state_sources: Vec<BgpLinkStateSource>,
+
+    /// The AS number in the BGP-LS node descriptors we originate; `None` is
+    /// `asn`. Every producer of one IGP domain must use the same one.
+    #[serde(default)]
+    #[garde(range(min = 1, max = 4_294_967_294u32))]
+    #[cli(topic = BgpInstanceLinkStateAs, words = "link-state-as")]
+    pub link_state_as: Option<u32>,
+}
+
+/// The protocol of a `link-state-source`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, Cli)]
+pub enum LinkStateProtocol {
+    /// IS-IS, both levels.
+    #[default]
+    Isis,
+    /// `OSPFv2`.
+    Ospf,
+    /// `OSPFv3`.
+    Ospfv3,
+}
+
+impl LinkStateProtocol {
+    /// The CLI spelling of the protocol.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LinkStateProtocol::Isis => "isis",
+            LinkStateProtocol::Ospf => "ospf",
+            LinkStateProtocol::Ospfv3 => "ospfv3",
+        }
+    }
+}
+
+/// One IGP instance exported as BGP-LS, keyed by a name of its own (the CLI
+/// addresses a list element by one key, and two protocols may share an
+/// instance name).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct BgpLinkStateSource {
+    /// Name of the source; the key.
+    #[cli(key)]
+    pub name: String,
+    /// The protocol of the IGP instance.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceLinkStateSourceProtocol)]
+    pub protocol: LinkStateProtocol,
+    /// The name of the IGP instance; it may belong to another routing table.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceLinkStateSourceInstance, words = "igp-instance")]
+    pub igp_instance: String,
+    /// The BGP-LS Identifier (RFC 9552 section 5.2): the same on every
+    /// producer of one IGP domain, different for two domains.
+    #[serde(default)]
+    #[cli(topic = BgpInstanceLinkStateSourceInstanceId, words = "instance-id")]
+    pub instance_id: u64,
+}
+
+fn valid_link_state_sources(sources: &[BgpLinkStateSource], ctx: &Config) -> garde::Result {
+    for (i, s) in sources.iter().enumerate() {
+        crate::validators::name_charset(&s.name)?;
+        crate::validators::no_normalized_collision(
+            &s.name,
+            sources.iter().map(|o| o.name.as_str()),
+        )?;
+        let err = |m: &str| {
+            Err(garde::Error::new(format!(
+                "link-state-source '{}': {m}",
+                s.name
+            )))
+        };
+        let exists = match s.protocol {
+            LinkStateProtocol::Isis => ctx.isis_instances.iter().any(|x| x.name == s.igp_instance),
+            LinkStateProtocol::Ospf => ctx.ospf_instances.iter().any(|x| x.name == s.igp_instance),
+            LinkStateProtocol::Ospfv3 => {
+                let mut all = ctx.ospfv3_instances.iter();
+                all.any(|x| x.name == s.igp_instance)
+            }
+        };
+        if !exists {
+            return err(&format!(
+                "{} instance '{}' does not exist",
+                s.protocol.as_str(),
+                s.igp_instance
+            ));
+        }
+        let same = |o: &BgpLinkStateSource| {
+            o.protocol == s.protocol && o.igp_instance == s.igp_instance
+        };
+        if sources[..i].iter().any(|o| o.name == s.name || same(o)) {
+            return err("the name, and the protocol with its igp-instance, must be unique");
+        }
+    }
+    Ok(())
 }
 
 /// Dynamic-neighbour default for `BgpInstance.listen_limit`.
@@ -811,6 +913,8 @@ impl Default for BgpInstance {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 }
@@ -1007,6 +1111,8 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 
@@ -1214,6 +1320,7 @@ mod tests {
                 orf_receive: false,
                 orf_send: None,
                 aspa_reject_invalid: false,
+                link_state_receive: false,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1263,6 +1370,7 @@ mod tests {
                 orf_receive: false,
                 orf_send: None,
                 aspa_reject_invalid: false,
+                link_state_receive: false,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1324,6 +1432,7 @@ mod tests {
             orf_receive: false,
             orf_send: None,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1604,6 +1713,58 @@ mod tests {
         assert!(
             serde_json::from_str::<BmpStation>(r#"{"name":"a","address":"192.0.2.1"}"#).is_err()
         );
+    }
+
+    #[test]
+    fn link_state_sources_and_receive_are_checked() {
+        use crate::schema::{BgpLinkStateSource, IsisInstance, LinkStateProtocol, OspfInstance};
+        let src = |name: &str, protocol, igp: &str| BgpLinkStateSource {
+            name: name.into(),
+            protocol,
+            igp_instance: igp.into(),
+            instance_id: 7,
+        };
+        let check = |sources: Vec<BgpLinkStateSource>| {
+            let mut inst = instance("r1", 65000);
+            inst.link_state_sources = sources;
+            let mut cfg = config_with(vec![inst]);
+            cfg.isis_instances = vec![IsisInstance {
+                name: "c".into(),
+                net: "49.0001.0000.0000.0001.00".into(),
+                ..Default::default()
+            }];
+            cfg.ospf_instances = vec![OspfInstance {
+                name: "c".into(),
+                router_id: Ipv4Addr::new(1, 1, 1, 1),
+                ..Default::default()
+            }];
+            cfg.validate_with(&cfg).map_err(|e| e.to_string())
+        };
+        let (isis, ospf) = (LinkStateProtocol::Isis, LinkStateProtocol::Ospf);
+        let ok = check(vec![src("a", isis, "c"), src("b", ospf, "c")]);
+        assert_eq!(ok, Ok(()), "one instance name in two protocols");
+        for bad in [
+            vec![src("a", LinkStateProtocol::Ospfv3, "c")],
+            vec![src("a", isis, "none")],
+            vec![src("a", isis, "c"), src("b", isis, "c")],
+            vec![src("a", isis, "c"), src("a", ospf, "c")],
+            vec![src("a b", isis, "c")],
+        ] {
+            let e = check(bad).unwrap_err();
+            assert!(e.contains("bgp_instances"), "{e}");
+        }
+        // The receive switch needs its family.
+        let mut inst = instance("r1", 65000);
+        let mut g = group_with_flags("pg1", 65001, false, false);
+        g.link_state_receive = true;
+        inst.peer_groups = vec![g];
+        let mut cfg = config_with(vec![inst]);
+        assert!(cfg.validate_with(&cfg).is_err());
+        let fam = crate::schema::AddressFamily::LinkState;
+        cfg.bgp_instances[0].peer_groups[0]
+            .address_families
+            .push(fam);
+        assert!(cfg.validate_with(&cfg).is_ok());
     }
 
     #[test]

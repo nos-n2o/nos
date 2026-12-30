@@ -405,6 +405,11 @@ impl Task {
             c.prefixes = prefixes;
             if let Some(a) = c.adj.as_mut() {
                 a.set_addresses(info.ipv4, info.ipv6_link_local);
+                let v6 = info.prefixes.iter().filter_map(|p| match p {
+                    IpNet::V6(n) => Some(n.addr()),
+                    IpNet::V4(_) => None,
+                });
+                a.set_global_ipv6(v6.collect());
             }
         });
     }

@@ -447,6 +447,10 @@ pub enum IsisRequest {
     GetStatus,
     /// One-shot: the segment routing state (#1968).
     GetSegmentRouting,
+    /// Streaming, `nos-bgpd` only (#2061): the topology as `Topology` events, a
+    /// whole `Full` first and then the changes, until the client closes the
+    /// connection. The client never writes again.
+    SubscribeTopology,
 }
 
 /// Messages `nos-isisd` sends back to a query client.
@@ -464,6 +468,8 @@ pub enum IsisEvent {
     Status(IsisStatus),
     /// Reply with the segment routing state.
     SegmentRouting(IsisSrSummary),
+    /// Reply to `SubscribeTopology`.
+    Topology(crate::topology::TopologyUpdate),
 }
 
 #[cfg(test)]

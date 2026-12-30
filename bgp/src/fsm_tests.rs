@@ -66,6 +66,7 @@ fn rpeer() -> ResolvedPeer {
         soft_reconfiguration_inbound: false,
         color_steering: false,
         aspa_reject_invalid: false,
+        link_state_receive: false,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,

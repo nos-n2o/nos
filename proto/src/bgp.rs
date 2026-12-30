@@ -632,6 +632,99 @@ pub struct LabeledRouteSummary {
     pub best: bool,
 }
 
+/// A node of a BGP-LS object as text, for `show bgp link-state`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStateNode {
+    /// The AS number of the descriptor.
+    pub asn: Option<u32>,
+    /// The OSPF area, `0.0.0.1`.
+    pub area: Option<String>,
+    /// The IGP router id: `0000.0000.0001` or `0000.0000.0001.02` (IS-IS),
+    /// `192.0.2.1` or `192.0.2.1:10.0.0.1` (OSPF, a pseudonode).
+    pub router_id: String,
+}
+
+/// The kind of a BGP-LS object.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkStateKind {
+    /// A router or a pseudonode.
+    Node,
+    /// One direction of a link.
+    Link,
+    /// An IPv4 or IPv6 prefix.
+    Prefix,
+    /// An NLRI type this router does not decode; held and sent on as it came.
+    Unknown,
+}
+
+/// One path of a BGP-LS object (RFC 9552), for `show bgp link-state`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStateRouteSummary {
+    /// The advertising peer; `None` for an object of our own sources.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub peer: Option<IpAddr>,
+    /// Node, link, prefix or unknown.
+    pub kind: LinkStateKind,
+    /// `isis-l1`, `isis-l2`, `ospf`, `ospfv3`, or the number.
+    pub protocol: String,
+    /// The BGP-LS identifier of the IGP domain.
+    pub instance_id: u64,
+    /// The node, the near end of a link, or the owner of a prefix.
+    pub node: LinkStateNode,
+    /// The far end of a link.
+    pub remote_node: Option<LinkStateNode>,
+    /// The link descriptors as text (`local 10.0.0.1`, `remote-id 7`, `mt-id 2`).
+    pub descriptors: Vec<String>,
+    /// The prefix, `192.0.2.0/24`.
+    pub prefix: Option<String>,
+    /// The OSPF route type of a prefix, `intra-area`.
+    pub route_type: Option<String>,
+    /// The BGP-LS attribute as text, one entry per TLV (`igp-metric 10`).
+    pub attributes: Vec<String>,
+    /// The BGP next hop; `None` for an object of our own sources.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub next_hop: Option<IpAddr>,
+    /// The AS path as text.
+    pub as_path: String,
+    /// Effective `LOCAL_PREF`.
+    pub local_pref: u32,
+    /// This path is the best one for its object.
+    pub best: bool,
+    /// Kept from an IGP daemon or a peer that is restarting.
+    pub stale: bool,
+    /// The NLRI bytes in hex.
+    pub nlri: String,
+}
+
+/// One `link-state-source`, for `show bgp link-state`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkStateSourceStatus {
+    /// The name of the source.
+    pub name: String,
+    /// `isis`, `ospf` or `ospfv3`.
+    pub protocol: String,
+    /// The IGP instance.
+    pub igp_instance: String,
+    /// The BGP-LS identifier.
+    pub instance_id: u64,
+    /// The feed from the IGP daemon is up and its first whole topology came.
+    pub connected: bool,
+    /// Objects kept from before the feed was lost, removed at the end of the
+    /// hold time unless the IGP sends them again.
+    pub stale: u32,
+    /// Objects of this source, stale ones included.
+    pub objects: u32,
+}
+
 /// RFC 6811 origin validation state of a route, for `show bgp routes`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -1107,6 +1200,29 @@ pub enum BgpRequest {
     /// the client closes the connection. The client never writes again.
     /// Appended last.
     SubscribePeers,
+    /// One-shot: up to `limit` BGP-LS paths after `after`, in `(NLRI bytes,
+    /// peer)` order, only those of `kind` when set; answered by
+    /// `BgpEvent::LinkStatePage` (#2061).
+    GetLinkStatePage {
+        /// Only this kind of object.
+        kind: Option<LinkStateKind>,
+        /// Cursor: the last key of the previous page.
+        after: Option<LinkStateCursor>,
+        /// Most paths wanted.
+        limit: u32,
+    },
+}
+
+/// Position in `show bgp link-state`: the NLRI bytes, then the peer.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LinkStateCursor {
+    /// The NLRI in wire form.
+    pub nlri: Vec<u8>,
+    /// The advertising peer; `None` for our own.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub peer: Option<IpAddr>,
 }
 
 /// Position in `show bgp ipv4|ipv6 labeled-unicast`: peer, prefix.
@@ -1224,7 +1340,8 @@ cursor_text!(
     EvpnRouteCursor,
     FlowspecRouteCursor,
     VpnRouteCursor,
-    LabeledRouteCursor
+    LabeledRouteCursor,
+    LinkStateCursor
 );
 
 /// Messages sent from `nos-bgpd` to a query client.
@@ -1305,6 +1422,15 @@ pub enum BgpEvent {
     },
     /// Reply to `SubscribePeers` (#1776): every peer's current summary.
     PeerSnapshot(Vec<PeerSummary>),
+    /// Reply to `GetLinkStatePage`.
+    LinkStatePage {
+        /// The page.
+        routes: Vec<LinkStateRouteSummary>,
+        /// Every configured source, on each page.
+        sources: Vec<LinkStateSourceStatus>,
+        /// Pass back as `after`; `None` when this was the last page.
+        next: Option<LinkStateCursor>,
+    },
 }
 
 /// Connection state of one `bmp-station`.

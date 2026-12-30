@@ -56,11 +56,14 @@ pub enum AddressFamily {
     #[cli(words = "ipv6-labeled-unicast")]
     /// RFC 8277 IPv6 labeled unicast (AFI 2 / SAFI 4), one label (#1819).
     Ipv6LabeledUnicast,
+    #[cli(words = "link-state")]
+    /// RFC 9552 BGP-LS (AFI 16388 / SAFI 71), the IGP topology (#2061).
+    LinkState,
 }
 
 impl AddressFamily {
     /// Every variant, in declaration order.
-    pub const ALL: [AddressFamily; 12] = [
+    pub const ALL: [AddressFamily; 13] = [
         AddressFamily::Ipv4Unicast,
         AddressFamily::Ipv6Unicast,
         AddressFamily::L2vpnEvpn,
@@ -73,6 +76,7 @@ impl AddressFamily {
         AddressFamily::Vpnv6Flowspec,
         AddressFamily::Ipv4LabeledUnicast,
         AddressFamily::Ipv6LabeledUnicast,
+        AddressFamily::LinkState,
     ];
 
     /// The CLI spelling of the family.
@@ -90,6 +94,7 @@ impl AddressFamily {
             AddressFamily::Vpnv6Flowspec => "vpnv6-flowspec",
             AddressFamily::Ipv4LabeledUnicast => "ipv4-labeled-unicast",
             AddressFamily::Ipv6LabeledUnicast => "ipv6-labeled-unicast",
+            AddressFamily::LinkState => "link-state",
         }
     }
 }
@@ -452,6 +457,10 @@ pub struct BgpMaximumPrefix {
     #[cli(topic = BgpPeerGroupMaximumPrefix)]
     /// Limit for IPv6 labeled unicast; `None` is unlimited.
     pub ipv6_labeled: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for BGP-LS objects; `None` is unlimited.
+    pub link_state: Option<BgpPrefixLimit>,
 }
 
 impl BgpMaximumPrefix {
@@ -470,6 +479,7 @@ impl BgpMaximumPrefix {
             AddressFamily::Vpnv6Flowspec => self.vpnv6_flowspec,
             AddressFamily::Ipv4LabeledUnicast => self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => self.ipv6_labeled,
+            AddressFamily::LinkState => self.link_state,
         }
     }
 
@@ -488,6 +498,7 @@ impl BgpMaximumPrefix {
             AddressFamily::Vpnv6Flowspec => &mut self.vpnv6_flowspec,
             AddressFamily::Ipv4LabeledUnicast => &mut self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => &mut self.ipv6_labeled,
+            AddressFamily::LinkState => &mut self.link_state,
         }
     }
 }
@@ -873,6 +884,15 @@ pub struct BgpPeerGroup {
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupAspaRejectInvalid, words = "aspa-reject-invalid")]
     pub aspa_reject_invalid: bool,
+
+    /// Store the BGP-LS objects these peers send (#2061). Off: they are read
+    /// and dropped, so only peers meant as producers or reflectors can fill
+    /// our table (RFC 9552 section 8.2.2). Needs the `link-state` family.
+    /// Applied live.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupLinkStateReceive, words = "link-state-receive")]
+    pub link_state_receive: bool,
 }
 
 fn orf_list_valid(name: Option<&String>, ctx: &Config) -> garde::Result {
@@ -1312,6 +1332,9 @@ fn valid_remote_as_and_knobs(group: &BgpPeerGroup, ctx: &Config) -> garde::Resul
             return err(&format!("default-originate policy '{p}' does not exist"));
         }
     }
+    if group.link_state_receive && !group.address_families.contains(&AddressFamily::LinkState) {
+        return err("link-state-receive needs the link-state family");
+    }
     for (af, name) in [
         (AddressFamily::Ipv4LabeledUnicast, "ipv4-labeled-unicast"),
         (AddressFamily::Ipv6LabeledUnicast, "ipv6-labeled-unicast"),
@@ -1382,6 +1405,8 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 
@@ -1429,6 +1454,7 @@ mod tests {
             orf_receive: false,
             orf_send: None,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -2061,6 +2087,7 @@ mod tests {
             (7, RtConstraint),
             (8, Vpnv4Flowspec),
             (9, Vpnv6Flowspec),
+            (12, LinkState),
         ] {
             let bytes = postcard::to_allocvec(&f).unwrap();
             assert_eq!(bytes, [i]);
@@ -2098,7 +2125,8 @@ mod tests {
                 "vpnv4-flowspec",
                 "vpnv6-flowspec",
                 "ipv4-labeled-unicast",
-                "ipv6-labeled-unicast"
+                "ipv6-labeled-unicast",
+                "link-state"
             ]
         );
         let roles = [

@@ -2335,6 +2335,43 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              RPKI cache that speaks RTR version 2. Off by default, applied without a session \
              reset.",
         ),
+        Topic::BgpInstanceLinkStateSource => (
+            "Export the topology of an IGP instance as BGP-LS (RFC 9552).",
+            concat!(
+                "`link-state-source <name>`, then `protocol <isis|ospf|ospfv3>`, `igp-instance <name>` \
+             and `instance-id <n>` on it: nos-bgpd takes the nodes, links and prefixes of that IGP \
+             instance and sends them to every peer-group with the `link-state` family. The data \
+             shows the whole network: send it to trusted peers only, best on a session of its own.",
+                " ",
+                "Stop exporting this IGP instance; its objects are withdrawn at once.",
+            ),
+        ),
+        Topic::BgpInstanceLinkStateSourceProtocol => (
+            "Set the protocol of the exported IGP instance.",
+            "`isis` (default, both levels), `ospf` (OSPFv2) or `ospfv3`.",
+        ),
+        Topic::BgpInstanceLinkStateSourceInstance => (
+            "Set the name of the exported IGP instance.",
+            "It must exist, and cannot be deleted while a source names it. It may belong to \
+             another routing table than the BGP instance.",
+        ),
+        Topic::BgpInstanceLinkStateSourceInstanceId => (
+            "Set the BGP-LS identifier of the IGP domain.",
+            "0 to 18446744073709551615, default 0. Use the same value on every router that \
+             exports the same IGP domain, and different values for two domains: nos cannot see a \
+             wrong value on another router.",
+        ),
+        Topic::BgpInstanceLinkStateAs => (
+            "Set the AS number in the BGP-LS node descriptors.",
+            "Default: the instance's asn. Every router that exports the same IGP domain must use \
+             the same number.",
+        ),
+        Topic::BgpPeerGroupLinkStateReceive => (
+            "Store the BGP-LS objects these peers send.",
+            "Off by default: BGP-LS received from the peers is dropped. Set it on a route \
+             reflector for its producers. Needs the `link-state` family; limit the number of \
+             objects with `maximum-prefix link-state`. Applied without a session reset.",
+        ),
         Topic::BgpInstanceAggregate => (
             "Originate an aggregate route covering more specific BGP routes.",
             concat!(

@@ -33,6 +33,8 @@ fn instance(name: &str, asn: u32) -> BgpInstance {
         listen_limit: None,
         listen_idle: None,
         interface_peers: Vec::new(),
+        link_state_sources: Vec::new(),
+        link_state_as: None,
     }
 }
 

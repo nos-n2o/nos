@@ -400,6 +400,10 @@ pub enum OspfRequest {
     /// One-shot: this instance's own summary (router id, ABR/ASBR, SPF
     /// counters, per-area counts) (#1439).
     GetInstance,
+    /// Streaming, `nos-bgpd` only (#2061): the topology as `Topology` events, a
+    /// whole `Full` first and then the changes, until the client closes the
+    /// connection. The client never writes again.
+    SubscribeTopology,
 }
 
 /// Messages sent from `nos-ospfd` to a query client.
@@ -417,6 +421,8 @@ pub enum OspfEvent {
     Routes(Vec<RouteSummary>),
     /// Reply with the instance summary.
     Instance(InstanceSummary),
+    /// Reply to `SubscribeTopology`.
+    Topology(crate::topology::TopologyUpdate),
 }
 
 /// `show ospf` / `show ospfv3` (#1439): one instance's own state. The

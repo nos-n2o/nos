@@ -29,6 +29,7 @@ use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
 use crate::packet::{
+    global_v6, TLV_GLOBAL_V6,
     IihLan, IihP2p, LanId, MtEntry, SystemId, ThreeWayTlv, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
 };
 use crate::restart::{self, HelloGr, Helped, Own, Received};
@@ -110,6 +111,8 @@ pub struct Neighbor {
     pub ipv4: Vec<Ipv4Addr>,
     /// Its IPv6 interface addresses (TLV 232, link-local).
     pub ipv6: Vec<Ipv6Addr>,
+    /// Its global IPv6 interface addresses (TLV 233).
+    pub ipv6_global: Vec<Ipv6Addr>,
     /// Three-way state it reported (P2P with TLV 240).
     pub three_way: Option<IsisThreeWay>,
     /// Its extended local circuit ID (P2P with TLV 240).
@@ -258,6 +261,7 @@ pub struct Adjacencies {
     dis: [Option<LanId>; 2],
     ipv4: Vec<Ipv4Addr>,
     ipv6: Option<Ipv6Addr>,
+    ipv6_global: Vec<Ipv6Addr>,
     /// RFC 6213: the circuit has a `bfd-profile`.
     bfd_on: bool,
     /// Neighbor addresses whose BFD session is `Up`.
@@ -376,6 +380,7 @@ impl Adjacencies {
             dis: [None, None],
             ipv4: Vec::new(),
             ipv6: None,
+            ipv6_global: Vec::new(),
             bfd_on: false,
             bfd_up: BTreeSet::new(),
             gr: HelloGr::default(),
@@ -401,6 +406,13 @@ impl Adjacencies {
     pub fn set_addresses(&mut self, ipv4: Vec<Ipv4Addr>, ipv6_link_local: Option<Ipv6Addr>) {
         self.ipv4 = ipv4;
         self.ipv6 = ipv6_link_local;
+    }
+
+    /// Sets the global IPv6 interface addresses advertised in our hellos
+    /// (TLV 233, at most 15: RFC 6119 section 4.1).
+    pub fn set_global_ipv6(&mut self, mut addrs: Vec<Ipv6Addr>) {
+        addrs.truncate(15);
+        self.ipv6_global = addrs;
     }
 
     /// RFC 6213: whether the circuit has a `bfd-profile` (TLV 148 sent,
@@ -817,6 +829,7 @@ impl Adjacencies {
             hostname: hostname_of(&iih.tlvs),
             ipv4: collect_ipv4(&iih.tlvs),
             ipv6: collect_ipv6(&iih.tlvs),
+            ipv6_global: global_v6(&iih.tlvs),
             three_way: None,
             ext_circuit_id: None,
             protocols: collect_protocols(&iih.tlvs),
@@ -969,6 +982,7 @@ impl Adjacencies {
             hostname: hostname_of(&iih.tlvs),
             ipv4: collect_ipv4(&iih.tlvs),
             ipv6: collect_ipv6(&iih.tlvs),
+            ipv6_global: global_v6(&iih.tlvs),
             three_way: tw.map(|w| w.state),
             ext_circuit_id: tw.and_then(|w| w.local_circuit_id),
             protocols: collect_protocols(&iih.tlvs),
@@ -1122,6 +1136,12 @@ impl Adjacencies {
         }
         if let Some(a) = self.ipv6 {
             t.push(Tlv::Ipv6Addresses(vec![a]));
+        }
+        if !self.ipv6_global.is_empty() {
+            t.push(Tlv::Unknown {
+                ty: TLV_GLOBAL_V6,
+                data: self.ipv6_global.iter().flat_map(Ipv6Addr::octets).collect(),
+            });
         }
         // RFC 5120 section 7.1: MT 0 alone may go unsaid; otherwise list all.
         if self.cfg.mt_ipv6 {

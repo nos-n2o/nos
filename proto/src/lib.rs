@@ -62,6 +62,7 @@ pub mod srv6;
 /// STAMP measurement wire types and query protocol (#2065).
 pub mod stamp;
 pub mod stp;
+pub mod topology;
 pub mod udld;
 /// Field validators shared by the config ops.
 pub mod validators;
@@ -87,7 +88,8 @@ pub use bgp::{
     AspaState, BgpBfdState, BgpEvent, BgpRequest, BgpRouteCursor, BgpRouteSummary, BgpSessionState,
     BmpFrameCounts, BmpStationState, BmpStationStatus, EvpnRouteCursor, EvpnRouteSummary,
     FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary,
-    LabeledRouteCursor, LabeledRouteSummary, LlgrFamily, LlgrSummary, MessageCounts,
+    LabeledRouteCursor, LabeledRouteSummary, LinkStateCursor, LinkStateKind, LinkStateNode,
+    LinkStateRouteSummary, LinkStateSourceStatus, LlgrFamily, LlgrSummary, MessageCounts,
     NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
     RedistributeUpdate, RedistributedRoute, ReevalFamily, ResetReason, RpkiCacheStatus,
     RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate,
@@ -189,7 +191,7 @@ pub use schema::{
     AdminKey, AsPathList, BfdAuth, BfdAuthMethod, BfdProfile, BgpAddPath, BgpAggregate,
     BgpAoAlgorithm, BgpAoKey, BgpAuth, BgpBlackhole, BgpConfederation, BgpDamping,
     BgpDefaultOriginate, BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpInterfacePeer,
-    BgpListenRange, BgpLocalAs, BgpMacMobility, BgpMaximumPrefix, BgpPeer, BgpPeerGroup,
+    BgpLinkStateSource, BgpListenRange, BgpLocalAs, LinkStateProtocol, BgpMacMobility, BgpMaximumPrefix, BgpPeer, BgpPeerGroup,
     BgpPrefixLimit, BgpRemovePrivateAs, BgpRole, BgpShutdown, BmpMonitor, BmpMonitorOut,
     BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config, ConversationRange,
     DfAlgorithm, ErspanVersion, EsRedundancy, FlexAlgorithm, FlexMetricType, Forwarding, GnmiApi,

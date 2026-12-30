@@ -627,6 +627,15 @@ pub enum BgpPeerGroupOp {
         /// `true` keeps ASPA Invalid routes out of the selection.
         enabled: bool,
     },
+    /// `link_state_receive` (#2061) on/off.
+    SetLinkStateReceive {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `true` stores the BGP-LS objects the peers send.
+        enabled: bool,
+    },
 }
 
 impl BgpPeerGroupOp {
@@ -738,6 +747,14 @@ impl BgpPeerGroupOp {
                 find_group_mut(config, instance, name)?.aspa_reject_invalid = *enabled;
                 Ok(())
             }
+            BgpPeerGroupOp::SetLinkStateReceive {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.link_state_receive = *enabled;
+                Ok(())
+            }
             BgpPeerGroupOp::SetOrfReceive {
                 instance,
                 name,
@@ -825,6 +842,7 @@ impl BgpPeerGroupOp {
                         orf_receive: false,
                         orf_send: None,
                         aspa_reject_invalid: false,
+                        link_state_receive: false,
                         add_path: None,
                         add_path_send_count: None,
                         role: None,
@@ -1374,6 +1392,8 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 
@@ -1421,6 +1441,7 @@ mod tests {
             orf_receive: false,
             orf_send: None,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1499,8 +1520,16 @@ mod tests {
             }
             .apply(&mut cfg)
             .unwrap();
+            BgpPeerGroupOp::SetLinkStateReceive {
+                instance: "r1".to_string(),
+                name: "pg1".to_string(),
+                enabled,
+            }
+            .apply(&mut cfg)
+            .unwrap();
             let g = &cfg.bgp_instances[0].peer_groups[0];
             assert_eq!(g.aspa_reject_invalid, enabled);
+            assert_eq!(g.link_state_receive, enabled);
         }
     }
 

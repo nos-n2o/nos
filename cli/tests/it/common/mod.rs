@@ -153,6 +153,8 @@ pub fn base_running() -> Config {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }],
         ospf_instances: vec![nos_proto::OspfInstance {
             name: "o1".to_string(),
