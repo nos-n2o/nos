@@ -255,6 +255,11 @@ pub enum Command {
         family: nos_proto::AddressFamily,
         rd: Option<String>,
     },
+    /// `show bgp link-state [node|link|prefix]` — every BGP-LS object of every
+    /// configured BGP instance (#2061).
+    ShowBgpLinkState {
+        kind: Option<nos_proto::LinkStateKind>,
+    },
     /// `show bgp routes` — every BGP instance's unicast routes with their
     /// RPKI origin validation state.
     ShowBgpRoutes,
@@ -1253,6 +1258,23 @@ mod tests {
         assert_eq!(Command::parse("show bgp rpki"), Command::ShowBgpRpki);
         assert_eq!(Command::parse("show bgp bmp"), Command::ShowBgpBmp);
         assert_eq!(Command::parse("show bgp routes"), Command::ShowBgpRoutes);
+        for (words, kind) in [
+            ("show bgp link-state", None),
+            (
+                "show bgp link-state node",
+                Some(nos_proto::LinkStateKind::Node),
+            ),
+            (
+                "show bgp link-state link",
+                Some(nos_proto::LinkStateKind::Link),
+            ),
+            (
+                "show bgp link-state prefix",
+                Some(nos_proto::LinkStateKind::Prefix),
+            ),
+        ] {
+            assert_eq!(Command::parse(words), Command::ShowBgpLinkState { kind });
+        }
         assert_eq!(
             Command::parse("show bgp vpnv6"),
             Command::ShowBgpVpn {

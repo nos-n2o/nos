@@ -515,6 +515,11 @@ fn lab() -> Lab {
                         }],
                         next: None,
                     },
+                    BgpRequest::GetLinkStatePage { .. } => BgpEvent::LinkStatePage {
+                        routes: Vec::new(),
+                        sources: vec![nos_proto::LinkStateSourceStatus::default()],
+                        next: None,
+                    },
                     BgpRequest::GetRpkiSummary => BgpEvent::RpkiSummary(Vec::new()),
                     BgpRequest::ShowBmp { .. } => BgpEvent::BmpStatus(Vec::new()),
                     BgpRequest::GetRoutesPage { .. } => BgpEvent::RoutesPage {
@@ -749,6 +754,8 @@ async fn every_show_command_runs_against_its_daemon() {
             "show bgp vpnv4",
             "show bgp vpnv6 rd 65001:1",
             "show bgp ipv4 labeled-unicast",
+            "show bgp link-state",
+            "show bgp link-state node",
             "show ospf neigh",
             "show ospf interface",
             "show ospf route",

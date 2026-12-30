@@ -1214,6 +1214,9 @@ pub enum BgpRequest {
 }
 
 /// Position in `show bgp link-state`: the NLRI bytes, then the peer.
+// ponytail: the text form holds the whole NLRI, so one of tens of kilobytes (an
+// unknown type on a session with extended messages) does not fit a URL; a hash
+// of it if that ever occurs.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
