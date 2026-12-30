@@ -302,6 +302,7 @@ async fn compute_routes(links: &Arc<LinkManager>) -> (HashMap<IpNet, Pushed>, Ve
     let ipv4 = links.ipv4_af();
     let entries = links.compute_routes().await;
     let ilm = links.ilm_routes(&entries).await;
+    links.publish_topology().await;
     let routes = entries
         .into_iter()
         .map(|e| {

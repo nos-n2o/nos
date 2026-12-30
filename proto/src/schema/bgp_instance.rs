@@ -198,7 +198,9 @@ pub struct BgpInstance {
 /// The protocol of a `link-state-source`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, Cli)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize, Cli,
+)]
 pub enum LinkStateProtocol {
     /// IS-IS, both levels.
     #[default]
@@ -273,9 +275,8 @@ fn valid_link_state_sources(sources: &[BgpLinkStateSource], ctx: &Config) -> gar
                 s.igp_instance
             ));
         }
-        let same = |o: &BgpLinkStateSource| {
-            o.protocol == s.protocol && o.igp_instance == s.igp_instance
-        };
+        let same =
+            |o: &BgpLinkStateSource| o.protocol == s.protocol && o.igp_instance == s.igp_instance;
         if sources[..i].iter().any(|o| o.name == s.name || same(o)) {
             return err("the name, and the protocol with its igp-instance, must be unique");
         }

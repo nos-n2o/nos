@@ -29,8 +29,8 @@ use nos_proto::schema::{IsisNetworkType, IsisType};
 use nos_proto::{IsisAdjState, IsisLevel, IsisThreeWay};
 
 use crate::packet::{
-    global_v6, TLV_GLOBAL_V6,
-    IihLan, IihP2p, LanId, MtEntry, SystemId, ThreeWayTlv, Tlv, MT_IPV6, NLPID_IPV4, NLPID_IPV6,
+    global_v6, IihLan, IihP2p, LanId, MtEntry, SystemId, ThreeWayTlv, Tlv, MT_IPV6, NLPID_IPV4,
+    NLPID_IPV6, TLV_GLOBAL_V6,
 };
 use crate::restart::{self, HelloGr, Helped, Own, Received};
 

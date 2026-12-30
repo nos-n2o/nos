@@ -1149,6 +1149,8 @@ pub struct LinkManager {
     active_ranges: Mutex<HashMap<Ipv4Net, u32>>,
     /// The one-time no-backbone `warn!` was logged and the state still holds.
     no_backbone_warned: AtomicBool,
+    /// The topology for the BGP-LS subscribers (#2061).
+    pub topology: nos_daemon::topology::TopologyFeed,
     /// `is_backbone_abr` at the last summary pass, for the transition log (#1170).
     backbone_attached: AtomicBool,
     /// Unit tests that exercise ABR summarisation without a live adjacency
@@ -1296,6 +1298,7 @@ impl LinkManager {
             area_settings: Mutex::new(HashMap::new()),
             active_ranges: Mutex::new(HashMap::new()),
             no_backbone_warned: AtomicBool::new(false),
+            topology: nos_daemon::topology::TopologyFeed::default(),
             backbone_attached: AtomicBool::new(false),
             #[cfg(test)]
             backbone_forced: AtomicBool::new(true),
@@ -2368,6 +2371,36 @@ impl LinkManager {
                 "ospf ti-lfa searches all routes again"
             );
         }
+    }
+
+    /// Publishes the topology of every area, when a BGP-LS subscriber listens
+    /// (#2061). Called after every SPF run.
+    pub async fn publish_topology(&self) {
+        let Some(router_id) = *self.router_id.lock().await else {
+            return;
+        };
+        if !self.topology.wanted() {
+            return;
+        }
+        let stores: Vec<(Ipv4Addr, Arc<Mutex<Lsdb>>)> = {
+            let lsdbs = self.lsdbs.lock().await;
+            lsdbs.iter().map(|(id, l)| (*id, Arc::clone(l))).collect()
+        };
+        let virtual_hops = self.virtual_next_hops(router_id).await;
+        let mut areas = Vec::new();
+        for (id, lsdb) in stores {
+            let mut lsas = lsdb.lock().await.all();
+            let area = self.area(id).await;
+            lsas.retain(|l| lsa::in_area_scope(l.header.lsa_type, area.stub, area.nssa));
+            let ctx = spf::Context {
+                backbone: id.is_unspecified(),
+                virtual_links: &virtual_hops,
+                ..spf::Context::default()
+            };
+            let reach = spf::reachable_routers_in(router_id, &lsas, &ctx);
+            areas.push(crate::topology::Area { id, lsas, reach });
+        }
+        self.topology.publish(crate::topology::build(&areas));
     }
 
     /// Runs `crate::spf::compute` against every area's current LSDB and

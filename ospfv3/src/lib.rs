@@ -24,6 +24,9 @@ pub mod socket;
 pub mod spf;
 pub mod sr;
 pub mod srv6;
+pub mod topology;
+#[path = "../../ospf/src/topology_attrs.rs"]
+pub mod topology_attrs;
 
 /// Daemon name in the shared `link_client` log lines.
 pub const DAEMON: &str = "ospfv3";

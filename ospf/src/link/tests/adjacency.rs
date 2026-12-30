@@ -61,6 +61,21 @@ async fn point_to_point_pair_reaches_full_and_routes_to_the_far_loopback() {
     assert!(inst.areas[0].lsa_count >= 2, "own and B's Router-LSA");
     assert!(b.instance_summary().await.asbr, "B redistributes");
     assert!(ifs[0].address.starts_with("10.0.0.1/"), "{ifs:?}");
+    // The BGP-LS topology: only for a subscriber.
+    a.publish_topology().await;
+    let topology = a.topology.subscribe();
+    assert!(topology.borrow().is_none());
+    a.publish_topology().await;
+    let map = topology.borrow().clone().unwrap();
+    let count = |f: fn(&nos_proto::topology::LsKey) -> bool| map.keys().filter(|k| f(k)).count();
+    assert_eq!(
+        count(|k| matches!(k, nos_proto::topology::LsKey::Node { .. })),
+        2
+    );
+    assert_eq!(
+        count(|k| matches!(k, nos_proto::topology::LsKey::Link { .. })),
+        2
+    );
     let routes = a.compute_routes().await;
     for prefix in ["192.0.2.2/32", "198.51.100.0/24", "198.51.100.0/25"] {
         let r = routes

@@ -57,6 +57,12 @@ impl TopologyFeed {
         });
     }
 
+    /// A reader of the maps; while it lives the feed is `wanted`.
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Option<Arc<TopologyMap>>> {
+        self.0.subscribe()
+    }
+
     /// The last map published.
     #[must_use]
     pub fn current(&self) -> Option<Arc<TopologyMap>> {
@@ -74,7 +80,7 @@ impl TopologyFeed {
         Req: DeserializeOwned,
         Ev: Serialize,
     {
-        let mut rx = self.0.subscribe();
+        let mut rx = self.subscribe();
         let mut sent: Option<Arc<TopologyMap>> = None;
         loop {
             let now = rx.borrow_and_update().clone();

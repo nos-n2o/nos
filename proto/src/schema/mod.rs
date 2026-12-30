@@ -111,9 +111,10 @@ pub use as_path_list::AsPathList;
 pub use bfd_profile::{BfdAuth, BfdAuthMethod, BfdMode, BfdProfile, EchoMode};
 pub use bgp_instance::{
     BgpAggregate, BgpConfederation, BgpGracefulRestart, BgpInstance, BgpInterfacePeer,
-    BgpLinkStateSource, BgpListenRange, BgpMacMobility, LinkStateProtocol, BmpMonitor, BmpMonitorOut, BmpStation, RpkiCache, RpkiTls,
-    GR_RESTART_TIME_DEFAULT, GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT,
-    LISTEN_IDLE_DEFAULT, LISTEN_LIMIT_DEFAULT, RPKI_RTR_PORT_DEFAULT, RPKI_RTR_TLS_PORT_DEFAULT,
+    BgpLinkStateSource, BgpListenRange, BgpMacMobility, BmpMonitor, BmpMonitorOut, BmpStation,
+    LinkStateProtocol, RpkiCache, RpkiTls, GR_RESTART_TIME_DEFAULT,
+    GR_SELECTION_DEFERRAL_TIME_DEFAULT, GR_STALE_TIME_DEFAULT, LISTEN_IDLE_DEFAULT,
+    LISTEN_LIMIT_DEFAULT, RPKI_RTR_PORT_DEFAULT, RPKI_RTR_TLS_PORT_DEFAULT,
 };
 pub use bgp_peer::BgpPeer;
 pub use bgp_peer_group::{

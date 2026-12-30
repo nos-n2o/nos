@@ -38,9 +38,7 @@ pub struct LsNode {
 
 /// What tells a link from the others between the same two nodes. Either
 /// addresses or identifiers, never both (RFC 9552 section 5.2.2).
-#[derive(
-    Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct LsLinkId {
     /// Link local and remote identifiers.
     pub ids: Option<(u32, u32)>,

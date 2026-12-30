@@ -55,7 +55,7 @@ struct Link<'a> {
 
 struct Prefix<'a> {
     mt: u16,
-    prefix: IpNet,
+    net: IpNet,
     metric: u32,
     down: bool,
     sub: &'a [u8],
@@ -114,11 +114,9 @@ fn level(db: &Lsdb, reach: &BTreeSet<SystemId>, protocol: LsProtocol, out: &mut 
         // ponytail: a definition with a sub-TLV we do not read (exclude SRLG,
         // or an unknown one) is left out; RFC 9351 section 3.6 has a TLV that
         // names the types instead.
-        n.attrs.extend(
-            n.fads
-                .into_iter()
-                .filter(|f| !f.unsupported)
-                .map(|f| LsAttr::FlexAlgoDefinition {
+        n.attrs
+            .extend(n.fads.into_iter().filter(|f| !f.unsupported).map(|f| {
+                LsAttr::FlexAlgoDefinition {
                     algorithm: f.algorithm,
                     metric_type: f.metric_type,
                     calc_type: f.calc_type,
@@ -127,13 +125,18 @@ fn level(db: &Lsdb, reach: &BTreeSet<SystemId>, protocol: LsProtocol, out: &mut 
                     include_any: f.include_any,
                     include_all: f.include_all,
                     flags: f.flags,
-                }),
-        );
+                }
+            }));
         let node = ls_node(k);
         // The wide entries, then the lowest metric: the first of equal keys
         // stays (parallel links nothing tells apart, as in the SPF).
         n.links.sort_by_key(|l| (l.width == 1, l.metric));
-        let wide: HashSet<LanId> = n.links.iter().filter(|l| l.width > 1).map(|l| l.to).collect();
+        let wide: HashSet<LanId> = n
+            .links
+            .iter()
+            .filter(|l| l.width > 1)
+            .map(|l| l.to)
+            .collect();
         for l in &n.links {
             if !reached.contains(&l.to) || !two_way(k, l) || (l.width == 1 && wide.contains(&l.to))
             {
@@ -153,7 +156,7 @@ fn level(db: &Lsdb, reach: &BTreeSet<SystemId>, protocol: LsProtocol, out: &mut 
                 node: node.clone(),
                 mt_id: (p.mt != 0).then_some(p.mt),
                 route_type: None,
-                prefix: p.prefix,
+                prefix: p.net,
             };
             out.entry(key).or_insert_with(|| prefix_attrs(p));
         }
@@ -199,7 +202,7 @@ fn parse(db: &Lsdb) -> BTreeMap<LanId, Node<'_>> {
         }));
         n.prefixes.extend(narrow.prefixes.iter().map(|x| Prefix {
             mt: 0,
-            prefix: x.prefix,
+            net: x.prefix,
             metric: x.metric,
             down: x.up_down,
             sub: &[],
@@ -250,7 +253,7 @@ fn tlv<'a>(t: &'a Tlv, n: &mut Node<'a>, narrow: &mut spf::Node) {
         }
         Tlv::ExtendedIpReach(r) => n.prefixes.extend(r.iter().map(|x| Prefix {
             mt,
-            prefix: IpNet::V4(x.prefix),
+            net: IpNet::V4(x.prefix),
             metric: x.metric,
             down: x.up_down,
             sub: &x.sub_tlvs,
@@ -258,7 +261,7 @@ fn tlv<'a>(t: &'a Tlv, n: &mut Node<'a>, narrow: &mut spf::Node) {
         Tlv::Ipv6Reach(r) | Tlv::MtIpv6Reach(MT_IPV6, r) => {
             n.prefixes.extend(r.iter().map(|x| Prefix {
                 mt,
-                prefix: IpNet::V6(x.prefix),
+                net: IpNet::V6(x.prefix),
                 metric: x.metric,
                 down: x.up_down,
                 sub: &x.sub_tlvs,
@@ -322,8 +325,8 @@ fn link_attr(t: u8, v: &[u8]) -> Option<(LsAttr, bool)> {
     Some(match (t, v) {
         (sr::ATTR_ADMIN_GROUP, _) => (LsAttr::AdminGroup(word(v)?), true),
         (sr::ATTR_EXT_ADMIN_GROUP, _) => (LsAttr::ExtAdminGroup(flex::bytes_words(v)?), true),
-        (sr::ATTR_TE_METRIC, &[a, b, c]) => {
-            (LsAttr::TeMetric(u32::from_be_bytes([0, a, b, c])), true)
+        (sr::ATTR_TE_METRIC, &[hi, mid, lo]) => {
+            (LsAttr::TeMetric(u32::from_be_bytes([0, hi, mid, lo])), true)
         }
         (sr::ATTR_MIN_MAX_DELAY, _) => {
             let (min, max) = flex::delays(v)?;
@@ -417,11 +420,13 @@ fn prefix_attrs(p: &Prefix) -> LsAttrs {
         match (t, v) {
             (SUB_TAG, _) => out.extend(flex::bytes_words(v).map(LsAttr::RouteTag)),
             (SUB_PREFIX_FLAGS, [_, ..]) => out.push(LsAttr::PrefixAttrFlags(v.to_vec())),
-            (SUB_FLEX_METRIC, &[algorithm, a, b, c, d]) => out.push(LsAttr::FlexAlgoPrefixMetric {
-                algorithm,
-                flags: 0,
-                metric: u32::from_be_bytes([a, b, c, d]),
-            }),
+            (SUB_FLEX_METRIC, [algorithm, metric @ ..]) => {
+                out.extend(word(metric).map(|metric| LsAttr::FlexAlgoPrefixMetric {
+                    algorithm: *algorithm,
+                    flags: 0,
+                    metric,
+                }));
+            }
             _ => {}
         }
     }
@@ -870,7 +875,10 @@ mod tests {
     #[ignore = "benchmark"]
     fn topology_benchmark() {
         let mut db = Lsdb::new(IsisLevel::L2);
-        let of = |n: u32| SystemId([0, 0, 0, 0, (n >> 8) as u8, n as u8]);
+        let of = |n: u32| {
+            let [.., hi, lo] = n.to_be_bytes();
+            SystemId([0, 0, 0, 0, hi, lo])
+        };
         let all = 2000u32;
         for n in 0..all {
             let near = [n + all - 1, n + 1, n + all - 40, n + 40].map(|m| {

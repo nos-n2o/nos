@@ -6,8 +6,7 @@ use ipnet::IpNet;
 
 use crate::schema::{
     BgpAggregate, BgpGracefulRestart, BgpInstance, BgpInterfacePeer, BgpLinkStateSource,
-    BgpListenRange, BmpStation,
-    Config, RpkiCache,
+    BgpListenRange, BmpStation, Config, RpkiCache,
 };
 
 use super::OpError;
@@ -476,7 +475,7 @@ mod tests {
         }
         .apply(&mut cfg)
         .unwrap();
-        assert!(cfg.bgp_instances[0].link_state_sources.is_empty());
+        assert_eq!(cfg.bgp_instances[0].link_state_sources, []);
     }
 
     #[test]
