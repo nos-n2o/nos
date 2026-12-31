@@ -143,17 +143,17 @@ fn the_attributes_cross_the_vpn_without_a_forged_route_target() {
     let mut u = reach("10.255.0.1", vec![65010], vec![nlri(RD1, P, 1000)]);
     u.attributes.as_mut().unwrap().med = Some(50);
     rib.handle_update(addr(I1), true, v4("2.2.2.2"), &u, &nos_rpl::ACCEPT_ALL);
-    let mut set = vrfs();
+    let mut tables = vrfs();
     let of = |rib: &BgpRib| -> Vec<Option<Box<VpnAttrs>>> {
         let imports = rib.vpn_import_prefix(prefix(P));
         imports.into_values().map(|i| i.attrs).collect()
     };
-    rib.set_vpn_vrfs(set.clone());
+    rib.set_vpn_vrfs(tables.clone());
     assert!(of(&rib).iter().all(Option::is_none) && !of(&rib).is_empty());
-    for v in &mut set.0 {
+    for v in &mut tables.0 {
         v.redistribute = true;
     }
-    rib.set_vpn_vrfs(set);
+    rib.set_vpn_vrfs(tables);
     let got = of(&rib)[0].clone().unwrap();
     assert_eq!((got.as_path, got.med), (vec![(2, vec![65010])], Some(50)));
     assert_eq!(got.ext_communities, [] as [u64; 0]);

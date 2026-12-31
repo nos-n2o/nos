@@ -385,6 +385,13 @@ async fn apply_knobs(own: &nos_proto::BgpInstance, sessions: &SessionManager) {
     sessions.set_graceful_restart(&own.graceful_restart).await;
 }
 
+/// The attributes of our own table's routes cross its VPN (#2072).
+fn own_table_has_vpn(cfg: &nos_proto::Config, own: &nos_proto::BgpInstance) -> bool {
+    cfg.routing_tables
+        .iter()
+        .any(|t| Some(&t.name) == own.routing_table.as_ref() && t.vpn.bgp_instance.is_some())
+}
+
 /// `true` when the VRF handed to the sessions is still `Pending` (not resolved
 /// yet, or the restart check undecided): `run` then retries after `VRF_RETRY`.
 async fn resync(
@@ -504,14 +511,7 @@ async fn resync(
         .collect();
     // The VRFs whose `vpn` rides this (underlay) instance (RFC 4364 import).
     let mut vpn_vrfs = crate::vpn::VrfSet::from_config(&cfg, instance);
-    // The attributes of our own table's routes cross its VPN (#2072).
-    let own_table = cfg
-        .routing_tables
-        .iter()
-        .find(|t| Some(&t.name) == own.routing_table.as_ref());
-    sessions
-        .set_vpn_attrs(own_table.is_some_and(|t| t.vpn.bgp_instance.is_some()))
-        .await;
+    sessions.set_vpn_attrs(own_table_has_vpn(&cfg, own)).await;
     // RFC 4684: our membership is every import RT of this instance.
     let mut rtc_membership = crate::rib::rtc_membership(&cfg, instance);
 

@@ -672,6 +672,14 @@ pub struct Args {
     #[arg(long)]
     pub link_state: bool,
 
+    /// Sets `vpn-next-hop-self` on `--peer-group` (RFC 4364 section 10 b).
+    #[arg(long)]
+    pub vpn_next_hop_self: bool,
+
+    /// Sets `site-of-origin` (`asn:nn` or `a.b.c.d:nn`) on `--peer-group`.
+    #[arg(long)]
+    pub site_of_origin: Option<String>,
+
     /// Sets `link-state-receive` on `--peer-group`.
     #[arg(long)]
     pub link_state_receive: bool,
@@ -4994,6 +5002,20 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
             },
         }));
     }
+    if args.vpn_next_hop_self {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetVpnNextHopSelf {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            enabled: true,
+        }));
+    }
+    if args.site_of_origin.is_some() {
+        ops.push(ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetSiteOfOrigin {
+            instance: args.bgp_instance.clone(),
+            name: args.peer_group.clone(),
+            site_of_origin: args.site_of_origin.clone(),
+        }));
+    }
     if args.link_state_receive {
         ops.push(ConfigOp::BgpPeerGroup(
             BgpPeerGroupOp::SetLinkStateReceive {
@@ -7397,6 +7419,28 @@ mod tests {
 
     fn has(ops: &[ConfigOp], op: &ConfigOp) {
         assert!(ops.contains(op), "{op:?} missing from {ops:#?}");
+    }
+
+    /// #2072.
+    #[test]
+    fn inter_as_and_site_of_origin_flags() {
+        let o = ops(&["--vpn-next-hop-self", "--site-of-origin", "65000:77"]).unwrap();
+        has(
+            &o,
+            &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetVpnNextHopSelf {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                enabled: true,
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetSiteOfOrigin {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                site_of_origin: Some("65000:77".into()),
+            }),
+        );
     }
 
     /// BGP-LS flags (#2061).

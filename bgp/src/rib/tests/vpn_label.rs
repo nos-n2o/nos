@@ -70,7 +70,7 @@ fn a_binding_is_shared_and_advertised_only_once_it_is_installed() {
     assert!(rib.labels_waiting());
     let want = LabelKey::NextHop(addr(PE1), vec![1000]);
     let asked = rib.take_label_requests();
-    assert_eq!(asked, [want.clone()], "one for both routes");
+    assert_eq!(asked, [want], "one for both routes");
     rib.request_labels(asked);
     assert_eq!(allocate(&mut rib, 100_000), 1);
     assert_eq!(sent(&mut rx[1]), [], "not installed yet");

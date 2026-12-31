@@ -301,10 +301,22 @@ Performance: run `tools/bench-bgp.sh` around RIB changes; `--features dhat-heap`
 - Codec: `labeled.rs` (one label, S=1 required, withdrawal Compatibility field 0x800000); `MpReachNlri`/`MpUnreachNlri.labeled`.
 - RIB: `rib/labeled.rs`. Own Adj-RIB-In per peer and Loc-RIB per prefix (`select_labeled`, the unicast `best_index`); a unicast change re-selects too, since a local unicast winner is a labeled candidate with implicit null.
 - Push: `push_entry` prefers the labeled winner unless the unicast one wins on steps 1-7 (`multipath_cmp`); `Hops`' last element is the label stack, `BgpRoute.next_hop_labels` in the push.
-- Send: `sync_labeled_to` per (peer, prefix), diffed against `labeled.out`; next-hop-self needs a label of ours (`wanted`), so the route waits for `labeled_client` (`AllocateBgpLabels`, then `set_local_labels`).
-- ILM: `labeled_ilm` swaps each label of ours to the received one (pop for 3) toward the next hop; `labeled_client` pushes the whole set with `PushMplsRoutes` when it changes. After a restart only, `begin_ilm_hold` holds the first push (`IlmHold`: End-of-RIB of every configured labeled peer family, or `ILM_HOLD`). `nos-ribd` keeps it as its own owner (`IgpOwner::bgp`) while the table names the instance.
+- Send: `sync_labeled_to` per (peer, prefix), diffed against `labeled.out`; next-hop-self needs a label of ours (`wanted`), so the route waits for `mpls_client` (`AllocateBgpLabels`, then the answer of `PushBgpMpls`).
+- ILM: `labeled_ilm` swaps each label of ours to the received one (pop for 3) toward the next hop; `mpls_client` pushes the whole set with `PushBgpMpls` when it changes, 50 ms after the change, and again when `nos-ribd` closes the connection. After a restart only, `begin_ilm_hold` holds the first push (`IlmHold`: End-of-RIB of every configured labeled peer family, and VPN family when a peer-group has `vpn-next-hop-self`; `ILM_PEER_WAIT` 30 s for a peer without a session; `ILM_HOLD` 120 s in all). Our own End-of-RIB of those families waits for the first answer (`IlmHold.owed`), or a neighbour in graceful restart would purge the routes that still wait for their label. When two such neighbours restart at the same time, each waits for the other until `ILM_HOLD`.
+- `ponytail:` the push is always the whole set; deltas when some 10,000 entries are not enough.
 - GR (#2063): `labeled.stale` (peer to prefixes) is set by `labeled_peer_down(peer, retained)` for the retained families (from `retain_as_stale`) and cleared by a re-announcement or `drop_labeled`; `gr.rs` has labeled arms in `begin_refresh_in`/`end_refresh_in`/`stale_in`/`llgr_mark`. `ilm_ready` is false while `deferring()`, so the set pushed when the deferral ends is complete.
 - 6PE (#2063): nothing in the labeled path checks the next-hop family; the push carries the IPv4 hop of an IPv6 prefix and `nos-ribd` writes an IPv4-mapped `RTA_GATEWAY` with `encap mpls` (`add_route`'s `labelled` form). Probed on kernel 7.3: `mpls_xmit` resolves the IPv4 neighbour (ARP), not the IPv6 one. ponytail: the outbox backlog re-syncs labeled prefixes unbatched.
+
+### Labels of our own for VPN routes (#2072)
+
+- `rib/vpn_label.rs`, `BgpRib.ours`. `sync_vpn_to` asks `own_vpn_label` for each candidate toward a peer with `vpn-next-hop-self`: a binding (next hop, received labels) with a label that is installed and a feasible next hop. Without one, the next ranked path is tried.
+- Order: `take_label_requests`, `set_local_labels`, `mpls_push`, `mpls_pushed`. Only `mpls_pushed` changes `installed` and the guarded labels, and then syncs again the pairs that waited or lost their label.
+- `hops` is the reverse index: next hop, bindings, users. `sync_moved_hops` reads only the next hops inside a prefix that changed (IGP or labeled unicast). Measured (release build, `timing_one_next_hop_moves`): 500,000 VPN routes over 10,000 bindings, one next hop of 100 lost: 0.08 s for its 5,000 routes; the first answer for all 500,000 routes: 1.8 s.
+- A binding without users keeps its entry for `LABEL_IDLE` (60 s).
+- Guards: `set_guarded_peers` (configured external peers with a labeled or VPN family) and `set_peer_guard` (when a session is up). The label set of a peer is every label given to it that is still in the push, so it also covers a session that ended. `nos-ribd` decides which peers are directly connected.
+- Option C: `vpn_path_feasible` accepts a next hop that the IGP or a labeled route covers (`vpn_cover_changed` wakes the VPN routes after a labeled change).
+- CE attributes: `export_attrs` fills `VpnAttrs` for `nos-ribd` (`set_vpn_attrs` when the table has `vpn`). A redistributed route with attributes is `Local` with `learned_via_ibgp` and `carried`: step 2 of the decision does not prefer it, so the CE's own eBGP route wins at step 6.
+- Site of Origin per peer: written over the received one in `learn_*`, checked in `build_advertisement_with`.
 
 ### Dynamic peers (listen-range, #1741)
 

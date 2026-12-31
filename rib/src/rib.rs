@@ -365,6 +365,7 @@ fn diff_best(before: Option<&RibEntry>, after: Option<RibEntry>) -> BestPathChan
 /// `RouteSource`'s candidates via `replace_source`/`upsert`/`remove`, so
 /// none can clobber another's state.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools, reason = "independent flags")]
 pub struct Rib {
     entries: HashMap<IpNet, Vec<RibEntry>>,
     /// SPF cost per `Ospf`-sourced prefix, kept beside `entries` (not in
@@ -524,7 +525,7 @@ impl Rib {
         next_hops: Vec<nos_proto::IlmRoute>,
         guards: Vec<nos_proto::LabelGuard>,
     ) -> HashMap<IpNet, Option<RibEntry>> {
-        let mut on_link = self.bgp_mpls.take().map(|m| m.on_link).unwrap_or_default();
+        let mut on_link = self.bgp_mpls.take().map_or_default(|m| m.on_link);
         on_link.retain(|p| guards.iter().any(|g| g.peer == *p));
         self.bgp_mpls = Some(BgpMpls {
             owner,

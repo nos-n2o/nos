@@ -586,6 +586,7 @@ pub struct VpnRoute {
 /// One candidate route for a prefix, either locally redistributed or learned
 /// from a peer.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "independent flags")]
 pub struct RibRoute {
     pub origin: RouteOrigin,
     /// Never mutated in place by RPL (a `prepend` replaces the whole `Arc`)

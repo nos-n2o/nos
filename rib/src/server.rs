@@ -1737,7 +1737,7 @@ mod authz_tests {
                 discard: false,
                 backup_tunnel: None,
                 backup_next_hop_labels: vec![],
-                class: Default::default(),
+                class: Option::default(),
                 tag: None,
             })
         };

@@ -121,7 +121,7 @@ fn an_entry_takes_the_transport_labels_above_its_own() {
     // The instance leaves the configuration.
     let keep = HashSet::from([IgpOwner::new(false, "o1")]);
     rib.retain_igp_owners(&keep);
-    assert!(rib.ilm_routes().is_empty());
+    assert_eq!(rib.ilm_routes(), []);
     assert_eq!(rib.label_guards(), None);
 }
 
@@ -185,7 +185,7 @@ fn a_vpn_next_hop_resolves_through_a_labeled_bgp_route() {
     rib.remove_igp_and_diff(&IgpOwner::new(false, "o1"), &"0.0.0.0/0".parse().unwrap());
     let _ = rib.reresolve();
     assert_eq!(query(&rib, pe, true), None);
-    assert!(rib.ilm_routes().is_empty());
+    assert_eq!(rib.ilm_routes(), []);
     // An IGP route of the same length wins by its distance (iBGP is 200).
     igp(&mut rib, "10.254.0.1/32", vec![hop("10.0.1.4", &[16100])]);
     igp(&mut rib, "10.255.0.9/32", vec![hop("10.0.1.2", &[16009])]);
@@ -195,7 +195,7 @@ fn a_vpn_next_hop_resolves_through_a_labeled_bgp_route() {
     assert_eq!(query(&rib, pe, true).unwrap(), [hop("10.0.1.4", &[16100])]);
 }
 
-/// An SRv6 SID crosses the AS border unchanged (option C): the locator may
+/// An `SRv6` SID crosses the AS border unchanged (option C): the locator may
 /// be an ordinary BGP IPv6 route.
 #[test]
 fn a_sid_resolves_through_an_unlabeled_bgp_route() {

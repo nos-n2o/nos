@@ -549,6 +549,17 @@ pub(super) fn eligibility(
     (!ibgp_to_ibgp || reflecting).then_some(reflecting)
 }
 
+/// RFC 4364 section 8: a route of the peer's own site never goes back to it.
+fn to_own_site(prefix: IpNet, best: &RibRoute, peer: IpAddr, outbox: &PeerOutbox) -> bool {
+    let own = outbox
+        .site_of_origin
+        .is_some_and(|s| crate::vpn::has_soo(&best.extended_communities, s));
+    if own {
+        tracing::debug!(%peer, %prefix, evt_key = "*", evt = "advertisement-suppressed-by-site-of-origin", "advertisement suppressed by site of origin");
+    }
+    own
+}
+
 /// Decides whether `best` should be advertised to `peer` and, if so, rewrites
 /// it for that destination. `None` covers every ineligibility case
 /// (split-horizon, source-peer echo, family not negotiated by this peer, no
@@ -601,14 +612,7 @@ pub(super) fn build_advertisement_with(
     let reflecting = eligibility(family, best, peer, outbox, source_is_rr_client)?;
     // Prefix ORF (#2063): the peer's filter (unicast), ANDed with the export policy.
     (flow.is_some() || outbox.orf.permits(prefix)).then_some(())?;
-    // RFC 4364 section 8: a route of the peer's own site never goes back to it.
-    if outbox
-        .site_of_origin
-        .is_some_and(|s| crate::vpn::has_soo(&best.extended_communities, s))
-    {
-        tracing::debug!(%peer, %prefix, evt_key = "*", evt = "advertisement-suppressed-by-site-of-origin", "advertisement suppressed by site of origin");
-        return None;
-    }
+    (!to_own_site(prefix, best, peer, outbox)).then_some(())?;
     let llgr_demote = llgr_export(&best.communities, outbox)?;
     // RFC 1997, on the stored (post-import-policy) route and before the
     // export policy, so only an import policy can lift it.

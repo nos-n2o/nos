@@ -39,6 +39,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **RTR version 2 and RTR over TLS** (#2062): an `rpki-cache` session starts with version 2 and falls back to 1 and 0; `rpki-cache <addr> tls` (`trust-anchor` with `server-name`, or `fingerprint`) runs it over post-quantum TLS 1.3, default port 324. `show bgp rpki` lists the ASPA record count and the transport.
 - **BGP-LS** (RFC 9552, #2061): `link-state-source` on a `bgp instance` exports the topology of an IS-IS, OSPFv2 or OSPFv3 instance (nodes, links, prefixes, with segment routing and flexible algorithm attributes) in the new `link-state` family. NOS also stores (`link-state-receive`) and reflects BGP-LS of other routers without change. `show bgp link-state` and `GET /v1/bgp/link-state`. IS-IS LSPs now always have the link address sub-TLVs. See [BGP](docs/protocols/bgp.md#bgp-ls-export-the-igp-topology-rfc-9552).
 - **SR policies from BGP** (RFC 9830, #2061): the families `ipv4-sr-policy` and `ipv6-sr-policy` receive candidate paths from a controller; they compete with the configured ones and are in `show segment-routing policy`. See [SR policies](docs/protocols/segment-routing.md#sr-policies-from-bgp-rfc-9830).
+- **L3VPN between two ASes** (RFC 4364 section 10, #2072): `vpn-next-hop-self` on a peer-group sends VPN routes with this router as next hop and a label of its own (option B, or next-hop-self on a route reflector); `show bgp vpnv4` lists the `local-label`. Option C works: a VPN next hop may be known by labeled unicast only. See [BGP](docs/protocols/bgp.md#connect-two-ases-option-b).
+- **BGP to a CE** (#2072): `redistribute bgp from vpn` sends the imported VPN routes to the CEs of a routing table, and the AS path, origin, MED and communities of a CE now cross the VPN. `site-of-origin` on a peer-group keeps the routes of a site from coming back to it. See [BGP](docs/protocols/bgp.md#connect-a-ce-to-two-pes-over-bgp).
 
 ### Fixed
 
@@ -58,6 +60,8 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **BGP prefix ORF**: an entry a peer sends with the highest sequence number (4294967295) no longer permits every prefix that no entry matches (#2062).
 - **OSPF/OSPFv3 SPF throttle** (#2086): evicting a held `MaxAge` LSA no longer wakes the SPF throttle (an LSA that reaches `MaxAge` does), so the flush of a premature-aged LSA no longer holds the throttle in `long_wait` and delays the next real change by 5 s.
 - **Nexthop groups after a link flap** (#2086): `nos-ribd` no longer remembers a hop set whose egress was missing for a moment (link down, address not back yet) as "no group" until it restarts; its routes move back into the nexthop group once the egress resolves.
+- **Labels from an eBGP neighbour** (#2072): on the link to a directly connected eBGP peer that gets labels from us (labeled unicast, VPN routes), only the labels given to that peer are accepted. Before, such a neighbour could send a packet with the label of any VRF.
+- **Labeled unicast** (#2072): a label is advertised only after its MPLS entry is in the kernel, with the labels of the path to a next hop that is not adjacent; a withdrawal that a full send queue dropped is sent again; the MPLS entries come back after a restart of `nos-ribd`; and the BMP Adj-RIB-In dump has the labeled routes.
 
 ### Upgrade notes
 
@@ -68,6 +72,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **SRv6** (#2058): no existing SID changes on upgrade and no configuration change is needed. A router with a locator now also advertises its SRv6 capability, `End` and `End.X` SIDs; an older NOS ignores them. Create a locator with `algorithm`, or use uSID carriers, only where every router on the path runs this version or another implementation of RFC 9800. A VPN path whose SRv6 SID is malformed (RFC 9252) is no longer imported.
 - **Colours and VPN transport labels** (#2059): nothing is steered until a routing table has a `segment-routing` policy or `on-demand` colour. VPN routes to a PE behind an IGP with segment routing change on upgrade: they push the label of that PE above the VPN label, so each link on the path must accept MPLS (`mpls input`). An SR policy needs `urpf off` on core routers that do not know the BGP routes.
 - **STAMP** (#2065): nothing changes on upgrade. `nos-stampd` starts on every router, but it opens no port and sends nothing until a `stamp-reflector` or a `stamp-session` is configured, and an IGP profile without `delay-measurement` advertises the same attributes as before.
+- **Label filter on links to eBGP peers** (#2072): on upgrade, a link to a directly connected eBGP peer with a labeled-unicast or VPN family accepts only the MPLS labels that this router gave to that peer. Before you upgrade, make sure that no segment-routing IGP runs on such a link: its labels are dropped. Flowspec rules now use the tc priorities 10 to 97, so 88 rules fit on an interface (90 before).
 
 ## 0.1.0 - 2026-12-16
 

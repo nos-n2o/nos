@@ -185,10 +185,11 @@ impl BgpRib {
                     Some(PolicyPeer::new(peer.0, peer.1)),
                     None,
                 ) else {
-                    if table.remove(&n.prefix).is_some() {
-                        if let Some(h) = bmp {
-                            h.labeled_post(from, n.prefix, None);
-                        }
+                    let held = table.remove(&n.prefix).is_some();
+                    if let (true, Some(h)) = (held, bmp) {
+                        h.labeled_post(from, n.prefix, None);
+                    }
+                    if held {
                         info!(peer = %from, family = %family, prefix = %n.prefix, "labeled route withdrawn");
                     }
                     if let Some(set) = self.labeled.stale.get_mut(&from) {

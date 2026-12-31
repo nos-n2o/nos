@@ -12,7 +12,7 @@ Done features: `docs/protocols/bgp.md`. This list holds only what has no impleme
 ## Address families
 
 - Multicast SAFI (SAFI 2).
-- VPN: inter-AS options B and C, carrier's carrier, a per-CE Site of Origin (one per VRF today), next-hop-self for reflected VPN routes (needs a local label).
+- VPN: carrier's carrier (#2074).
 - Multiple Labels capability (RFC 8277, code 8): `bgp/src/vpn/nlri.rs` sends `labels[0]` only.
 - Labeled unicast: soft reconfiguration inbound and ADD-PATH for SAFI 4.
 - Dynamic peers: BFD and RFC 8326 graceful-shutdown knobs (`session.rs`, `reconcile::gs_knobs`).

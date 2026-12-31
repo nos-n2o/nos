@@ -448,7 +448,7 @@ impl BgpRib {
             }
             selected.push((pk, adv));
         }
-        self.settle_vpn_uses(peer, k, uses);
+        self.settle_vpn_uses(peer, k, &uses);
         let mut sent = self
             .vpn_adj_rib_out
             .entry(peer)

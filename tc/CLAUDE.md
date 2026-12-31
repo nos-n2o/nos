@@ -1,6 +1,6 @@
 # nos-tc — hand-encoded Linux tc
 
-A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): the tc messages `netlink-packet-route` cannot build (`gact`, `skbedit`, `fw`, chains, action cookies, stats dumps), encoded by hand and sent on a plain `NETLINK_ROUTE` socket. Used by `nos-fdbd`, `nos-interfaced`, `nos-ribd` and `nos-acld`.
+A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): the tc messages `netlink-packet-route` cannot build (`gact`, `skbedit`, `fw`, chains, action cookies, stats dumps), encoded by hand and sent on a plain `NETLINK_ROUTE` socket. Users: the table below.
 
 ## API
 
@@ -13,7 +13,7 @@ A leaf crate (only `netlink-sys`, no NOS dependencies, like `nos-l2-socket`): th
   - `Kind::Flower(FlowerKeys)` (all `None` = match-all: `matchall` cannot replace in place) or `Kind::Fw { mask }`.
   - An exact port (`min == max`) uses the `TCP_*`/`UDP_*` key (needs `ip_proto` 6 or 17); a range uses `PORT_*_MIN/MAX` (the kernel wants min below max).
 - `Action { kind, cookie }`: `Gact(Verdict)`, `Skbedit { mark, mask, verdict }`, `Sample { rate, trunc, group }` (`act_sample`, always `pipe`; the kernel hands the cookie to psample), `Police { rate, burst, unit: Bytes|Packets, index }` (exceed drops, conform `pipe`; neither may be 0; non-zero `index` shared by filters, #2064: [drivers](../docs/architecture/linux-drivers.md)), `Mirred { ifindex }` (egress redirect, `TC_ACT_STOLEN`, ifindex non-zero), `Mirror { ifindex }` (egress mirror, `pipe`, #1777), `PoliceStorm { rate, burst, unit }` (#1778: within the rate `continue`, the excess `pipe`s to the next action, a `Gact(Shot)` with its own cookie that counts the drops; kernel-proven) or `Classify` (`skbedit priority` + mark, #1804) or `Pedit(Pedit::Dscp { value <= 63, family })` (the IPv4 form also emits an `act_csum` entry, so it takes two table slots). `Verdict::GotoChain(n)` is `TC_ACT_GOTO_CHAIN | n`, `n < 2^28`; `Verdict::Unspec` is `TC_ACT_UNSPEC`: matched and counted, the next filter runs. A cookie is at most 16 bytes.
-- Qdiscs (#1804): `AddQdisc` (always replace; `Ets`, `Tbf`, `FqCodel` #2067), `DelQdisc`, `dump_classes() -> Vec<ClassStats>`, `dump_qdiscs()` (`fq_codel` marks; this device), `FlowerKeys.vlan_prio`; details in `docs/architecture/linux-drivers.md`.
+- Qdiscs (#1804): `AddQdisc` (always replace; `Ets`, `Tbf`, `FqCodel` #2067), `DelQdisc`, `dump_classes() -> Vec<ClassStats>`, `dump_qdiscs()` (`fq_codel` marks; this device), `FlowerKeys.vlan_prio`; [drivers](../docs/architecture/linux-drivers.md).
 - `FlowerKeys.eth_src` (same shape as `eth_dst`) and `eth_type` (#1595): `eth_type` is a raw EtherType sent only with `Protocol::All` (kernel-proven); any other protocol refuses it.
 - `FlowerKeys.ip_ttl: Some(n)` matches the IPv4 TTL / IPv6 hop limit exactly (#1540). `FlowerKeys.ip_tos: Some(dscp)` matches the DSCP (ECN masked out). Flower has no flow-label key: refuse it upstream.
 - Fall-through facts (spike, #563): a miss inside a `goto chain` target ends classification; an `Unspec` filter falls through to the next filter of its chain ([drivers](../docs/architecture/linux-drivers.md)).

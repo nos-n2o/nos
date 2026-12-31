@@ -1,8 +1,8 @@
 # nos-bgp — BGP Component
 
-BGP-4 implementation for NOS (binary `nos-bgpd`, one process per `BgpInstance`, dynamically spawned by `nos-watchdog` — see `docs/architecture/supervision.md`).
+BGP-4 (`nos-bgpd`, one process per `BgpInstance`, spawned by `nos-watchdog`).
 
-Details: `docs/protocols/{bgp,evpn-vxlan,routing-policy}.md`; notes and ceilings: `docs/internals/bgp.md`; e2e: `docs/e2e-phases.md`.
+Details: `docs/protocols/`, `docs/internals/bgp.md`.
 
 ## Scope
 
@@ -66,9 +66,9 @@ All in `rib/aggregate.rs`: runs before `fan_out` in `recompute_and_propagate`; t
 
 Counters (`path_counts`) change only in `put_path`/`take_path`, the sole Adj-RIB-In mutators. The hold lives on `PeerSlot`; the Cease is queued once. `limit 0` = uncapped.
 
-## Prefix ORF (#2063)
+## Prefix ORF
 
-One check in `build_advertisement_with`; entries are untrusted input.
+One check in `build_advertisement_with`; untrusted input.
 
 ## Route refresh
 
@@ -90,7 +90,7 @@ Route Refresh (2) and Enhanced (70) always advertised. The RFC 7313 stale deadli
 
 - Pure decisions in `gr.rs`; F bit from `BgpRib::gr_forwarding`; `peer_disconnected(peer, Disconnect)` with `Transport`/`Graceful`/`Hard` (`fsm::disconnect_kind`).
 - A Cease with N exchanged goes out as a Hard Reset (subcodes 1-4); 6 stays graceful. SIGINT sends Cease/Administrative Shutdown first (`SessionManager::shutdown`) so peers stop forwarding to a vanished VRF.
-- Labeled unicast is retained too (#2063): `labeled.stale`; no ILM push while deferring.
+- Labeled unicast is retained too (`labeled.stale`); no ILM push while deferring.
 - Deferral (`gr::Deferral`) blocks every outbound path (`fan_out`, `propagate_add_path`, `resend_all`, EVPN, `push_snapshot`) and also waits for `nos-ribd`'s first redistribution `Full` (`redistribute_seen`).
 
 ## Confederations, local-as, roles
@@ -126,10 +126,11 @@ The RFC 4360 transitive bit is enforced on eBGP export (#162). RFC 1997: `decisi
 
 - RT-Constraint interest is the per-peer `rtc_adj_rib_in` (stale entries included), cached as `PeerOutbox.rtc_interest`; `None` = family not negotiated = no filtering. Type-4 is never filtered.
 - RTC reflection: RFC 4684 §3.2 in `advertise_rtc` (#2071).
-- A reflector holds every VPN path whatever its RTs (no VRF needed) and keeps label, RD and next hop; a VRF export is next-hop-self.
+- A reflector holds every VPN path whatever its RTs (no VRF needed) and keeps label, RD and next hop without `vpn-next-hop-self`; a VRF export is next-hop-self.
+- Our labels (#2072, `rib/vpn_label.rs`, `mpls_client.rs`): allocate, install, advertise, in that order; an eBGP peer also needs its guard. VPN next hops may resolve through labeled unicast (`vpn_path_feasible`, in step with `nos-ribd`).
 - Imported routes are never re-exported; a route with a VRF's own Site of Origin is not imported into it.
-- The label is owned and persisted by `nos-ribd`, never `nos-bgpd`.
-- `bgp/src/vpn/` is the shared RD/RT core (`VpnKey<T>`, `VrfSet`); VPN Flowspec: `rib/flowspec_vpn.rs`. Policies see `this.bgp.rd`.
+- Labels are persisted by `nos-ribd`.
+- `bgp/src/vpn/` is the shared RD/RT core (`VpnKey<T>`, `VrfSet`); VPN Flowspec: `rib/flowspec_vpn.rs`. 
 
 ## Backup path, multipath (#70)
 

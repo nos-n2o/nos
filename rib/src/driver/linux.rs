@@ -2502,14 +2502,12 @@ impl LinuxRibDriver {
             for h in &r.hops {
                 let dev = match h.interface_id {
                     Some(d) => Some(d),
-                    None => match egress.get(&h.gateway) {
-                        Some(d) => *d,
-                        None => {
-                            let d = self.egress_in(vrf, h.gateway).await;
-                            egress.insert(h.gateway, d);
-                            d
-                        }
-                    },
+                    None if egress.contains_key(&h.gateway) => egress[&h.gateway],
+                    None => {
+                        let d = self.egress_in(vrf, h.gateway).await;
+                        egress.insert(h.gateway, d);
+                        d
+                    }
                 };
                 match dev {
                     Some(d) => hops.push(NextHop {
@@ -2630,16 +2628,15 @@ impl LinuxRibDriver {
             Err(e) => return Err(all(e)),
         };
         let known = self.guards.lock().unwrap().get(&table_id).cloned();
-        let mut state = match known {
-            Some(s) => s,
-            None => {
-                let links = self.members(vrf).await.map_err(all)?;
-                Guards {
-                    links: tokio::task::spawn_blocking(move || read_guards(&links))
-                        .await
-                        .map_err(|e| all(DriverError::Other(e.to_string())))?,
-                    ..Guards::default()
-                }
+        let mut state = if let Some(s) = known {
+            s
+        } else {
+            let links = self.members(vrf).await.map_err(all)?;
+            Guards {
+                links: tokio::task::spawn_blocking(move || read_guards(&links))
+                    .await
+                    .map_err(|e| all(DriverError::Other(e.to_string())))?,
+                ..Guards::default()
             }
         };
         let mut want: HashMap<u32, BTreeSet<u32>> = HashMap::new();
@@ -2664,7 +2661,7 @@ impl LinuxRibDriver {
         state.at = at;
         let (links, failed) = {
             let have = std::mem::take(&mut state.links);
-            tokio::task::spawn_blocking(move || write_guards(have, &want))
+            tokio::task::spawn_blocking(move || write_guards(&have, &want))
                 .await
                 .map_err(|e| all(DriverError::Other(e.to_string())))?
         };
@@ -2733,13 +2730,13 @@ fn read_guards(links: &[u32]) -> BTreeMap<u32, guard::Installed> {
 /// the links that failed. A failed link is read back, so the next call starts
 /// from the truth. Blocking.
 fn write_guards(
-    have: BTreeMap<u32, guard::Installed>,
+    have: &BTreeMap<u32, guard::Installed>,
     want: &HashMap<u32, BTreeSet<u32>>,
 ) -> (BTreeMap<u32, guard::Installed>, Vec<(u32, std::io::Error)>) {
     let send = |r: &nos_tc::Request, tolerate: &[i32]| nos_tc::send(r, tolerate);
     let mut now = BTreeMap::new();
     let mut failed = Vec::new();
-    for (i, old) in &have {
+    for (i, old) in have {
         if want.contains_key(i) {
             continue;
         }

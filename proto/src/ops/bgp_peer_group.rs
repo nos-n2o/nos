@@ -756,7 +756,9 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::SetEvpnExportPolicy { .. }
             | BgpPeerGroupOp::ClearEvpnExportPolicy { .. }
             | BgpPeerGroupOp::SetEnforceFirstAs { .. }
-            | BgpPeerGroupOp::ClearEnforceFirstAs { .. } => self.apply_part3(config),
+            | BgpPeerGroupOp::ClearEnforceFirstAs { .. }
+            | BgpPeerGroupOp::SetVpnNextHopSelf { .. }
+            | BgpPeerGroupOp::SetSiteOfOrigin { .. } => self.apply_part3(config),
             BgpPeerGroupOp::SetAspaRejectInvalid {
                 instance,
                 name,
@@ -771,24 +773,6 @@ impl BgpPeerGroupOp {
                 enabled,
             } => {
                 find_group_mut(config, instance, name)?.link_state_receive = *enabled;
-                Ok(())
-            }
-            BgpPeerGroupOp::SetVpnNextHopSelf {
-                instance,
-                name,
-                enabled,
-            } => {
-                find_group_mut(config, instance, name)?.vpn_next_hop_self = *enabled;
-                Ok(())
-            }
-            BgpPeerGroupOp::SetSiteOfOrigin {
-                instance,
-                name,
-                site_of_origin,
-            } => {
-                find_group_mut(config, instance, name)?
-                    .site_of_origin
-                    .clone_from(site_of_origin);
                 Ok(())
             }
             BgpPeerGroupOp::SetOrfReceive {
@@ -1188,6 +1172,24 @@ impl BgpPeerGroupOp {
     #[allow(clippy::too_many_lines, reason = "one arm per op")]
     fn apply_part3(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            BgpPeerGroupOp::SetVpnNextHopSelf {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.vpn_next_hop_self = *enabled;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetSiteOfOrigin {
+                instance,
+                name,
+                site_of_origin,
+            } => {
+                find_group_mut(config, instance, name)?
+                    .site_of_origin
+                    .clone_from(site_of_origin);
+                Ok(())
+            }
             BgpPeerGroupOp::SetMd5Auth {
                 instance,
                 name,

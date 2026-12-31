@@ -113,12 +113,12 @@ impl OurLabels {
     }
 
     /// `peer` uses exactly `now` for `k`.
-    fn set_uses(&mut self, peer: IpAddr, k: &VpnKey<IpNet>, now: Vec<Bind>) {
+    fn set_uses(&mut self, peer: IpAddr, k: &VpnKey<IpNet>, now: &[Bind]) {
         let table = self.uses.entry(peer).or_default();
         let old = if now.is_empty() {
             table.remove(k)
         } else {
-            table.insert(*k, now.clone())
+            table.insert(*k, now.to_vec())
         };
         for b in old.into_iter().flatten().filter(|b| !now.contains(b)) {
             self.unuse(&b, &(peer, *k));
@@ -198,7 +198,7 @@ impl BgpRib {
     pub(super) fn vpn_next_hop_feasible(&self, addr: IpAddr) -> bool {
         self.next_hop_feasible(Some(addr))
             || (!self.labeled.loc.is_empty()
-                && self.covered(addr, |net| {
+                && Self::covered(addr, |net| {
                     self.labeled_push(net)
                         .filter(|p| p.label != IMPLICIT_NULL)
                         .is_some_and(|p| self.next_hop_feasible(p.route.next_hop))
@@ -214,7 +214,7 @@ impl BgpRib {
                     .ok()
                     .flatten()
                     .is_some_and(|s| {
-                        self.covered(IpAddr::V6(s.sid), |net| {
+                        Self::covered(IpAddr::V6(s.sid), |net| {
                             self.labeled_push(net).is_none()
                                 && self.loc_rib.get(&net).is_some_and(|b| {
                                     b.next_hop.is_some() && self.next_hop_feasible(b.next_hop)
@@ -224,7 +224,7 @@ impl BgpRib {
         })
     }
 
-    fn covered(&self, addr: IpAddr, hit: impl Fn(IpNet) -> bool) -> bool {
+    fn covered(addr: IpAddr, hit: impl Fn(IpNet) -> bool) -> bool {
         let max = if addr.is_ipv4() { 32 } else { 128 };
         (0..=max).any(|len| IpNet::new(addr, len).is_ok_and(|n| hit(n.trunc())))
     }
@@ -346,7 +346,7 @@ impl BgpRib {
     }
 
     /// `sync_vpn_to` is done with (`peer`, `k`): it uses `uses` now.
-    pub(super) fn settle_vpn_uses(&mut self, peer: IpAddr, k: &VpnKey<IpNet>, uses: Vec<Bind>) {
+    pub(super) fn settle_vpn_uses(&mut self, peer: IpAddr, k: &VpnKey<IpNet>, uses: &[Bind]) {
         if !uses.is_empty() || self.ours.uses.contains_key(&peer) {
             self.ours.set_uses(peer, k, uses);
         }
