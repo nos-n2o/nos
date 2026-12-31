@@ -151,6 +151,8 @@ pub struct MplsPush {
     pub next_hops: Vec<IlmRoute>,
     /// By peer.
     pub guards: Vec<LabelGuard>,
+    /// Not the whole set yet (`IlmHold`): `nos-ribd` must remove nothing.
+    pub partial: bool,
 }
 
 impl BgpRib {
@@ -432,13 +434,15 @@ impl BgpRib {
         !self.ours.waiting_vpn.is_empty() || !self.ours.waiting_unicast.is_empty()
     }
 
-    /// The whole ILM set and the guards, `None` while the first push is held
-    /// (`IlmHold`). Bindings unused for `LABEL_IDLE` leave it, which
+    /// The ILM set and the guards: `partial` after a restart until the set is
+    /// whole (`IlmHold`), `None` during a selection deferral (nothing is
+    /// selected yet). Bindings unused for `LABEL_IDLE` leave it, which
     /// releases their labels.
     // ponytail: the whole set at every change, after the client's hold-down:
     // fine for some 10,000 entries; send deltas beyond.
     pub fn mpls_push(&mut self, now: Instant) -> Option<MplsPush> {
-        if !self.ilm_ready(now) {
+        let partial = !self.ilm_ready(now);
+        if self.deferring() {
             return None;
         }
         self.ours.drop_idle(now);
@@ -492,6 +496,7 @@ impl BgpRib {
             prefixes,
             next_hops,
             guards,
+            partial,
         })
     }
 
@@ -545,7 +550,11 @@ impl BgpRib {
         self.ours.waiting_vpn.extend(vpn);
         self.ours.waiting_unicast.extend(unicast);
         self.sync_waiting();
-        self.send_owed_end_of_rib();
+        // A label still to be allocated: its route goes out after a later
+        // answer, and the End-of-RIB after the route.
+        if self.ours.wanted.is_empty() {
+            self.send_owed_end_of_rib();
+        }
     }
 
     /// The first answer after a restart: the End-of-RIBs held back until the

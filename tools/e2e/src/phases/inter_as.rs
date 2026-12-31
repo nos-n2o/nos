@@ -512,7 +512,8 @@ async fn option_b(w: &World) -> anyhow::Result<()> {
 
     let cur = c.events.cursor();
     restart_on_c(w, ("nos-bgpd", ""), async {
-        c.wait_pat(cur, pat("labeled-ilm-pushed", &[]), 150)
+        // The partial set is long in: what the full one removes counts.
+        c.wait_pat(cur, pat("labeled-ilm-hold-ended", &[]), 150)
             .await
             .map(drop)
     })

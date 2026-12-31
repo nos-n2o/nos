@@ -645,7 +645,7 @@ fn bfd_target(
 /// still hold BGP routes or MPLS entries (a restarted `nos-bgpd`, `nos-ribd`
 /// kept running)? Then our forwarding state was preserved: with graceful
 /// restart, start selection deferral (RFC 4724 §4.1); with a peer-group
-/// that gets labels of ours, hold the first ILM push (#2071), graceful restart or not.
+/// that gets labels of ours, hold the first full ILM push (#2071), graceful restart or not.
 /// `false` (retry next pass) while the VRF or the count isn't answerable yet.
 async fn restart_check(
     watchdog_socket: &Path,

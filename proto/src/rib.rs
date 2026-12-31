@@ -1147,8 +1147,8 @@ pub enum RibRequest {
     },
     /// One-shot, `nos-bgpd` only (#2072): the complete ILM set of one BGP
     /// instance (labeled unicast and VPN next-hop-self) and what each
-    /// directly connected eBGP peer may send, replacing the previous ones;
-    /// answered by `RibEvent::BgpMpls` once the kernel has them, or by
+    /// directly connected eBGP peer may send, replacing the previous ones
+    /// (with `partial`, added to them); answered by `RibEvent::BgpMpls` once the kernel has them, or by
     /// `Error` while `nos-ribd` cannot tell yet (its startup hold): the
     /// pusher keeps what it had and sends the set again. The gateway of a hop
     /// is the BGP next hop: `nos-ribd` resolves it and pushes the transport
@@ -1165,6 +1165,10 @@ pub enum RibRequest {
         next_hops: Vec<IlmRoute>,
         /// The label guards (RFC 4364 section 10 b, section 13.1).
         guards: Vec<LabelGuard>,
+        /// The pusher restarted and does not know its whole set yet: entries
+        /// and guarded labels are added or updated, none is removed and no
+        /// label released, until the first push without it.
+        partial: bool,
     },
 }
 

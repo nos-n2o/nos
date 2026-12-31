@@ -123,11 +123,19 @@ impl RibDriver for NoopRibDriver {
         &self,
         table_name: &str,
         guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
-        self.guards
-            .lock()
-            .unwrap()
-            .insert(table_name.to_string(), guards.clone());
+        let mut all = self.guards.lock().unwrap();
+        let mut now = guards.clone();
+        for (link, labels) in all
+            .get(table_name)
+            .filter(|_| add_only)
+            .into_iter()
+            .flatten()
+        {
+            now.entry(*link).or_default().extend(labels);
+        }
+        all.insert(table_name.to_string(), now);
         Ok(())
     }
 

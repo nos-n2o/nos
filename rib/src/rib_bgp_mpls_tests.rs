@@ -65,7 +65,7 @@ fn table() -> Rib {
     rib
 }
 fn push(rib: &mut Rib, prefixes: Vec<IlmRoute>, next_hops: Vec<IlmRoute>) {
-    let _ = rib.set_bgp_mpls("r1".into(), prefixes, next_hops, vec![]);
+    let _ = rib.set_bgp_mpls("r1".into(), prefixes, next_hops, vec![], false);
 }
 
 #[test]
@@ -123,6 +123,51 @@ fn an_entry_takes_the_transport_labels_above_its_own() {
     rib.retain_igp_owners(&keep);
     assert_eq!(rib.ilm_routes(), []);
     assert_eq!(rib.label_guards(), None);
+}
+
+/// A restarted `nos-bgpd` pushes a partial set: labels are added or updated,
+/// none goes before the full one.
+#[test]
+fn a_partial_set_adds_and_updates_and_removes_nothing() {
+    let mut rib = table();
+    let guard = |peer: &str, labels: &[u32]| LabelGuard {
+        peer: ip(peer),
+        interface_id: None,
+        labels: labels.to_vec(),
+    };
+    let labels = |rib: &Rib| -> Vec<u32> { rib.ilm_routes().iter().map(|r| r.label).collect() };
+    let _ = rib.set_bgp_mpls(
+        "r1".into(),
+        vec![ilm(100_000, "10.0.1.9", &[70])],
+        vec![ilm(100_001, "10.0.1.9", &[71])],
+        vec![guard("10.0.1.9", &[100_000]), guard("10.0.1.8", &[100_001])],
+        false,
+    );
+    assert!(!rib.bgp_mpls_partial());
+    let _ = rib.set_bgp_mpls(
+        "r1".into(),
+        vec![ilm(100_000, "10.0.1.9", &[80])],
+        vec![ilm(100_002, "10.0.1.9", &[72])],
+        vec![guard("10.0.1.9", &[100_002])],
+        true,
+    );
+    assert!(rib.bgp_mpls_partial());
+    assert_eq!(labels(&rib), [100_000, 100_001, 100_002]);
+    assert_eq!(rib.ilm_routes()[0], ilm(100_000, "10.0.1.9", &[80]));
+    assert_eq!(
+        rib.label_guards().unwrap(),
+        BTreeMap::from([
+            (GuardLink::Peer(ip("10.0.1.8")), BTreeSet::from([100_001])),
+            (
+                GuardLink::Peer(ip("10.0.1.9")),
+                BTreeSet::from([100_000, 100_002])
+            ),
+        ])
+    );
+    let full = vec![ilm(100_002, "10.0.1.9", &[72])];
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], full, vec![], false);
+    assert_eq!(labels(&rib), [100_002]);
+    assert!(rib.label_guards().unwrap().is_empty());
 }
 
 fn query(rib: &Rib, address: &str, vpn: bool) -> Option<Vec<NextHop>> {
@@ -247,7 +292,7 @@ fn guards_are_per_link_and_survive_a_link_down() {
         guard("10.255.0.9", None, &[100_003]),
         guard("192.0.2.1", None, &[100_004]),
     ];
-    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], guards.clone());
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], guards.clone(), false);
     let want = BTreeMap::from([
         (GuardLink::Peer(ip("10.0.1.9")), BTreeSet::from([100_000])),
         (GuardLink::Ifindex(7), BTreeSet::from([100_001, 100_002])),
@@ -261,10 +306,10 @@ fn guards_are_per_link_and_survive_a_link_down() {
     // The link goes down, also over a new push: still guarded.
     rib.replace_source(RouteSource::Connected, []);
     assert_eq!(rib.label_guards().as_ref(), Some(&want));
-    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], guards);
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], guards, false);
     assert_eq!(rib.label_guards().as_ref(), Some(&want));
     // The peer is not one of ours any more.
-    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![]);
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![], false);
     assert_eq!(rib.label_guards(), Some(BTreeMap::new()));
 }
 

@@ -1923,8 +1923,9 @@ impl RibDriver for LinuxRibDriver {
         &self,
         table_name: &str,
         guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
-        self.converge_guards(table_name, guards).await
+        self.converge_guards(table_name, guards, add_only).await
     }
 
     async fn apply(
@@ -2043,7 +2044,7 @@ impl RibDriver for LinuxRibDriver {
         self.remove_pop_route(table_name, table_id).await?;
         self.converge_ilm(table_name, &[], false, &mut Vec::new())
             .await?;
-        self.converge_guards(table_name, &BTreeMap::new())
+        self.converge_guards(table_name, &BTreeMap::new(), false)
             .await
             .map_err(|(_, e)| e)?;
         self.reconcile_routes(table_id, &HashMap::new(), false)
@@ -2615,6 +2616,7 @@ impl LinuxRibDriver {
         &self,
         table_name: &str,
         guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
         let all = |e: DriverError| (guards.keys().copied().collect::<Vec<_>>(), e);
         let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
@@ -2659,6 +2661,9 @@ impl LinuxRibDriver {
             }
         }
         state.at = at;
+        if add_only {
+            guard::keep(&state.links, &mut want);
+        }
         let (links, failed) = {
             let have = std::mem::take(&mut state.links);
             tokio::task::spawn_blocking(move || write_guards(&have, &want))

@@ -381,20 +381,47 @@ fn the_end_of_rib_waits_for_the_first_answer_after_a_restart() {
     let mut other = reg(&mut rib, IBGP, true, false, HashSet::from([v4]));
     rib.peer_disconnected(addr(IBGP), Disconnect::Hard);
     assert_eq!(eors(&mut rx), []);
+    // The first answer, not the end of the hold: a peer never sends one.
     let t0 = Instant::now();
-    rib.end_of_rib(addr(I1), v4);
-    // The configured peer that is down counts for a while only.
-    assert_eq!(rib.mpls_push(t0), None);
-    let soon = t0 + crate::rib::labeled::ILM_PEER_WAIT;
-    let p = rib
-        .mpls_push(soon)
-        .expect("not held by a peer that is down");
+    let p = rib.mpls_push(t0).expect("partial, at once");
+    assert!(p.partial);
+    // A label still to come: its route goes first.
+    rib.request_labels(vec![LabelKey::Prefix(prefix(P))]);
+    rib.mpls_pushed(&p, &[], &[]);
+    assert_eq!(eors(&mut rx), []);
+    allocate(&mut rib, 100_000);
     rib.mpls_pushed(&p, &[], &[]);
     assert_eq!(eors(&mut rx), [v4]);
     assert_eq!(eors(&mut other), []);
+    rib.end_of_rib(addr(I1), v4);
+    // The configured peer that is down holds the full set for a while only;
+    // it differs from the partial one though nothing changed.
+    assert_eq!(rib.mpls_push(t0), Some(p.clone()));
+    let full = rib
+        .mpls_push(t0 + crate::rib::labeled::ILM_PEER_WAIT)
+        .unwrap();
+    assert!(!full.partial && full != p);
     // From then on at once.
     let mut late = reg(&mut rib, CLIENT, true, false, HashSet::from([v4]));
     assert_eq!(eors(&mut late), [v4]);
+}
+
+/// After a restart the routes go out over the partial set, with the labels
+/// `nos-ribd` kept; the hold only decides when the set is full.
+#[test]
+fn a_restarted_instance_advertises_over_a_partial_set() {
+    let (mut rib, mut rx) = border();
+    rib.begin_ilm_hold();
+    rib.set_labeled_peers(HashSet::from([(addr(I1), AddressFamily::Vpnv4Unicast)]));
+    from_pe(&mut rib, I1, PE1, vec![nlri(RD1, P, 1000)]);
+    allocate(&mut rib, 100_000);
+    let p = settle(&mut rib);
+    assert!(p.partial);
+    assert_eq!(p.next_hops[0].label, 100_000);
+    assert_eq!(sent(&mut rx[1]), [own(P, 100_000)]);
+    rib.end_of_rib(addr(I1), AddressFamily::Vpnv4Unicast);
+    assert!(!settle(&mut rib).partial);
+    assert_eq!(sent(&mut rx[1]), [], "nothing is sent twice");
 }
 
 /// The cases `nos-ribd` runs too: both must give the same answer.

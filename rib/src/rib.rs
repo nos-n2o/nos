@@ -465,6 +465,8 @@ struct BgpMpls {
     prefixes: Vec<nos_proto::IlmRoute>,
     next_hops: Vec<nos_proto::IlmRoute>,
     guards: Vec<nos_proto::LabelGuard>,
+    /// The last push was `partial`: the set holds what came before too.
+    partial: bool,
     /// The guarded peers that were on a connected prefix once: a link that
     /// goes down stays guarded.
     on_link: HashSet<IpAddr>,
@@ -516,22 +518,38 @@ impl Rib {
         }
     }
 
-    /// Replaces what BGP instance `owner` pushed (`PushBgpMpls`, #2072); the
-    /// result is `set_ilm`'s.
+    /// Replaces what BGP instance `owner` pushed (`PushBgpMpls`, #2072), or
+    /// with `partial` adds to it: a label not named keeps its entry, a peer
+    /// the labels it had. The result is `set_ilm`'s.
     pub fn set_bgp_mpls(
         &mut self,
         owner: String,
-        prefixes: Vec<nos_proto::IlmRoute>,
-        next_hops: Vec<nos_proto::IlmRoute>,
-        guards: Vec<nos_proto::LabelGuard>,
+        mut prefixes: Vec<nos_proto::IlmRoute>,
+        mut next_hops: Vec<nos_proto::IlmRoute>,
+        mut guards: Vec<nos_proto::LabelGuard>,
+        partial: bool,
     ) -> HashMap<IpNet, Option<RibEntry>> {
-        let mut on_link = self.bgp_mpls.take().map_or_default(|m| m.on_link);
+        let old = self.bgp_mpls.take().unwrap_or_default();
+        let mut on_link = old.on_link;
+        if partial && old.owner == owner {
+            let named: HashSet<u32> = prefixes.iter().chain(&next_hops).map(|r| r.label).collect();
+            let kept = |r: &nos_proto::IlmRoute| !named.contains(&r.label);
+            prefixes.extend(old.prefixes.into_iter().filter(kept));
+            next_hops.extend(old.next_hops.into_iter().filter(kept));
+            for o in old.guards {
+                match guards.iter_mut().find(|g| g.peer == o.peer) {
+                    Some(g) => g.labels.extend(o.labels),
+                    None => guards.push(o),
+                }
+            }
+        }
         on_link.retain(|p| guards.iter().any(|g| g.peer == *p));
         self.bgp_mpls = Some(BgpMpls {
             owner,
             prefixes,
             next_hops,
             guards,
+            partial,
             on_link,
             ..BgpMpls::default()
         });
@@ -622,6 +640,12 @@ impl Rib {
         self.bgp_mpls
             .as_ref()
             .map_or_else(Vec::new, |m| m.failed.clone())
+    }
+
+    /// Whether the last `set_bgp_mpls` was partial: a predecessor's labels
+    /// still pass the guards.
+    pub fn bgp_mpls_partial(&self) -> bool {
+        self.bgp_mpls.as_ref().is_some_and(|m| m.partial)
     }
 
     /// The label guards per link (#2072); `None` before `nos-bgpd` pushed.

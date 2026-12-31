@@ -4,7 +4,7 @@
 //! ingress filter per label given to the neighbour passes and one drops every
 //! other MPLS packet. Pure; `linux.rs` sends the requests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use nos_tc::{
     Action, ActionKind, Filter, FilterStats, FlowerKeys, Hook, Kind, Protocol, Request, Verdict,
@@ -83,6 +83,14 @@ pub fn converge(ifindex: u32, have: &Installed, want: &BTreeSet<u32>) -> Vec<Req
     out
 }
 
+/// Puts what the guarded links let through now into `want`, so `converge`
+/// only adds.
+pub(super) fn keep(have: &BTreeMap<u32, Installed>, want: &mut HashMap<u32, BTreeSet<u32>>) {
+    for (ifindex, i) in have.iter().filter(|(_, i)| i.drop) {
+        want.entry(*ifindex).or_default().extend(&i.pass);
+    }
+}
+
 /// Opens a link again: the drop filter goes first.
 pub fn clear(ifindex: u32, have: &Installed) -> Vec<Request> {
     let mut out = Vec::new();
@@ -126,6 +134,30 @@ mod tests {
         assert_eq!(got.pass, BTreeSet::from([100_000, 100_001]));
         assert!(got.drop);
         assert_eq!(installed(&rows[..1]), Installed::default());
+    }
+
+    #[test]
+    fn a_guard_kept_loses_no_label_and_no_link() {
+        let on = |pass: &[u32], drop| Installed {
+            pass: pass.iter().copied().collect(),
+            drop,
+        };
+        // Link 6 has no drop filter (a crash halfway): it is no guard.
+        let have = BTreeMap::from([
+            (4, on(&[100_000, 100_001], true)),
+            (5, on(&[100_002], true)),
+            (6, on(&[100_003], false)),
+        ]);
+        let mut want = HashMap::from([(4, BTreeSet::from([100_001, 100_004]))]);
+        keep(&have, &mut want);
+        assert_eq!(
+            want,
+            HashMap::from([
+                (4, BTreeSet::from([100_000, 100_001, 100_004])),
+                (5, BTreeSet::from([100_002]))
+            ])
+        );
+        assert_eq!(converge(4, &have[&4], &want[&4]).len(), 1, "one label more");
     }
 
     #[test]

@@ -560,6 +560,7 @@ fn no_ilm_is_pushed_while_the_selection_deferral_runs() {
         !rib.ilm_ready(now),
         "a partial set would delete swap entries"
     );
+    assert_eq!(rib.mpls_push(now), None, "nothing is selected yet");
     rib.peer_disconnected(addr(SRC), Disconnect::Hard);
     rib.gr_tick_at(in_secs(400));
     assert!(!rib.deferring());

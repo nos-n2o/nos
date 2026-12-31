@@ -618,9 +618,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             RibEvent::Error("igp routes not back yet: startup hold".into()),
         ),
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
-        RibRequest::BgpRouteCount => Some(RibEvent::BgpRouteCount(
-            ctx.rib.read().await.bgp_state_count(),
-        )),
+        RibRequest::BgpRouteCount => Some(bgp_route_count(ctx).await),
         RibRequest::PushEvpnRoutes(update) => {
             apply_evpn_route_update(
                 &ctx.table,
@@ -650,7 +648,11 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             prefixes,
             next_hops,
             guards,
-        } => Some(push_bgp_mpls(ctx, instance, prefixes, next_hops, guards).await),
+            partial,
+        } => {
+            let set = (prefixes, next_hops, guards);
+            Some(push_bgp_mpls(ctx, instance, set, partial).await)
+        }
         RibRequest::PushVpnRoutes(updates) => {
             apply_vpn_route_update(ctx, updates).await;
             None
@@ -679,16 +681,29 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
     }
 }
 
+/// `BgpRouteCount`. Under the startup hold the kernel still has the BGP state
+/// of before our own restart: a `nos-bgpd` that restarted too must see it.
+async fn bgp_route_count(ctx: &Context) -> RibEvent {
+    let held = u32::from(ctx.kernel.holding());
+    RibEvent::BgpRouteCount(ctx.rib.read().await.bgp_state_count().max(held))
+}
+
 /// `PushBgpMpls` (#2072): the guards and the ILM entries go to the kernel,
 /// then the answer says what is not there. No verdict while the startup hold
-/// runs and something is missing: the IGP may not have pushed yet, and a
-/// "failed" would make `nos-bgpd` withdraw what still works.
+/// waits for another producer and something is missing: the IGP may not have
+/// pushed yet, and a "failed" would make `nos-bgpd` withdraw what still works.
+///
+/// A `partial` set (a restarted `nos-bgpd`) only adds: no entry, guarded
+/// label or allocation goes, and the startup hold still waits for the full one.
 async fn push_bgp_mpls(
     ctx: &Context,
     instance: String,
-    prefixes: Vec<nos_proto::IlmRoute>,
-    next_hops: Vec<nos_proto::IlmRoute>,
-    guards: Vec<nos_proto::LabelGuard>,
+    (prefixes, next_hops, guards): (
+        Vec<nos_proto::IlmRoute>,
+        Vec<nos_proto::IlmRoute>,
+        Vec<nos_proto::LabelGuard>,
+    ),
+    partial: bool,
 ) -> RibEvent {
     let keep: std::collections::HashSet<u32> = next_hops.iter().map(|r| r.label).collect();
     let mine: std::collections::HashSet<u32> = prefixes
@@ -699,7 +714,7 @@ async fn push_bgp_mpls(
     let gate = ctx.kernel.lock().await;
     let deltas = {
         let mut g = ctx.rib.write().await;
-        g.set_bgp_mpls(instance.clone(), prefixes, next_hops, guards)
+        g.set_bgp_mpls(instance.clone(), prefixes, next_hops, guards, partial)
     };
     // Synced here for the answer.
     let _ = ctx.rib.write().await.take_ilm_moved();
@@ -720,11 +735,15 @@ async fn push_bgp_mpls(
     failed.retain(|l| mine.contains(l));
     failed.sort_unstable();
     failed.dedup();
-    if ctx.kernel.source_done(&gate, &Pending::BgpMpls) {
+    if !partial && ctx.kernel.source_done(&gate, &Pending::BgpMpls) {
         release_hold(ctx, &gate).await;
     }
-    if !(failed.is_empty() && unguarded.is_empty()) && ctx.kernel.holding() {
+    if !(failed.is_empty() && unguarded.is_empty()) && ctx.kernel.awaits(|p| *p != Pending::BgpMpls)
+    {
         return RibEvent::Error("bgp mpls entries not settled yet: startup hold".into());
+    }
+    if partial {
+        return RibEvent::BgpMpls { failed, unguarded };
     }
     if let Err(e) = ctx.driver.release_bgp_labels(&instance, &keep).await {
         warn!(table = %ctx.table, instance = %instance, error = %e, "bgp label release failed");
@@ -1716,6 +1735,7 @@ mod authz_tests {
             prefixes: vec![entry(100_001, "fe80::1"), entry(16001, "fe80::1")],
             next_hops: vec![entry(100_002, "10.0.0.9")],
             guards,
+            partial: false,
         };
         let guard = |peer: &str, interface_id| nos_proto::LabelGuard {
             peer: peer.parse().unwrap(),
@@ -1769,7 +1789,9 @@ mod authz_tests {
     /// and leaves a predecessor's guards alone before the push (#2072).
     #[tokio::test]
     async fn bgp_labels_have_no_verdict_under_the_startup_hold() {
-        struct Found(crate::NoopRibDriver);
+        /// With the instances whose labels were released.
+        #[derive(Default)]
+        struct Found(crate::NoopRibDriver, std::sync::Mutex<Vec<String>>);
         #[async_trait::async_trait]
         impl RibDriver for Found {
             async fn apply(
@@ -1798,6 +1820,14 @@ mod authz_tests {
             async fn has_nos_routes(&self, _: &str) -> bool {
                 true
             }
+            async fn release_bgp_labels(
+                &self,
+                instance: &str,
+                _: &std::collections::HashSet<u32>,
+            ) -> Result<(), crate::driver::DriverError> {
+                self.1.lock().unwrap().push(instance.into());
+                Ok(())
+            }
             async fn sync_guards(
                 &self,
                 t: &str,
@@ -1805,12 +1835,13 @@ mod authz_tests {
                     crate::driver::GuardLink,
                     std::collections::BTreeSet<u32>,
                 >,
+                add_only: bool,
             ) -> Result<(), (Vec<crate::driver::GuardLink>, crate::driver::DriverError)>
             {
-                self.0.sync_guards(t, g).await
+                self.0.sync_guards(t, g, add_only).await
             }
         }
-        let driver = Arc::new(Found(crate::NoopRibDriver::default()));
+        let driver = Arc::new(Found::default());
         let ctx = Context {
             table: "rt1".into(),
             rib: Arc::new(RwLock::new(Rib::new())),
@@ -1830,11 +1861,26 @@ mod authz_tests {
         };
         dispatch(&ctx, IgpFamily::Ospf, igp).await;
         assert_eq!(driver.0.guards("rt1"), None);
-        let push = |next_hops| RibRequest::PushBgpMpls {
+        // `nos-bgpd` restarted too: the kernel still has its labels.
+        let count = dispatch(&ctx, IgpFamily::Bgp, RibRequest::BgpRouteCount).await;
+        assert!(
+            matches!(count, Some(RibEvent::BgpRouteCount(1))),
+            "{count:?}"
+        );
+        // What the predecessor left on a link.
+        let link = crate::driver::GuardLink::Ifindex(4);
+        let left = std::collections::BTreeMap::from([(link, [100_007].into())]);
+        driver
+            .0
+            .sync_guards("rt1", &left, false)
+            .await
+            .expect("noop");
+        let push = |next_hops, partial| RibRequest::PushBgpMpls {
             instance: "b1".into(),
             prefixes: vec![],
             next_hops,
             guards: vec![],
+            partial,
         };
         let lost = nos_proto::IlmRoute {
             label: 100_000,
@@ -1846,14 +1892,31 @@ mod authz_tests {
             }],
             sid: None,
         };
-        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![lost])).await;
+        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![lost.clone()], true)).await;
         assert!(matches!(got, Some(RibEvent::Error(_))));
-        assert!(driver.0.guards("rt1").unwrap().is_empty());
-        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![])).await;
+        // The IGP is back: a verdict, though the full set is still to come.
+        let igp = Pending::Igp(IgpOwner::new(false, "o1"));
+        let gate = ctx.kernel.lock().await;
+        let wait = std::collections::HashSet::from([igp.clone(), Pending::BgpMpls]);
+        assert!(!ctx.kernel.arm_hold(&gate, &wait, driver.as_ref(), "rt1"));
+        assert!(!ctx.kernel.source_done(&gate, &igp));
+        drop(gate);
+        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![lost], true)).await;
+        assert!(
+            matches!(&got, Some(RibEvent::BgpMpls { failed, .. }) if *failed == [100_000]),
+            "{got:?}"
+        );
+        assert!(ctx.kernel.holding(), "a partial set does not end the hold");
+        assert_eq!(driver.0.guards("rt1"), Some(left), "only added to");
+        assert!(driver.1.lock().unwrap().is_empty(), "no label released");
+        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![], false)).await;
         assert!(
             matches!(got, Some(RibEvent::BgpMpls { .. })),
             "nothing missing"
         );
+        assert!(!ctx.kernel.holding());
+        assert!(driver.0.guards("rt1").unwrap().is_empty());
+        assert_eq!(*driver.1.lock().unwrap(), ["b1"]);
     }
 
     /// #2072: the attributes of a CE's route reach the export and the
@@ -2237,7 +2300,8 @@ mod authz_tests {
                         instance: String::new(),
                         prefixes: vec![],
                         next_hops: vec![],
-                        guards: vec![]
+                        guards: vec![],
+                        partial: false,
                     }
                 ),
                 role == Role::Bgpd

@@ -51,7 +51,7 @@ pub(super) struct Labeled {
     pub(super) out: HashMap<IpAddr, HashMap<IpNet, AdvertisedLabeled>>,
     /// Our label per prefix re-advertised next-hop-self (from `nos-ribd`).
     pub(super) local_labels: HashMap<IpNet, u32>,
-    /// The first ILM push waits for this (#2071).
+    /// The first full ILM push waits for this (#2071).
     pub(super) hold: IlmHold,
     /// Per peer, the prefixes kept across a graceful restart and not
     /// re-announced since (RFC 4724, RFC 9494): a new announcement or a
@@ -60,7 +60,7 @@ pub(super) struct Labeled {
 }
 
 /// How long a (re)started instance keeps `nos-ribd`'s previous ILM set at
-/// most before its first push (#2071, owner Q7), like `nos-ribd`'s own
+/// most before its first full push (#2071, owner Q7), like `nos-ribd`'s own
 /// startup hold.
 pub const ILM_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -69,14 +69,14 @@ pub const ILM_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
 pub const ILM_PEER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// #2071: after a restart (`nos-ribd` still holds state of the previous
-/// process, `reconcile::restart_check`) the first ILM push waits for the
+/// process, `reconcile::restart_check`) the first full ILM push waits for the
 /// End-of-RIB of every labeled-unicast (and, with `vpn-next-hop-self`, VPN)
-/// peer family, or `ILM_HOLD`: an earlier (partial) set would make `nos-ribd`
-/// remove the swap entries the previous process installed. A first start
-/// holds nothing.
+/// peer family, or `ILM_HOLD`: `nos-ribd` removes what it does not name. Until
+/// then the pushes are `partial` and only add (#2072), so our own routes and
+/// End-of-RIB do not wait. A first start holds nothing.
 #[derive(Debug, Default)]
 pub(super) struct IlmHold {
-    /// The first push is held; ends once.
+    /// The pushes are partial; ends once.
     on: bool,
     /// When the first readiness check ran (the process start, in effect).
     started: Option<std::time::Instant>,
@@ -559,7 +559,7 @@ impl BgpRib {
         }
     }
 
-    /// The configured peer families the first ILM push waits for
+    /// The configured peer families the first full ILM push waits for
     /// (`IlmHold`).
     pub fn set_labeled_peers(&mut self, peers: HashSet<(IpAddr, AddressFamily)>) {
         self.labeled.hold.peers = Some(peers);
@@ -572,13 +572,13 @@ impl BgpRib {
         }
     }
 
-    /// `nos-ribd` kept a previous process's state: hold the first ILM push.
+    /// `nos-ribd` kept a previous process's state: hold the first full ILM push.
     pub fn begin_ilm_hold(&mut self) {
         self.labeled.hold.on = true;
         self.labeled.hold.unanswered = true;
     }
 
-    /// Whether the ILM set may be pushed (`IlmHold`).
+    /// Whether the ILM set is whole (`IlmHold`).
     pub fn ilm_ready(&mut self, now: std::time::Instant) -> bool {
         // A selection deferral (graceful restart) picks nothing yet: the set
         // would be partial (the same gate as the `nos-ribd` push).

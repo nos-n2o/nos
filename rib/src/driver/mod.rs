@@ -224,12 +224,15 @@ pub trait RibDriver: Send + Sync {
 
     /// The label guard (#2072): on the link each of `guards` names, incoming
     /// MPLS passes with a label of that link only; a link guarded before and
-    /// not named any more is opened. `Err` names what is not in place, so the
+    /// not named any more is opened. With `add_only` (a partial push) nothing
+    /// a predecessor left is taken away: neither a label nor a guarded link.
+    /// `Err` names what is not in place, so the
     /// caller must not let those labels out. The default builds nothing.
     async fn sync_guards(
         &self,
         _table_name: &str,
         _guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        _add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
         Ok(())
     }

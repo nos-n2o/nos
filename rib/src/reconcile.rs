@@ -780,17 +780,22 @@ pub(crate) async fn sync_ilm(
     _gate: &GateGuard<'_>,
     driver: &dyn RibDriver,
 ) -> (Vec<u32>, Vec<GuardLink>) {
-    let (routes, clashes, guards) = {
+    let (routes, clashes, guards, partial) = {
         let mut g = rib.write().await;
         // Under the startup hold a predecessor's guards stay until the push.
         let guards = g
             .label_guards()
             .or_else(|| (!kernel.holding()).then(BTreeMap::new));
-        (g.ilm_routes(), g.ilm_clashes(), guards)
+        (
+            g.ilm_routes(),
+            g.ilm_clashes(),
+            guards,
+            g.bgp_mpls_partial(),
+        )
     };
     let mut open = Vec::new();
     if let Some(guards) = guards
-        && let Err((links, e)) = driver.sync_guards(table, &guards).await
+        && let Err((links, e)) = driver.sync_guards(table, &guards, partial).await
     {
         error!(table = %table, error = %e, "failed to apply mpls label guards");
         kernel.mark_dirty();

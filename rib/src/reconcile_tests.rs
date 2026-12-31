@@ -165,6 +165,7 @@ impl RibDriver for Rec {
         &self,
         _table: &str,
         guards: &BTreeMap<GuardLink, std::collections::BTreeSet<u32>>,
+        _add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
         if self.fail_mpls.load(Ordering::SeqCst) {
             return Err((guards.keys().copied().collect(), err()));
@@ -1440,7 +1441,7 @@ async fn a_failed_label_guard_is_reported() {
         .rib
         .write()
         .await
-        .set_bgp_mpls("b1".into(), vec![ilm], vec![], vec![guard]);
+        .set_bgp_mpls("b1".into(), vec![ilm], vec![], vec![guard], false);
     let link = GuardLink::Peer("10.0.0.2".parse().unwrap());
     for (fail, want) in [
         (true, (vec![100_000], vec![link])),

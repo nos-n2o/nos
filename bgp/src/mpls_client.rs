@@ -7,7 +7,8 @@
 //! Wakes on every RIB change (after a hold-down) and every few seconds,
 //! while something waits for a label also without a change. A closed
 //! connection is a restarted `nos-ribd` that lost the set: it is pushed
-//! again.
+//! again. After our own restart the set is `partial` until it is whole
+//! (`rib::labeled::IlmHold`): `nos-ribd` then removes nothing.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -114,8 +115,8 @@ async fn sync_once(
     let mut conn = conn.filter(|c| c.table == table);
     for round in 0..ROUNDS {
         let wanted = sessions.take_label_requests().await;
-        // `None`: the first push is still held (#2071), `nos-ribd` keeps the
-        // previous process's set meanwhile.
+        // `None`: a selection deferral runs, `nos-ribd` keeps the previous
+        // process's set meanwhile.
         let push = sessions.mpls_push().await;
         let pushed = conn.as_ref().and_then(|c| c.pushed.as_ref());
         let due = push
@@ -158,11 +159,12 @@ async fn sync_once(
             prefixes: push.prefixes.clone(),
             next_hops: push.next_hops.clone(),
             guards: push.guards.clone(),
+            partial: push.partial,
         };
         match c.ask(req).await {
             Some(RibEvent::BgpMpls { failed, unguarded }) => {
                 let entries = push.prefixes.len() + push.next_hops.len();
-                info!(table = %table, entries, guards = push.guards.len(), failed = failed.len(), evt_key = format!("{table} {entries} {}", failed.len()), evt = "labeled-ilm-pushed", "bgp labels: ilm set pushed");
+                info!(table = %table, entries, partial = push.partial, guards = push.guards.len(), failed = failed.len(), evt_key = format!("{table} {entries} {}", failed.len()), evt = "labeled-ilm-pushed", "bgp labels: ilm set pushed");
                 sessions.mpls_pushed(&push, &failed, &unguarded).await;
                 c.pushed = Some(push);
             }
@@ -238,19 +240,28 @@ mod tests {
             wd,
             sessions,
         } = lab().await;
-        // #2071: a restarted instance pushes nothing before its labeled
-        // peers' End-of-RIB: `nos-ribd` keeps the previous set.
+        let partial = |ribd: &_| -> Vec<bool> {
+            let of = |r| matches!(r, RibRequest::PushBgpMpls { partial: true, .. });
+            pushes(ribd).into_iter().map(of).collect()
+        };
+        // #2072: a restarted instance pushes a partial set at once, the full
+        // one (equal here) only when the hold ends; a `nos-ribd` that
+        // restarts between them gets the partial one again.
         sessions.begin_ilm_hold().await;
         let conn = sync_once(wd.path(), &sessions, None).await;
-        assert!(conn.is_none(), "no push before the End-of-RIB");
-        assert_eq!(ribd.take_pushed().len(), 0);
+        assert_eq!(partial(&ribd), [true]);
+        let conn = sync_once(wd.path(), &sessions, conn).await;
+        assert_eq!(partial(&ribd), Vec::<bool>::new());
+        drop(conn);
+        let conn = sync_once(wd.path(), &sessions, None).await;
+        assert_eq!(partial(&ribd), [true]);
         sessions
             .rib()
             .lock()
             .await
             .set_labeled_peers(std::collections::HashSet::new());
         let conn = sync_once(wd.path(), &sessions, conn).await;
-        assert_eq!(pushes(&ribd).len(), 1);
+        assert_eq!(partial(&ribd), [false]);
         let conn = sync_once(wd.path(), &sessions, conn).await;
         assert_eq!(pushes(&ribd).len(), 0, "unchanged: not pushed again");
 
