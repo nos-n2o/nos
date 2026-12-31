@@ -153,6 +153,14 @@ impl BgpRib {
                     next_hop: Some(mp.next_hop),
                     ..base.clone()
                 };
+                if let Some(t) = self.retained.labeled_slot(from) {
+                    let raw = LabeledPath {
+                        label: n.label,
+                        route: candidate.clone(),
+                    };
+                    t.insert(n.prefix, raw);
+                }
+                let bmp = super::bmp_tap::tap(self.bmp.as_ref());
                 let table = self.labeled.adj_in.entry(from).or_default();
                 let Some(mut route) = apply_policy(
                     n.prefix,
@@ -162,6 +170,9 @@ impl BgpRib {
                     None,
                 ) else {
                     if table.remove(&n.prefix).is_some() {
+                        if let Some(h) = bmp {
+                            h.labeled_post(from, n.prefix, None);
+                        }
                         info!(peer = %from, family = %family, prefix = %n.prefix, "labeled route withdrawn");
                     }
                     if let Some(set) = self.labeled.stale.get_mut(&from) {
@@ -187,7 +198,11 @@ impl BgpRib {
                 if let Some(set) = self.labeled.stale.get_mut(&from) {
                     set.remove(&n.prefix);
                 }
-                if table.insert(n.prefix, new.clone()) != Some(new) {
+                if table.get(&n.prefix) != Some(&new) {
+                    if let Some(h) = bmp {
+                        h.labeled_post(from, n.prefix, Some(&new));
+                    }
+                    table.insert(n.prefix, new);
                     info!(peer = %from, family = %family, prefix = %n.prefix, labels = ?[n.label], next_hop = %mp.next_hop, "labeled route learned");
                 }
             }
@@ -203,16 +218,22 @@ impl BgpRib {
         if let Some(set) = self.labeled.stale.get_mut(&peer) {
             set.remove(&prefix);
         }
-        let removed = self
-            .labeled
-            .adj_in
-            .get_mut(&peer)
-            .and_then(|t| t.remove(&prefix))
-            .is_some();
-        if removed {
+        if self.take_labeled(peer, prefix) {
             info!(peer = %peer, family = %labeled_family(prefix), prefix = %prefix, "labeled route withdrawn");
             self.select_labeled(prefix);
         }
+    }
+
+    /// Takes `prefix` out of `peer`'s labeled Adj-RIB-In, with its raw copy;
+    /// whether it was held.
+    fn take_labeled(&mut self, peer: IpAddr, prefix: IpNet) -> bool {
+        self.retained.take_labeled(peer, prefix);
+        let table = self.labeled.adj_in.get_mut(&peer);
+        let gone = table.and_then(|t| t.remove(&prefix)).is_some();
+        if gone && let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+            h.labeled_post(peer, prefix, None);
+        }
+        gone
     }
 
     /// Every withdrawal of `update` (explicit, or treat-as-withdraw of what
@@ -296,13 +317,7 @@ impl BgpRib {
         set.retain(|p| labeled_family(*p) != family);
         let mut count = 0;
         for prefix in purge {
-            let gone = self
-                .labeled
-                .adj_in
-                .get_mut(&peer)
-                .and_then(|t| t.remove(&prefix))
-                .is_some();
-            if gone {
+            if self.take_labeled(peer, prefix) {
                 count += 1;
                 info!(peer = %peer, family = %family, %prefix, evt_key = "*", evt = "purged-stale-route", "bgp: purged stale route");
                 self.select_labeled(prefix);
@@ -340,6 +355,9 @@ impl BgpRib {
                 self.drop_labeled(peer, prefix);
             } else if !path.route.communities.contains(&LLGR_STALE) {
                 path.route.communities.push(LLGR_STALE);
+                if let Some(h) = super::bmp_tap::tap(self.bmp.as_ref()) {
+                    h.labeled_post(peer, prefix, Some(path));
+                }
                 self.select_labeled(prefix);
             }
         }
@@ -433,7 +451,8 @@ impl BgpRib {
     }
 
     /// Brings `peer` in line with `prefix`, diffed against what it was last
-    /// sent (`force` re-sends an unchanged state).
+    /// sent (`force` re-sends an unchanged state, a withdrawal included: the
+    /// outbox dropped the update, so `out` is ahead of the peer).
     pub(super) fn sync_labeled_to(&mut self, peer: IpAddr, prefix: IpNet, force: bool) {
         let family = labeled_family(prefix);
         let Some(outbox) = self.peer_outboxes.get(&peer) else {
@@ -466,7 +485,7 @@ impl BgpRib {
                 }
             }
             None => {
-                if sent.remove(&prefix).is_some() {
+                if sent.remove(&prefix).is_some() || force {
                     info!(peer = %peer, family = %family, prefix = %prefix, "labeled route advertisement withdrawn");
                     tx.send(OutboundUpdate::WithdrawLabeled(prefix));
                 }

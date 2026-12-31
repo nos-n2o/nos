@@ -334,7 +334,6 @@ impl BgpRib {
         backlog.drained += vpns.len();
         // ponytail: not batched; a labeled table is small next to a VPN one.
         for prefix in std::mem::take(&mut backlog.labeled) {
-            self.labeled.out.get_mut(&peer).map(|t| t.remove(&prefix));
             self.sync_labeled_to(peer, prefix, true);
         }
         // Batched like `dirty`: a topology can be larger than the queue.

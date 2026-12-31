@@ -35,7 +35,7 @@ fn reg(rib: &mut BgpRib, peer: &str, ibgp: bool) -> mpsc::Receiver<OutboundUpdat
     rx
 }
 
-fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
+pub(super) fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.mp_reach = vec![message::MpReachNlri {
         afi: if p.contains(':') { 2 } else { 1 },
@@ -57,7 +57,7 @@ fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
     u
 }
 
-fn unreach(p: &str) -> UpdateMessage {
+pub(super) fn unreach(p: &str) -> UpdateMessage {
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
         afi: 1,
@@ -105,6 +105,48 @@ fn setup() -> (BgpRib, Vec<mpsc::Receiver<OutboundUpdate>>) {
         reg(&mut rib, IBGP, true),
     ];
     (rib, rx)
+}
+
+/// #2072: a labeled withdrawal that did not fit in the outbox is sent once
+/// there is room, like every other family's.
+#[test]
+fn a_labeled_withdrawal_lost_to_overflow_is_still_sent() {
+    let mut rib = new_rib(65000);
+    let (tx, mut rx) = outbox_channel(addr(IBGP), 2);
+    let _src = reg(&mut rib, SRC, false);
+    rib.peer_established(
+        addr(IBGP),
+        true,
+        Some(addr("10.0.0.254")),
+        afs(),
+        true,
+        None,
+        false,
+        false,
+        HashSet::new(),
+        accept_all_policy(),
+        tx.clone(),
+    );
+    recv_all(&mut rx);
+    let prefixes: Vec<String> = (0..2).map(|i| format!("198.51.{i}.0/24")).collect();
+    for p in &prefixes {
+        feed(&mut rib, SRC, &reach(SRC, 3001, p));
+    }
+    // The queue is full (2) when both are withdrawn: both withdrawals are parked.
+    for p in &prefixes {
+        feed(&mut rib, SRC, &unreach(p));
+    }
+    assert!(tx.pending());
+    assert_eq!(labeled(&mut rx).len(), 2, "the announcements");
+    rib.drain_backlog(addr(IBGP));
+    let gone: HashSet<IpNet> = labeled(&mut rx)
+        .into_iter()
+        .map(|u| match u {
+            OutboundUpdate::WithdrawLabeled(p) => p,
+            u => panic!("{u:?}"),
+        })
+        .collect();
+    assert_eq!(gone, prefixes.iter().map(|p| prefix(p)).collect());
 }
 
 /// #2071: `maximum-prefix` counts the held labeled routes per family.

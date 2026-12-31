@@ -31,6 +31,7 @@ pub(crate) enum BmpKey {
     Vpn(VpnCopy),
     VpnFlow(VpnFlowCopy),
     Opaque(OpaqueKey),
+    Labeled(IpNet),
 }
 
 impl BgpRib {
@@ -98,9 +99,24 @@ impl BgpRib {
                 .into_iter()
                 .flat_map(|t| t.keys().map(|k| BmpKey::VpnFlow(k.clone()))),
         );
+        let labeled = self.bmp_labeled(peer, post);
+        out.extend(
+            labeled
+                .into_iter()
+                .flat_map(|t| t.keys().map(|p| BmpKey::Labeled(*p))),
+        );
         // No policy applies to them: the same before and after.
         out.extend(self.opaque_keys(peer, None).into_iter().map(BmpKey::Opaque));
         out
+    }
+
+    /// The labeled-unicast paths of a dump: held, or as received.
+    fn bmp_labeled(&self, peer: IpAddr, post: bool) -> Option<&HashMap<IpNet, super::LabeledPath>> {
+        if post {
+            self.labeled.adj_in.get(&peer)
+        } else {
+            self.retained.labeled.get(&peer)
+        }
     }
 
     /// The current value of each key as the UPDATE announcing it (one per
@@ -160,6 +176,11 @@ impl BgpRib {
                             .map(|r| monitor::vpn_to_update(k, r, ap)),
                     );
                 }
+                BmpKey::Labeled(p) => out.extend(
+                    self.bmp_labeled(peer, post)
+                        .and_then(|t| t.get(p))
+                        .map(|l| monitor::labeled_to_update(*p, l.label, &l.route)),
+                ),
                 BmpKey::Opaque(k) => out.extend(
                     self.opaque_in(peer, k)
                         .map(|r| monitor::opaque_to_update(k, r)),
