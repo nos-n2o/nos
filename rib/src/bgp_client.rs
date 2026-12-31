@@ -18,8 +18,7 @@
 //! read returning means it went away (a restart, #12). Without that, a
 //! restarted `nos-bgpd` got nothing until the next route change.
 
-use std::collections::HashMap;
-use std::net::IpAddr;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -229,36 +228,32 @@ async fn wait_retry(
     }
 }
 
-/// Builds the `prefix -> (gateway, tag)` map a set of routes reduces to, for
-/// diffing purposes.
-fn build_last_sent(routes: &[RedistributedRoute]) -> HashMap<IpNet, (IpAddr, Option<u32>)> {
-    routes
-        .iter()
-        .map(|r| (r.prefix, (r.gateway, r.tag)))
-        .collect()
+/// The routes by prefix, for diffing purposes.
+fn build_last_sent(routes: &[RedistributedRoute]) -> HashMap<IpNet, RedistributedRoute> {
+    routes.iter().map(|r| (r.prefix, r.clone())).collect()
 }
 
 /// Computes the minimal `RedistributeUpdate`s needed to bring `last_sent`
 /// (what the peer connection was last told) up to `new_routes`: an `Add`
-/// for every prefix that's new or whose gateway or tag changed, a `Remove` for
+/// for every prefix that's new or changed in any field, a `Remove` for
 /// every prefix `last_sent` had that `new_routes` no longer does. Pure and
 /// unit-tested directly — the surrounding connection/reconnect machinery
 /// isn't.
 fn diff_routes(
-    last_sent: &HashMap<IpNet, (IpAddr, Option<u32>)>,
+    last_sent: &HashMap<IpNet, RedistributedRoute>,
     new_routes: &[RedistributedRoute],
 ) -> Vec<RedistributeUpdate> {
     let mut updates = Vec::new();
-    let new_map = build_last_sent(new_routes);
+    let kept: HashSet<IpNet> = new_routes.iter().map(|r| r.prefix).collect();
 
     for route in new_routes {
         match last_sent.get(&route.prefix) {
-            Some(sent) if *sent == (route.gateway, route.tag) => {}
+            Some(sent) if sent == route => {}
             _ => updates.push(RedistributeUpdate::Add(route.clone())),
         }
     }
     for prefix in last_sent.keys() {
-        if !new_map.contains_key(prefix) {
+        if !kept.contains(prefix) {
             updates.push(RedistributeUpdate::Remove(*prefix));
         }
     }
@@ -315,6 +310,25 @@ mod tests {
         assert_eq!(
             diff_routes(&last_sent, &new),
             vec![RedistributeUpdate::Add(route("10.0.0.0/24", "10.0.0.2"))]
+        );
+    }
+
+    /// #2072: so is a change of the VPN attributes only (a Site of Origin set
+    /// on the remote PE).
+    #[test]
+    fn diff_changed_attrs_is_add() {
+        let mut old = route("10.0.0.0/24", "10.0.0.1");
+        old.attrs = Some(Box::default());
+        let last_sent = build_last_sent(std::slice::from_ref(&old));
+        assert!(diff_routes(&last_sent, std::slice::from_ref(&old)).is_empty());
+        let mut new = old;
+        new.attrs = Some(Box::new(nos_proto::VpnAttrs {
+            med: Some(7),
+            ..nos_proto::VpnAttrs::default()
+        }));
+        assert_eq!(
+            diff_routes(&last_sent, std::slice::from_ref(&new)),
+            vec![RedistributeUpdate::Add(new)]
         );
     }
 

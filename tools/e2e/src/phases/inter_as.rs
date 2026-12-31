@@ -40,17 +40,17 @@ fn address(a: &str) -> anyhow::Result<InterfaceAddress> {
 /// A physical interface with one address in `table`; no uRPF: the paths are
 /// not symmetrical.
 fn port(name: &str, table: &str, a: &str) -> anyhow::Result<Interface> {
-    let mut sub = Subinterface {
-        routing_table: Some(table.into()),
-        addresses: vec![address(a)?],
-        ..Subinterface::default()
-    };
-    sub.l3.urpf = Some(Urpf::Off);
-    Ok(Interface {
+    let mut i = Interface {
         name: name.into(),
-        subinterfaces: vec![sub],
+        subinterfaces: vec![Subinterface {
+            routing_table: Some(table.into()),
+            addresses: vec![address(a)?],
+            ..Subinterface::default()
+        }],
         ..Interface::default()
-    })
+    };
+    i.l3.urpf = Some(Urpf::Off);
+    Ok(i)
 }
 
 fn bgp(c: &mut Config) -> anyhow::Result<&mut BgpInstance> {
@@ -108,7 +108,7 @@ fn paths<'a>(v: &'a Value, prefix: &str) -> Vec<&'a Value> {
     v.as_array()
         .into_iter()
         .flatten()
-        .filter_map(|i| i["routes"].as_array().or_else(|| i["items"].as_array()))
+        .filter_map(|i| i["result"]["items"].as_array())
         .flatten()
         .filter(|r| r["prefix"] == prefix)
         .collect()
@@ -258,8 +258,8 @@ router bgp 65010
  bgp graceful-restart
  no bgp ebgp-requires-policy
  no bgp default ipv4-unicast
- timers bgp connect 1
  neighbor 10.64.3.1 remote-as 65000
+ neighbor 10.64.3.1 timers connect 1
  address-family ipv4 vpn
   neighbor 10.64.3.1 activate
  exit-address-family
@@ -315,9 +315,7 @@ async fn inter_as_setup(w: &mut World) -> anyhow::Result<()> {
     };
     let no_urpf = |c: &mut Config| {
         for i in &mut c.interfaces {
-            for s in &mut i.subinterfaces {
-                s.l3.urpf = Some(Urpf::Off);
-            }
+            i.l3.urpf = Some(Urpf::Off);
         }
     };
     w.get(A)?
@@ -673,11 +671,13 @@ fn ce_conf(name: &str, asn: u32, host: &str, site: &str, links: &[(&str, &str, &
         s,
         "route-map TAG permit 10\n set community {asn}:7\n set metric 30\nexit\n\
          route-map NONE deny 10\nexit\n\
-         router bgp {asn}\n bgp router-id {host}\n no bgp ebgp-requires-policy\n \
-         timers bgp connect 1"
+         router bgp {asn}\n bgp router-id {host}\n no bgp ebgp-requires-policy"
     );
     for (_, _, pe) in links {
-        let _ = writeln!(s, " neighbor {pe} remote-as {ASN}");
+        let _ = writeln!(
+            s,
+            " neighbor {pe} remote-as {ASN}\n neighbor {pe} timers connect 1"
+        );
     }
     let _ = writeln!(s, " address-family ipv4 unicast\n  network {site}");
     for (n, (_, _, pe)) in links.iter().enumerate() {
@@ -793,27 +793,31 @@ async fn ce_steps(w: &World) -> anyhow::Result<()> {
     anyhow::ensure!(path["as_path"] == "65020", "VPN path: {path}");
 
     log("site-of-origin on both PEs: router-f's route does not come back, router-g gets it");
+    let b = w.b()?;
+    let cur = b.events.cursor();
     sites(w, true).await?;
+    let kept = pat(
+        "advertisement-suppressed-by-site-of-origin",
+        &[kv("peer", "10.65.2.2"), kv("prefix", SITE_F)],
+    );
+    b.wait_pat(cur, kept, 60).await?;
     let v = frr_json(w, "router-g", &own, |v| {
         ce_paths(v).iter().any(|(_, p)| p == "65000 65010")
     })
     .await?;
     log(format!("router-g: {:?}", ce_paths(&v)));
-    let b = w.b()?;
     b.wait_state(SHOW_VPN, 60, |v| {
         paths(v, SITE_F)
             .iter()
             .any(|r| r["site_of_origin"] == SOO_F)
     })
     .await?;
-    // The remote site is the marker of router-b's dump to router-f.
+    let came_back = |v: &Value| ce_paths(v).iter().any(|(f, _)| f == pe_a || f == pe_b);
+    frr_json(w, "router-f", &own, |v| !came_back(v)).await?;
+    // Both sessions are up and dumped, and it still is not there.
     frr_json(w, "router-f", &far, |v| ce_paths(v).len() == 2).await?;
     let v = frr_vtysh_json(w, &own).await?;
-    let back = ce_paths(&v);
-    anyhow::ensure!(
-        back.iter().all(|(from, _)| from != pe_a && from != pe_b),
-        "router-f's own route came back: {back:?}"
-    );
+    anyhow::ensure!(!came_back(&v), "router-f's own route came back: {v}");
 
     log("the two sites ping each other");
     ping_ok(w, "router-g", "", HOST_G, HOST_F).await?;
