@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use rtnetlink::packet_route::route::{RouteAttribute, RouteMessage, RouteProtocol};
+
 use nos_tc::{
     Action, ActionKind, Filter, FilterStats, FlowerKeys, Hook, Kind, Protocol, Request, Verdict,
 };
@@ -84,11 +86,31 @@ pub fn converge(ifindex: u32, have: &Installed, want: &BTreeSet<u32>) -> Vec<Req
 }
 
 /// Puts what the guarded links let through now into `want`, so `converge`
-/// only adds.
-pub(super) fn keep(have: &BTreeMap<u32, Installed>, want: &mut HashMap<u32, BTreeSet<u32>>) {
+/// only adds. Without `all` only the links that `want` does not name.
+pub(super) fn keep(
+    have: &BTreeMap<u32, Installed>,
+    want: &mut HashMap<u32, BTreeSet<u32>>,
+    all: bool,
+) {
     for (ifindex, i) in have.iter().filter(|(_, i)| i.drop) {
-        want.entry(*ifindex).or_default().extend(&i.pass);
+        if all || !want.contains_key(ifindex) {
+            want.entry(*ifindex).or_default().extend(&i.pass);
+        }
     }
+}
+
+/// The link of the FIB entry that covers an address, if the address is
+/// directly connected there: a route of the kernel's own, from an interface
+/// address. With the link down a default or IGP route covers the peer, maybe
+/// without a gateway: that link is not the peer's.
+pub(super) fn connected_link(route: &RouteMessage) -> Option<u32> {
+    if route.header.protocol != RouteProtocol::Kernel {
+        return None;
+    }
+    route.attributes.iter().find_map(|a| match a {
+        RouteAttribute::Oif(i) => Some(*i),
+        _ => None,
+    })
 }
 
 /// Opens a link again: the drop filter goes first.
@@ -137,6 +159,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_connected_route_names_the_link_of_a_peer() {
+        let route = |protocol, ifindex| {
+            let mut m = RouteMessage::default();
+            m.header.protocol = protocol;
+            m.attributes = vec![RouteAttribute::Oif(ifindex)];
+            m
+        };
+        assert_eq!(connected_link(&route(RouteProtocol::Kernel, 4)), Some(4));
+        // A device-only default route has no gateway either.
+        assert_eq!(connected_link(&route(RouteProtocol::Static, 5)), None);
+        assert_eq!(connected_link(&route(RouteProtocol::Other(201), 5)), None);
+    }
+
+    #[test]
     fn a_guard_kept_loses_no_label_and_no_link() {
         let on = |pass: &[u32], drop| Installed {
             pass: pass.iter().copied().collect(),
@@ -149,7 +185,11 @@ mod tests {
             (6, on(&[100_003], false)),
         ]);
         let mut want = HashMap::from([(4, BTreeSet::from([100_001, 100_004]))]);
-        keep(&have, &mut want);
+        let mut others = want.clone();
+        keep(&have, &mut others, false);
+        assert_eq!(others[&4], want[&4], "a link that is named is exact");
+        assert_eq!(others[&5], have[&5].pass);
+        keep(&have, &mut want, true);
         assert_eq!(
             want,
             HashMap::from([

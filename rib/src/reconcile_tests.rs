@@ -35,6 +35,7 @@ struct Rec {
     /// Each `sync_mpls`: label, underlay, and how many `apply`s preceded it.
     mpls: Mutex<Vec<MplsCall>>,
     fail_mpls: AtomicBool,
+    fail_guards: AtomicBool,
     fail_apply: AtomicBool,
     fail_delta: AtomicBool,
     /// When set, `apply` signals `entered` then waits for `release` (#653).
@@ -167,7 +168,7 @@ impl RibDriver for Rec {
         guards: &BTreeMap<GuardLink, std::collections::BTreeSet<u32>>,
         _add_only: bool,
     ) -> Result<(), (Vec<GuardLink>, DriverError)> {
-        if self.fail_mpls.load(Ordering::SeqCst) {
+        if self.fail_mpls.load(Ordering::SeqCst) || self.fail_guards.load(Ordering::SeqCst) {
             return Err((guards.keys().copied().collect(), err()));
         }
         Ok(())
@@ -1452,6 +1453,18 @@ async fn a_failed_label_guard_is_reported() {
         assert_eq!(got, want);
         assert_eq!(e.kernel.take_dirty_for_test(), fail);
     }
+    // The link of the peer is down: reported, but no retry of the table.
+    e.rib
+        .write()
+        .await
+        .connected_down
+        .insert("10.0.0.0/24".parse().unwrap());
+    let (_, open) = {
+        e.rec.fail_guards.store(true, Ordering::SeqCst);
+        sync_ilm("rt1", &e.rib, &e.kernel, &gate, e.rec.as_ref()).await
+    };
+    assert_eq!(open, [link]);
+    assert!(!e.kernel.take_dirty_for_test());
 }
 
 #[tokio::test]

@@ -11,7 +11,8 @@ use anyhow::Context;
 use nos_proto::schema::{
     AddressFamily, BgpInstance, BgpPeer, BgpPeerGroup, Config, Interface, InterfaceAddress,
     NextHopMode, PolicyDefinition, Redistribute, RedistributeSource, RedistributeTarget,
-    RoutingTable, RoutingTableVpn, SourceAddress, Subinterface, Urpf,
+    RoutingTable, RoutingTableVpn, SourceAddress, StaticRoute, StaticRoutingInstance, Subinterface,
+    Urpf,
 };
 use serde_json::Value;
 
@@ -405,6 +406,95 @@ async fn guard_drops(w: &World) -> anyhow::Result<u64> {
         .with_context(|| format!("no packet count: {last}"))
 }
 
+/// The core address of router-b toward router-c, and the static instance with
+/// a default route over it.
+const CORE_B: &str = "10.64.2.1";
+const COVER: &str = "cover";
+
+/// The label guard on `dev` of router-c: the labels that pass and whether the
+/// rest is dropped.
+async fn guard_on(w: &World, dev: &str) -> anyhow::Result<(Vec<String>, bool)> {
+    let out = ip(w, "router-c", &format!("tc filter show dev {dev} ingress")).await?;
+    let mut pass: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("mpls_label "))
+        .map(|l| l.trim().to_string())
+        .collect();
+    pass.sort();
+    Ok((pass, out.contains("pref 99 ")))
+}
+
+/// router-c's link to FRR goes down while a default route over the core
+/// covers FRR's address, then `nos-ribd` is killed too: the guard stays where
+/// it is and the core link gets none.
+async fn guard_survives_link_down(w: &World) -> anyhow::Result<()> {
+    log("router-c eth2 goes down under a default route over the core: the guard stays on eth2");
+    let c = w.get(C)?;
+    let guard = guard_on(w, "eth2").await?;
+    anyhow::ensure!(
+        guard.1 && !guard.0.is_empty(),
+        "no guard to keep: {guard:?}"
+    );
+    c.edit(|c| {
+        c.static_routing_instances.push(StaticRoutingInstance {
+            name: COVER.into(),
+            routes: vec![StaticRoute {
+                subnet: "0.0.0.0/0".parse()?,
+                gateway: CORE_B.parse()?,
+                ..StaticRoute::default()
+            }],
+        });
+        let rt1 = c.routing_tables.iter_mut().find(|t| t.name == "rt1");
+        rt1.context("no rt1")?.static_routing_instance = Some(COVER.into());
+        Ok(())
+    })
+    .await?;
+    crate::poll::until(30, "router-c: a default route over eth1", || async {
+        let out = ip(w, "router-c", "ip route show table 100 default").await?;
+        Ok(out.contains(CORE_B).then_some(()))
+    })
+    .await?;
+    let eth2 = |shutdown: bool| {
+        c.edit(move |c| {
+            let i = c.interfaces.iter_mut().find(|i| i.name == "eth2");
+            i.context("no eth2")?.shutdown = shutdown;
+            Ok(())
+        })
+    };
+    let still = |when: &'static str| {
+        let guard = &guard;
+        async move {
+            let (core, ext) = (guard_on(w, "eth1").await?, guard_on(w, "eth2").await?);
+            anyhow::ensure!(
+                core == (vec![], false) && ext == *guard,
+                "{when}: eth1 {core:?}, eth2 {ext:?}, was {guard:?}"
+            );
+            anyhow::Ok(())
+        }
+    };
+    let cur = c.events.cursor();
+    eth2(true).await?;
+    c.wait_pat(cur, pat("connected-prefix-withdrawn-link-down", &[]), 30)
+        .await?;
+    // The guards follow the routes of an apply: the second one has them.
+    let applied = pat("rib-kernel-applied", &[kv("table", "rt1")]);
+    c.wait_n_pat(c.events.cursor(), applied, 2, 60).await?;
+    still("link down").await?;
+
+    let cur = c.events.cursor();
+    w.dock
+        .kill_process_matching("router-c", "nos-ribd", "--table rt1 ")
+        .await?;
+    let released = pat("startup-hold-released", &[kv("table", "rt1")]);
+    c.wait_pat(cur, released, 150).await?;
+    still("nos-ribd restarted while the link is down").await?;
+
+    eth2(false).await?;
+    ping_ok(w, "router-a", VRF, CUST_A, CUST_F).await?;
+    ping_ok(w, "router-f", "red", CUST_F, CUST_A).await?;
+    still("link up again").await
+}
+
 /// The local label router-c gave the path of `prefix`.
 async fn local_label(c: &Router, prefix: &str) -> anyhow::Result<u64> {
     let of = |v: &Value| {
@@ -603,6 +693,14 @@ async fn option_c(w: &World) -> anyhow::Result<()> {
     )
     .await?;
 
+    // From router-a itself: a route left from option B would ping too.
+    let own = [format!("\"{pe}\""), format!("{LABEL_A}")];
+    let show = format!("show bgp ipv4 vpn rd 65000:1 {CUST_A}/32 json");
+    frr_json(w, "router-f", &show, |v| {
+        let v = v.to_string();
+        own.iter().all(|o| v.contains(o)) && !v.contains(LINK_C)
+    })
+    .await?;
     let stack = stack_at_a(w.a()?, 3).await?;
     anyhow::ensure!(stack[0] == 16003, "router-a pushes {stack:?}");
     ping_ok(w, "router-a", VRF, CUST_A, CUST_F).await?;
@@ -627,6 +725,7 @@ pub async fn inter_as_frr(w: &mut World) -> anyhow::Result<()> {
     inter_as_setup(w).await?;
     let steps = async {
         option_b(w).await?;
+        guard_survives_link_down(w).await?;
         option_c(w).await
     }
     .await;

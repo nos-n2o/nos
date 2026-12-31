@@ -1909,6 +1909,11 @@ mod authz_tests {
         assert!(ctx.kernel.holding(), "a partial set does not end the hold");
         assert_eq!(driver.0.guards("rt1"), Some(left), "only added to");
         assert!(driver.1.lock().unwrap().is_empty(), "no label released");
+        // The first resync, with its connected prefixes.
+        ctx.rib
+            .write()
+            .await
+            .replace_source(RouteSource::Connected, []);
         let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![], false)).await;
         assert!(
             matches!(got, Some(RibEvent::BgpMpls { .. })),

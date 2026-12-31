@@ -1201,26 +1201,7 @@ impl LinuxRibDriver {
 
     /// `egress_of` in an explicit VRF.
     async fn egress_in(&self, underlay: u32, gateway: IpAddr) -> Option<u32> {
-        let mut m = RouteMessage::default();
-        let (family, len, dst) = match gateway {
-            IpAddr::V4(a) => (AddressFamily::Inet, 32, RouteAddress::from(a)),
-            IpAddr::V6(a) => (AddressFamily::Inet6, 128, RouteAddress::from(a)),
-        };
-        m.header.address_family = family;
-        m.header.destination_prefix_length = len;
-        m.attributes = vec![
-            RouteAttribute::Destination(dst),
-            RouteAttribute::Oif(underlay),
-        ];
-        // A destination makes this a lookup, not a dump.
-        let route = self
-            .handle
-            .route()
-            .get(m)
-            .execute()
-            .try_next()
-            .await
-            .ok()??;
+        let route = self.lookup(underlay, gateway, RouteFlags::empty()).await?;
         route
             .attributes
             .iter()
@@ -1229,6 +1210,31 @@ impl LinuxRibDriver {
                 _ => None,
             })
             .filter(|i| *i != underlay)
+    }
+
+    /// The route the kernel takes to `gateway` in VRF `underlay`; with
+    /// `RouteFlags::FibMatch` the FIB entry itself.
+    async fn lookup(
+        &self,
+        underlay: u32,
+        gateway: IpAddr,
+        flags: RouteFlags,
+    ) -> Option<RouteMessage> {
+        let mut m = RouteMessage::default();
+        let (family, len, dst) = match gateway {
+            IpAddr::V4(a) => (AddressFamily::Inet, 32, RouteAddress::from(a)),
+            IpAddr::V6(a) => (AddressFamily::Inet6, 128, RouteAddress::from(a)),
+        };
+        m.header.address_family = family;
+        m.header.destination_prefix_length = len;
+        m.header.flags = flags;
+        m.attributes = vec![
+            RouteAttribute::Destination(dst),
+            RouteAttribute::Oif(underlay),
+        ];
+        // A destination makes this a lookup, not a dump.
+        let mut route = self.handle.route().get(m).execute();
+        route.try_next().await.ok()?
     }
 
     /// Deletes one route directly from `(prefix, gateway, table_id,
@@ -2610,8 +2616,9 @@ impl LinuxRibDriver {
 
     /// `sync_guards`. The first call for a table reads back what a crashed
     /// predecessor left on every link of the VRF (#2072); afterwards the
-    /// record is ours alone. A peer that does not resolve now (its link is
-    /// down) keeps the link it had.
+    /// record is ours alone. A peer that is not directly connected now (its
+    /// link is down) keeps the link it had; without a record of it every
+    /// guard a predecessor left stays where it is.
     async fn converge_guards(
         &self,
         table_name: &str,
@@ -2648,8 +2655,9 @@ impl LinuxRibDriver {
             let ifindex = match g {
                 GuardLink::Ifindex(i) => Some(*i),
                 GuardLink::Peer(p) => self
-                    .egress_in(vrf, *p)
+                    .lookup(vrf, *p, RouteFlags::FibMatch)
                     .await
+                    .and_then(|r| guard::connected_link(&r))
                     .or_else(|| state.at.get(g).copied()),
             };
             match ifindex {
@@ -2661,8 +2669,8 @@ impl LinuxRibDriver {
             }
         }
         state.at = at;
-        if add_only {
-            guard::keep(&state.links, &mut want);
+        if add_only || !missing.is_empty() {
+            guard::keep(&state.links, &mut want, add_only);
         }
         let (links, failed) = {
             let have = std::mem::take(&mut state.links);

@@ -394,6 +394,9 @@ pub struct Rib {
     /// kernel keeps its own `linkdown` on-link route; installing over it is
     /// the #139 EEXIST). Set by `reconcile::resync`.
     pub connected_down: HashSet<IpNet>,
+    /// The `Connected` prefixes were read once: without them no guarded peer
+    /// has a link yet (#2072).
+    connected_known: bool,
     /// Each OSPF owner's own routes and SPF costs (#1277). `entries` holds one
     /// derived `Ospf` candidate per prefix, the best across owners
     /// (`refresh_ospf`), so the rest of the table never sees owners.
@@ -537,7 +540,11 @@ impl Rib {
             prefixes.extend(old.prefixes.into_iter().filter(kept));
             next_hops.extend(old.next_hops.into_iter().filter(kept));
             for o in old.guards {
-                match guards.iter_mut().find(|g| g.peer == o.peer) {
+                // On another link it is another neighbour, or a link that is gone.
+                let same = |g: &&mut nos_proto::LabelGuard| {
+                    (g.peer, g.interface_id) == (o.peer, o.interface_id)
+                };
+                match guards.iter_mut().find(same) {
                     Some(g) => g.labels.extend(o.labels),
                     None => guards.push(o),
                 }
@@ -642,15 +649,26 @@ impl Rib {
             .map_or_else(Vec::new, |m| m.failed.clone())
     }
 
-    /// Whether the last `set_bgp_mpls` was partial: a predecessor's labels
-    /// still pass the guards.
-    pub fn bgp_mpls_partial(&self) -> bool {
-        self.bgp_mpls.as_ref().is_some_and(|m| m.partial)
+    /// Whether the guards in the kernel may only be added to: the last
+    /// `set_bgp_mpls` was partial, or the connected prefixes are not known.
+    pub fn guards_add_only(&self) -> bool {
+        !self.connected_known || self.bgp_mpls.as_ref().is_some_and(|m| m.partial)
+    }
+
+    /// Whether `peer` is on a connected prefix whose link is down.
+    fn link_down(&self, peer: IpAddr) -> bool {
+        self.connected_down.iter().any(|p| p.contains(&peer))
+    }
+
+    /// Whether `link` is down: a guard that cannot be placed now is no
+    /// failure, the resync at link up places it.
+    pub fn guard_link_down(&self, link: &GuardLink) -> bool {
+        matches!(link, GuardLink::Peer(p) if self.link_down(*p))
     }
 
     /// The label guards per link (#2072); `None` before `nos-bgpd` pushed.
-    /// Only a peer on a connected prefix has a link of its own; any other is
-    /// multihop.
+    /// Only a peer on a connected prefix has a link of its own, up or down;
+    /// any other is multihop.
     pub fn label_guards(&mut self) -> Option<BTreeMap<GuardLink, BTreeSet<u32>>> {
         let mut m = self.bgp_mpls.take()?;
         let mut out: BTreeMap<GuardLink, BTreeSet<u32>> = BTreeMap::new();
@@ -659,7 +677,7 @@ impl Rib {
                 GuardLink::Ifindex(i)
             } else {
                 let connected = |(_, c): (_, &RibEntry)| c.source == RouteSource::Connected;
-                if self.cover(g.peer).is_some_and(connected) {
+                if self.cover(g.peer).is_some_and(connected) || self.link_down(g.peer) {
                     m.on_link.insert(g.peer);
                 }
                 if !m.on_link.contains(&g.peer) {
@@ -674,16 +692,34 @@ impl Rib {
     }
 
     /// The peers whose guard is one of `links`; also those no route reaches
-    /// now, for which nothing can be said.
+    /// now, for which nothing can be said. An entry kept from before a partial
+    /// push (after the pushed ones) says nothing about its peer now.
     pub fn unguarded(&self, links: &[GuardLink]) -> Vec<IpAddr> {
         let guards = self.bgp_mpls.iter().flat_map(|m| &m.guards);
+        let mut seen = HashSet::new();
         guards
+            .filter(|g| seen.insert(g.peer))
             .filter(|g| match g.interface_id {
                 Some(i) => links.contains(&GuardLink::Ifindex(i)),
-                None => links.contains(&GuardLink::Peer(g.peer)) || self.cover(g.peer).is_none(),
+                None => {
+                    !self.connected_known
+                        || links.contains(&GuardLink::Peer(g.peer))
+                        || !self.routed(g.peer)
+                }
             })
             .map(|g| g.peer)
             .collect()
+    }
+
+    /// Whether a route of any source covers `addr`: also a BGP one, the way to
+    /// a multihop peer in option C, which `cover` leaves out.
+    fn routed(&self, addr: IpAddr) -> bool {
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        (0..=max).any(|len| {
+            let net = IpNet::new(addr, len).map(|n| n.trunc());
+            let found = net.ok().and_then(|n| self.entries.get(&n));
+            found.is_some_and(|c| c.iter().any(|e| !e.is_discard()))
+        })
     }
 
     /// Every ILM entry of the table by label: the fixed ones, then each owner
@@ -1054,6 +1090,7 @@ impl Rib {
     ) {
         debug_assert_ne!(source, RouteSource::Ospf, "use replace_igp");
         debug_assert_ne!(source, RouteSource::Isis, "use replace_igp");
+        self.connected_known |= source == RouteSource::Connected;
         // A removed prefix is not `touch`ed below: count the change here.
         self.generation = self.generation.wrapping_add(1);
         for candidates in self.entries.values_mut() {

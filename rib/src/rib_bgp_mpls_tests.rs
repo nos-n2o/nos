@@ -143,7 +143,7 @@ fn a_partial_set_adds_and_updates_and_removes_nothing() {
         vec![guard("10.0.1.9", &[100_000]), guard("10.0.1.8", &[100_001])],
         false,
     );
-    assert!(!rib.bgp_mpls_partial());
+    assert!(!rib.guards_add_only());
     let _ = rib.set_bgp_mpls(
         "r1".into(),
         vec![ilm(100_000, "10.0.1.9", &[80])],
@@ -151,7 +151,7 @@ fn a_partial_set_adds_and_updates_and_removes_nothing() {
         vec![guard("10.0.1.9", &[100_002])],
         true,
     );
-    assert!(rib.bgp_mpls_partial());
+    assert!(rib.guards_add_only());
     assert_eq!(labels(&rib), [100_000, 100_001, 100_002]);
     assert_eq!(rib.ilm_routes()[0], ilm(100_000, "10.0.1.9", &[80]));
     assert_eq!(
@@ -311,6 +311,77 @@ fn guards_are_per_link_and_survive_a_link_down() {
     // The peer is not one of ours any more.
     let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![], false);
     assert_eq!(rib.label_guards(), Some(BTreeMap::new()));
+}
+
+/// A restarted `nos-ribd` has no memory of the link: the connected prefix that
+/// is down names the peer, not the default route that covers it.
+#[test]
+fn a_peer_behind_a_down_link_is_guarded_after_a_restart() {
+    let guard = LabelGuard {
+        peer: ip("10.0.1.9"),
+        interface_id: None,
+        labels: vec![100_000],
+    };
+    let link = GuardLink::Peer(guard.peer);
+    let mut rib = Rib::new();
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![guard], false);
+    igp(&mut rib, "0.0.0.0/0", vec![hop("10.0.2.2", &[])]);
+    assert!(rib.guards_add_only(), "no connected prefix is known yet");
+    assert_eq!(rib.unguarded(&[]), [ip("10.0.1.9")]);
+    rib.replace_source(RouteSource::Connected, []);
+    rib.connected_down.insert("10.0.1.0/24".parse().unwrap());
+    assert!(!rib.guards_add_only());
+    let guards = rib.label_guards().unwrap();
+    assert_eq!(guards.keys().collect::<Vec<_>>(), [&link]);
+    assert!(rib.guard_link_down(&link));
+    assert!(!rib.guard_link_down(&GuardLink::Ifindex(7)));
+    assert_eq!(rib.unguarded(&[link]), [ip("10.0.1.9")]);
+}
+
+/// Option C: only a labeled BGP route covers the multihop peer, and it has no
+/// link to guard.
+#[test]
+fn a_multihop_peer_behind_a_bgp_route_needs_no_guard() {
+    let mut rib = table();
+    let guard = LabelGuard {
+        peer: ip("198.51.100.9"),
+        interface_id: None,
+        labels: vec![3001],
+    };
+    let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![guard], false);
+    assert_eq!(rib.unguarded(&[]), [ip("198.51.100.9")], "no route at all");
+    rib.upsert(entry(
+        "198.51.100.9/32",
+        vec![hop("10.255.0.9", &[77])],
+        RouteSource::Bgp,
+    ));
+    assert_eq!(rib.unguarded(&[]), [] as [IpAddr; 0]);
+    assert!(rib.label_guards().unwrap().is_empty());
+}
+
+/// `fe80::1` on another link is not the same neighbour.
+#[test]
+fn a_partial_push_keeps_link_local_guards_apart() {
+    let mut rib = table();
+    let mut push = |ifindex, label, partial| {
+        let guard = LabelGuard {
+            peer: ip("fe80::1"),
+            interface_id: Some(ifindex),
+            labels: vec![label],
+        };
+        let _ = rib.set_bgp_mpls("r1".into(), vec![], vec![], vec![guard], partial);
+    };
+    push(7, 100_000, false);
+    push(8, 100_001, true);
+    assert_eq!(
+        rib.label_guards().unwrap(),
+        BTreeMap::from([
+            (GuardLink::Ifindex(7), BTreeSet::from([100_000])),
+            (GuardLink::Ifindex(8), BTreeSet::from([100_001])),
+        ])
+    );
+    assert_eq!(rib.unguarded(&[GuardLink::Ifindex(7)]), [] as [IpAddr; 0]);
+    assert_eq!(rib.unguarded(&[GuardLink::Ifindex(8)]), [ip("fe80::1")]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Storm control (#1778), port mirroring (#1777) and sFlow sampling (#1800)
 //! as chain-0 filters (pure): prio 4 mirrors a device's frames, prios 5 to 7
 //! police broadcast and multicast, prio 8 samples to psample. Chain 0 is
-//! shared with the ACL entry (prio 100), flowspec (10 to 99), `nos-interfaced`
+//! shared with the ACL entry (prio 100), flowspec (10 to 97), the label guard of `nos-ribd` (98, 99), `nos-interfaced`
 //! (1, 3): the priorities here are free.
 
 use nos_tc::{
