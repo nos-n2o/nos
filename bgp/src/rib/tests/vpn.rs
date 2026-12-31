@@ -806,6 +806,7 @@ const LOCAL: &str = "10.0.0.254"; // every `reg` session's own address
 
 fn export(p: &str, label: u32) -> nos_proto::VpnPrefix {
     nos_proto::VpnPrefix {
+        attrs: None,
         srv6: None,
         rd: RD_RED,
         prefix: prefix(p),
@@ -871,6 +872,7 @@ fn a_label_change_reannounces_a_remove_withdraws_and_tables_are_isolated() {
     let (mut rib, mut rx) = setup();
     rib.apply_vpn_prefixes("red", full(vec![export(P, 1000)]));
     let other = nos_proto::VpnPrefix {
+        attrs: None,
         rd: RD2,
         ..export("10.30.0.0/24", 1001)
     };

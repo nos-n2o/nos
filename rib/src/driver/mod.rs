@@ -1,13 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
 use async_trait::async_trait;
-use nos_proto::{IlmRoute, IpNet};
+use nos_proto::{IlmRoute, IpNet, LabelKey};
 use thiserror::Error;
 
 use crate::evpn::{L3Vni, Mac};
 use crate::rib::RibEntry;
 
+pub mod guard;
 pub mod linux;
 pub mod mpls;
 pub mod nexthop_groups;
@@ -22,6 +23,14 @@ pub use noop::NoopRibDriver;
 
 /// `RibDriver::installed_check`'s answer: is this winner in the kernel?
 pub type InstalledCheck<'a> = Box<dyn Fn(&RibEntry) -> bool + Send + Sync + 'a>;
+
+/// Where a label guard sits (#2072): the link toward a directly connected
+/// peer, or one by ifindex (a link-local peer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum GuardLink {
+    Peer(IpAddr),
+    Ifindex(u32),
+}
 
 /// Errors from applying `Rib` state to a real (or simulated) OS backend.
 /// Never fatal to the daemon — every call site logs and keeps running, the
@@ -180,27 +189,49 @@ pub trait RibDriver: Send + Sync {
         Ok(())
     }
 
-    /// The label of each of `prefixes` that BGP `instance` re-advertises as
-    /// labeled unicast (#1819), allocated once and kept. The default keeps
-    /// them in memory only (the noop and test drivers).
+    /// The label of each of `keys` that BGP `instance` re-advertises (#1819,
+    /// #2072), clear of `reserved`. The default keeps them in memory only
+    /// (the noop and test drivers) and never releases one.
     async fn bgp_labels(
         &self,
         instance: &str,
-        prefixes: &[IpNet],
+        keys: &[LabelKey],
+        _reserved: &HashSet<u32>,
     ) -> Result<Vec<u32>, DriverError> {
-        static MEM: std::sync::Mutex<Option<HashMap<(String, IpNet), u32>>> =
+        static MEM: std::sync::Mutex<Option<HashMap<(String, LabelKey), u32>>> =
             std::sync::Mutex::new(None);
         let mut guard = MEM
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mem = guard.get_or_insert_with(HashMap::new);
-        Ok(prefixes
+        Ok(keys
             .iter()
-            .map(|p| {
+            .map(|k| {
                 let next = table_registry::BGP_LABEL_BASE + u32::try_from(mem.len()).unwrap_or(0);
-                *mem.entry((instance.to_string(), *p)).or_insert(next)
+                *mem.entry((instance.to_string(), k.clone())).or_insert(next)
             })
             .collect())
+    }
+
+    /// Releases the VPN next hop labels of `instance` not in `keep` (#2072).
+    async fn release_bgp_labels(
+        &self,
+        _instance: &str,
+        _keep: &HashSet<u32>,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    /// The label guard (#2072): on the link each of `guards` names, incoming
+    /// MPLS passes with a label of that link only; a link guarded before and
+    /// not named any more is opened. `Err` names what is not in place, so the
+    /// caller must not let those labels out. The default builds nothing.
+    async fn sync_guards(
+        &self,
+        _table_name: &str,
+        _guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+    ) -> Result<(), (Vec<GuardLink>, DriverError)> {
+        Ok(())
     }
 
     /// Segment routing (#1165): converges this table's `AF_MPLS` ILM entries
@@ -211,9 +242,15 @@ pub trait RibDriver: Send + Sync {
     /// A failed delete or replace keeps its record, so the next call retries.
     /// An entry whose next hop has no egress interface yet is deferred to the
     /// next call. `Err` for a
-    /// label the kernel would refuse (`mpls::check_ilm`). The default builds
-    /// nothing.
-    async fn sync_ilm(&self, _table_name: &str, _routes: &[IlmRoute]) -> Result<(), DriverError> {
+    /// label the kernel would refuse (`mpls::check_ilm`). `failed` gets the
+    /// label of each entry that is not in the kernel afterwards; an `Err`
+    /// that adds none means all of them. The default builds nothing.
+    async fn sync_ilm(
+        &self,
+        _table_name: &str,
+        _routes: &[IlmRoute],
+        _failed: &mut Vec<u32>,
+    ) -> Result<(), DriverError> {
         Ok(())
     }
 }

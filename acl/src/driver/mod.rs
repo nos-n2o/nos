@@ -516,6 +516,23 @@ mod tests {
     use super::*;
     use crate::compile::compile;
 
+    /// The start sweep only sees our band: never `nos-ribd`'s label guard.
+    #[test]
+    fn the_flowspec_sweep_leaves_the_label_guard() {
+        let row = |prio| FilterStats {
+            chain: 0,
+            prio,
+            handle: 1,
+            action: "gact".into(),
+            cookie: Vec::new(),
+            packets: 0,
+            bytes: 0,
+            index: 0,
+        };
+        let rows: Vec<_> = [9, 10, 97, 98, 99, 100].map(row).into();
+        assert_eq!(flowspec_prios_from(&rows), [10, 97]);
+    }
+
     #[test]
     fn flowspec_filters_share_a_priority_and_count_once() {
         let rule = Lowered {

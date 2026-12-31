@@ -343,6 +343,7 @@ fn an_srv6_service_is_steered_by_the_locator_of_its_sid() {
         colors: vec![color(100)],
         srv6_sid: Some(sid),
         next_hop: Some(ip("192.0.2.4")),
+        vpn: false,
     };
     let carrier = "fc00:0:3:4:4:e064::".parse().unwrap();
     let r = rib.resolve(&q).unwrap();

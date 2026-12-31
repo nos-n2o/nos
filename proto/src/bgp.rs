@@ -607,6 +607,11 @@ pub struct VpnRouteSummary {
     #[serde(default)]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub srv6_sid: Option<std::net::Ipv6Addr>,
+    /// The label of ours that stands for the path's next hop and labels
+    /// toward a `vpn-next-hop-self` peer (#2072); `None` when no such peer
+    /// needs one.
+    #[serde(default)]
+    pub local_label: Option<u32>,
 }
 
 /// One RFC 8277 labeled-unicast path, for `show bgp ipv4|ipv6 labeled-unicast`.
@@ -887,6 +892,48 @@ pub struct RedistributedRoute {
     /// BGP wire. Appended: postcard is positional.
     #[serde(default)]
     pub tag: Option<u32>,
+    /// The path attributes of a route taken from the VPN (`redistribute from
+    /// vpn`, #2072); `None` for every other source.
+    #[serde(default)]
+    pub attrs: Option<Box<VpnAttrs>>,
+}
+
+/// The path attributes of a CE's route that cross the VPN between two VRFs
+/// (RFC 4364 section 4.3.2, #2072): from the VRF's `nos-bgpd` over
+/// `nos-ribd` to the underlay one, and back at the other PE. Not carried:
+/// `LOCAL_PREF`, `ONLY_TO_CUSTOMER` and unrecognized attributes.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct VpnAttrs {
+    /// The `AS_PATH`: (wire segment type, ASNs) per segment.
+    pub as_path: Vec<(u8, Vec<u32>)>,
+    /// The wire value of `ORIGIN`.
+    pub origin: u8,
+    /// `MULTI_EXIT_DISC`.
+    pub med: Option<u32>,
+    /// RFC 1997 communities.
+    pub communities: Vec<u32>,
+    /// RFC 8092 large communities.
+    pub large_communities: Vec<(u32, u32, u32)>,
+    /// RFC 4360 extended communities without the Route Targets: those are
+    /// the VRF's to set, never the CE's.
+    pub ext_communities: Vec<u64>,
+}
+
+impl VpnAttrs {
+    /// Frame budget weight: one per 128 encoded bytes, at most.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let asns: usize = self.as_path.iter().map(|(_, a)| a.len() + 2).sum();
+        let words = asns + self.communities.len() + 3 * self.large_communities.len();
+        (16 + 5 * words + 10 * self.ext_communities.len()).div_ceil(128)
+    }
+}
+
+/// [`VpnAttrs::weight`] of an optional set.
+pub(crate) fn attrs_weight(attrs: Option<&VpnAttrs>) -> usize {
+    attrs.map_or(0, VpnAttrs::weight)
 }
 
 /// Sent by `nos-ribd` to `nos-bgpd` over a persistent, long-lived
@@ -908,7 +955,7 @@ pub enum RedistributeUpdate {
 
 /// Routes per `RedistributeUpdate` frame. A route encodes to at most ~40 B
 /// (IPv6 prefix and gateway), so a chunk stays near 2.6 MiB, well under the
-/// 16 MiB `MAX_FRAME` (pinned by a test).
+/// 16 MiB `MAX_FRAME` (pinned by a test). `VpnAttrs` weigh one per 128 B.
 pub const REDISTRIBUTE_CHUNK: usize = 65536;
 
 /// The budget [`RedistributeUpdate::split`] uses: [`REDISTRIBUTE_CHUNK`], or
@@ -941,7 +988,8 @@ impl RedistributeUpdate {
         let Self::Full(routes) = self else {
             return vec![self];
         };
-        let (parts, last) = crate::chunk::split_full(routes, chunk, |_| 1);
+        let (parts, last) =
+            crate::chunk::split_full(routes, chunk, |r| 1 + attrs_weight(r.attrs.as_deref()));
         let mut out: Vec<_> = parts.into_iter().map(Self::FullPart).collect();
         out.push(Self::Full(last));
         out
@@ -985,6 +1033,8 @@ pub struct VpnPrefix {
     /// The VRF's `SRv6` service SID (RFC 9252, #1862), sent in the BGP
     /// Prefix-SID attribute; `labels` then holds implicit null.
     pub srv6: Option<crate::Srv6Sid>,
+    /// The CE's path attributes, for a route the VRF learned by BGP (#2072).
+    pub attrs: Option<Box<VpnAttrs>>,
 }
 
 /// `RedistributeVpnPrefixes`' payload: `Full` on connect, then `Add`/`Remove`.
@@ -1639,6 +1689,7 @@ mod tests {
             )
         };
         RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix,
             gateway,
@@ -1654,6 +1705,30 @@ mod tests {
         assert_eq!(ReevalFamily::Ipv4Unicast.to_string(), "ipv4-unicast");
         assert_eq!(ReevalFamily::Vpnv6.to_string(), "vpnv6");
         assert!(ReevalFamily::Ipv4Unicast < ReevalFamily::Ipv6Unicast);
+    }
+
+    #[test]
+    fn vpn_attrs_weigh_in_a_redistribute_frame_and_round_trip() {
+        let attrs = VpnAttrs {
+            as_path: vec![(2, vec![65010; 40])],
+            origin: 2,
+            med: Some(7),
+            communities: vec![1; 8],
+            large_communities: vec![(1, 2, 3)],
+            ext_communities: vec![0x0003_fde8_0000_004d; 4],
+        };
+        assert_eq!(attrs.weight(), 3);
+        assert_eq!(VpnAttrs::default().weight(), 1);
+        let mut r = route(1);
+        r.attrs = Some(Box::new(attrs));
+        let bytes = postcard::to_allocvec(&r).unwrap();
+        assert!(bytes.len() <= 4 * 128);
+        assert_eq!(
+            postcard::from_bytes::<RedistributedRoute>(&bytes).unwrap(),
+            r
+        );
+        let frames = RedistributeUpdate::Full(vec![r; 10]).split_with(8);
+        assert_eq!(frames.len(), 5, "two routes of weight 4 per frame");
     }
 
     #[test]
@@ -1715,6 +1790,7 @@ mod tests {
 
     fn vpn(i: u8, rts: usize) -> VpnPrefix {
         VpnPrefix {
+            attrs: None,
             srv6: None,
             rd: [0, 0, 0, 0, 0, 0, 0, 1],
             prefix: IpNet::new(IpAddr::from([10, i, 0, 0]), 24).unwrap(),
@@ -1800,6 +1876,7 @@ mod tests {
     )]
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let worst = RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: IpNet::new(IpAddr::from(Ipv6Addr::from(u128::MAX)), 128).unwrap(),
             gateway: IpAddr::from(Ipv6Addr::from(u128::MAX)),

@@ -128,14 +128,15 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         | RibRequest::PushVpnRoutes(_)
         | RibRequest::PushSrPolicies { .. }
         | RibRequest::AllocateBgpLabels { .. }
+        | RibRequest::PushBgpMpls { .. }
         | RibRequest::BgpRouteCount => role == Role::Bgpd,
         // `nos-ospfv3d` shares the OSPF route source: its SPF results are
         // pushed with the same request.
         RibRequest::PushOspfRoutes { .. } => matches!(role, Role::Ospfd | Role::Ospfv3d),
-        // The ILM set of segment routing (#1165, #1968): every SR-capable IGP;
-        // labeled-unicast BGP (#1819) pushes its swap/pop entries here too.
+        // The ILM set of segment routing (#1165, #1968): every SR-capable IGP
+        // (`nos-bgpd` has `PushBgpMpls`).
         RibRequest::PushMplsRoutes { .. } => {
-            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
+            matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd)
         }
         // IS-IS routes: only `nos-isisd` (instance = identity name).
         RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
@@ -178,6 +179,7 @@ async fn handle_connection(stream: nos_pki::Stream, role: Role, name: String, ct
                 RibRequest::PushOspfRoutes { instance, .. }
                 | RibRequest::PushMplsRoutes { instance, .. }
                 | RibRequest::AllocateBgpLabels { instance, .. }
+                | RibRequest::PushBgpMpls { instance, .. }
                 | RibRequest::PushIsisRoutes { instance, .. },
             ) if instance != name => {
                 // A daemon pushes only as itself (identity `nos://ospfd/<name>`,
@@ -628,15 +630,23 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         }
         RibRequest::GetEvpnIrb => Some(RibEvent::EvpnIrb(ctx.rib.read().await.evpn.irb())),
         RibRequest::AllocateBgpLabels { instance, keys } => {
-            let prefixes: Vec<_> = keys.iter().map(|k| k.prefix).collect();
-            Some(match ctx.driver.bgp_labels(&instance, &prefixes).await {
-                Ok(labels) => RibEvent::BgpLabels(keys.into_iter().zip(labels).collect()),
-                Err(e) => {
-                    error!(table = %ctx.table, instance = %instance, error = %e, "bgp label allocation failed");
-                    RibEvent::Error(format!("bgp label allocation failed: {e}"))
-                }
-            })
+            let reserved = ctx.rib.read().await.bgp_reserved.clone();
+            Some(
+                match ctx.driver.bgp_labels(&instance, &keys, &reserved).await {
+                    Ok(labels) => RibEvent::BgpLabels(keys.into_iter().zip(labels).collect()),
+                    Err(e) => {
+                        error!(table = %ctx.table, instance = %instance, error = %e, "bgp label allocation failed");
+                        RibEvent::Error(format!("bgp label allocation failed: {e}"))
+                    }
+                },
+            )
         }
+        RibRequest::PushBgpMpls {
+            instance,
+            prefixes,
+            next_hops,
+            guards,
+        } => Some(push_bgp_mpls(ctx, instance, prefixes, next_hops, guards).await),
         RibRequest::PushVpnRoutes(updates) => {
             apply_vpn_route_update(ctx, updates).await;
             None
@@ -655,6 +665,72 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         // Taken by `handle_connection` (a stream, not a reply).
         RibRequest::SubscribeBest | RibRequest::SubscribeRouteChanges => None,
     }
+}
+
+/// `PushBgpMpls` (#2072): the guards and the ILM entries go to the kernel,
+/// then the answer says what is not there. No verdict while the startup hold
+/// runs and something is missing: the IGP may not have pushed yet, and a
+/// "failed" would make `nos-bgpd` withdraw what still works.
+async fn push_bgp_mpls(
+    ctx: &Context,
+    instance: String,
+    prefixes: Vec<nos_proto::IlmRoute>,
+    next_hops: Vec<nos_proto::IlmRoute>,
+    guards: Vec<nos_proto::LabelGuard>,
+) -> RibEvent {
+    let keep: std::collections::HashSet<u32> = next_hops.iter().map(|r| r.label).collect();
+    let mine: std::collections::HashSet<u32> = prefixes
+        .iter()
+        .map(|r| r.label)
+        .chain(keep.iter().copied())
+        .collect();
+    let gate = ctx.kernel.lock().await;
+    let deltas = {
+        let mut g = ctx.rib.write().await;
+        g.set_bgp_mpls(instance.clone(), prefixes, next_hops, guards)
+    };
+    // Synced here for the answer.
+    let _ = ctx.rib.write().await.take_ilm_moved();
+    let (mut failed, open) = crate::reconcile::sync_ilm(
+        &ctx.table,
+        &ctx.rib,
+        &ctx.kernel,
+        &gate,
+        ctx.driver.as_ref(),
+    )
+    .await;
+    apply_sr(ctx, &gate, deltas, false).await;
+    let unguarded = {
+        let g = ctx.rib.read().await;
+        failed.extend(g.bgp_mpls_failed());
+        g.unguarded(&open)
+    };
+    failed.retain(|l| mine.contains(l));
+    failed.sort_unstable();
+    failed.dedup();
+    if ctx.kernel.source_done(&gate, &Pending::BgpMpls) {
+        release_hold(ctx, &gate).await;
+    }
+    if !(failed.is_empty() && unguarded.is_empty()) && ctx.kernel.holding() {
+        return RibEvent::Error("bgp mpls entries not settled yet: startup hold".into());
+    }
+    if let Err(e) = ctx.driver.release_bgp_labels(&instance, &keep).await {
+        warn!(table = %ctx.table, instance = %instance, error = %e, "bgp label release failed");
+    }
+    RibEvent::BgpMpls { failed, unguarded }
+}
+
+/// Every producer pushed again: the startup hold ends.
+async fn release_hold(ctx: &Context, gate: &GateGuard<'_>) {
+    ctx.kernel
+        .release_hold(
+            &ctx.table,
+            &ctx.rib,
+            gate,
+            ctx.driver.as_ref(),
+            "all sources re-pushed",
+        )
+        .await;
 }
 
 /// Applies the winners the SR policies moved, then the policies' own state.
@@ -736,9 +812,16 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
     let mut guard = ctx.rib.write().await;
     let mut deltas: HashMap<IpNet, Option<RibEntry>> = HashMap::new();
     let mut full_replace = false;
+    if guard.vpn_redistribute {
+        ctx.kernel.mark_igp_pushed();
+    }
     for update in updates {
         let (prefix, change) = match update {
             VpnRouteUpdate::Full(routes) => {
+                guard.vpn_attrs = routes
+                    .iter()
+                    .filter_map(|r| Some((r.prefix, r.attrs.clone()?)))
+                    .collect();
                 guard.vpn_info = routes.iter().map(|r| (r.prefix, vpn_info(r))).collect();
                 guard.vpn_sr = routes
                     .iter()
@@ -749,7 +832,11 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
                 full_replace = true;
                 continue;
             }
-            VpnRouteUpdate::Add(r) => {
+            VpnRouteUpdate::Add(mut r) => {
+                match r.attrs.take() {
+                    Some(a) => guard.vpn_attrs.insert(r.prefix, a),
+                    None => guard.vpn_attrs.remove(&r.prefix),
+                };
                 guard.vpn_info.insert(r.prefix, vpn_info(&r));
                 if r.sr_policy.is_empty() {
                     guard.vpn_sr.remove(&r.prefix);
@@ -761,6 +848,7 @@ async fn apply_vpn_route_update(ctx: &Context, updates: Vec<VpnRouteUpdate>) {
             VpnRouteUpdate::Remove(prefix) => {
                 guard.vpn_info.remove(&prefix);
                 guard.vpn_sr.remove(&prefix);
+                guard.vpn_attrs.remove(&prefix);
                 (prefix, guard.remove_and_diff(&prefix, RouteSource::Vpn))
             }
             // Staged by `FullStaging::absorb` before dispatch.
@@ -903,9 +991,19 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
     let mut deltas: HashMap<IpNet, Option<RibEntry>> = HashMap::new();
     let mut full_replace = false;
 
+    // The export of a VRF reads its BGP routes and their attributes (#2072).
+    // ponytail: a whole resync, debounced; a per-prefix export if a VRF with
+    // a very large table churns.
+    if guard.vpn_label.is_some() {
+        ctx.kernel.mark_igp_pushed();
+    }
     for update in updates {
         match update {
             BgpRouteUpdate::Full(routes) => {
+                guard.bgp_attrs = routes
+                    .iter()
+                    .filter_map(|r| Some((r.prefix, r.attrs.clone()?)))
+                    .collect();
                 guard.set_bgp_metrics(
                     routes
                         .iter()
@@ -915,8 +1013,12 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
                 guard.replace_source(RouteSource::Bgp, routes.into_iter().map(bgp_entry));
                 full_replace = true;
             }
-            BgpRouteUpdate::Add(r) => {
+            BgpRouteUpdate::Add(mut r) => {
                 let prefix = r.prefix;
+                match r.attrs.take() {
+                    Some(a) => guard.bgp_attrs.insert(prefix, a),
+                    None => guard.bgp_attrs.remove(&prefix),
+                };
                 guard.set_bgp_metric(prefix, r.metric);
                 match guard.upsert_and_diff(bgp_entry(r)) {
                     BestPathChange::Unchanged => {}
@@ -931,6 +1033,7 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
             // Staged by `FullStaging::absorb` before dispatch.
             BgpRouteUpdate::FullPart(_) => {}
             BgpRouteUpdate::Remove(prefix) => {
+                guard.bgp_attrs.remove(&prefix);
                 guard.set_bgp_metric(prefix, None);
                 match guard.remove_and_diff(&prefix, RouteSource::Bgp) {
                     BestPathChange::Unchanged => {}
@@ -945,6 +1048,8 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
         }
     }
 
+    // A VPN label may resolve through a labeled route of this push (#2072).
+    guard.refresh_bgp_mpls();
     if full_replace {
         let routes = guard.best_routes_for_kernel();
         drop(guard);
@@ -953,6 +1058,8 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
             error!(table = %ctx.table, error = %e, evt = "rib-kernel-apply-failed", "failed to apply bgp-pushed routes to kernel");
             ctx.kernel.mark_dirty();
         }
+        // `nos-bgpd` resolves its VPN next hops again (#2072).
+        ctx.kernel.changed(Vec::new());
         if ctx
             .kernel
             .source_done(&gate, &Pending::Source(RouteSource::Bgp))
@@ -983,6 +1090,7 @@ async fn apply_bgp_route_update(ctx: &Context, updates: Vec<BgpRouteUpdate>) {
             .await;
         }
     }
+    sr_changed(ctx, &gate, false).await;
 }
 
 /// Applies one batch of OSPF-pushed route updates to the shared `Rib` — the
@@ -1559,9 +1667,7 @@ mod authz_tests {
         };
         let ask = |p: &str| RibRequest::AllocateBgpLabels {
             instance: "bgp-test-1819".into(),
-            keys: vec![LabelKey {
-                prefix: p.parse().unwrap(),
-            }],
+            keys: vec![LabelKey::Prefix(p.parse().unwrap())],
         };
         let Some(RibEvent::BgpLabels(a)) = dispatch(&ctx, IgpFamily::Bgp, ask("10.0.0.0/8")).await
         else {
@@ -1582,8 +1688,213 @@ mod authz_tests {
             }],
         };
         dispatch(&ctx, IgpFamily::Ospf, push(16001)).await;
-        dispatch(&ctx, IgpFamily::Bgp, push(100_001)).await;
-        assert_eq!(driver.ilm_routes("rt1").len(), 2, "two owners");
+        let hop = |gw: &str| nos_proto::NextHop {
+            gateway: gw.parse().unwrap(),
+            interface_id: None,
+            labels: vec![1000],
+            weight: None,
+        };
+        let entry = |label, gw: &str| IlmRoute {
+            label,
+            hops: vec![hop(gw)],
+            sid: None,
+        };
+        let bgp = |guards| RibRequest::PushBgpMpls {
+            instance: "o1".into(),
+            prefixes: vec![entry(100_001, "fe80::1"), entry(16001, "fe80::1")],
+            next_hops: vec![entry(100_002, "10.0.0.9")],
+            guards,
+        };
+        let guard = |peer: &str, interface_id| nos_proto::LabelGuard {
+            peer: peer.parse().unwrap(),
+            interface_id,
+            labels: vec![100_001],
+        };
+        let guards = vec![guard("fe80::1", Some(4)), guard("10.0.0.9", None)];
+        let answer = |e: Option<RibEvent>| match e {
+            Some(RibEvent::BgpMpls { failed, unguarded }) => (failed, unguarded),
+            _ => panic!("no answer"),
+        };
+        let (failed, unguarded) = answer(dispatch(&ctx, IgpFamily::Bgp, bgp(guards)).await);
+        assert_eq!(failed, [100_002], "no route to its next hop");
+        assert_eq!(unguarded, ["10.0.0.9".parse::<std::net::IpAddr>().unwrap()]);
+        let labels: Vec<u32> = driver.ilm_routes("rt1").iter().map(|r| r.label).collect();
+        assert_eq!(labels, [16001, 100_001], "two owners, the first claim wins");
+        let on = driver.guards("rt1").unwrap();
+        assert_eq!(
+            on.keys().collect::<Vec<_>>(),
+            [&crate::driver::GuardLink::Ifindex(4)]
+        );
+        // A route to the next hop: the entry follows without a new push.
+        let leaf = |gw: &str| {
+            OspfRouteUpdate::Add(nos_proto::OspfRoute {
+                prefix: "10.0.0.9/32".parse().unwrap(),
+                next_hops: vec![(gw.parse().unwrap(), Some(4))],
+                next_hop_labels: vec![vec![16009]],
+                metric: 1,
+                backup_next_hop: None,
+                backup_interface_id: None,
+                discard: false,
+                backup_tunnel: None,
+                backup_next_hop_labels: vec![],
+                class: Default::default(),
+                tag: None,
+            })
+        };
+        let push = RibRequest::PushOspfRoutes {
+            instance: "o1".into(),
+            updates: vec![leaf("10.0.0.2")],
+        };
+        dispatch(&ctx, IgpFamily::Ospf, push).await;
+        let last = driver.ilm_routes("rt1").pop().unwrap();
+        assert_eq!(
+            (last.label, &last.hops[0].labels[..]),
+            (100_002, &[16009, 1000][..])
+        );
+    }
+
+    /// A restarted `nos-ribd` whose IGP has not pushed yet gives no verdict,
+    /// and leaves a predecessor's guards alone before the push (#2072).
+    #[tokio::test]
+    async fn bgp_labels_have_no_verdict_under_the_startup_hold() {
+        struct Found(crate::NoopRibDriver);
+        #[async_trait::async_trait]
+        impl RibDriver for Found {
+            async fn apply(
+                &self,
+                t: &str,
+                r: &HashMap<IpNet, RibEntry>,
+            ) -> Result<(), crate::driver::DriverError> {
+                self.0.apply(t, r).await
+            }
+            async fn apply_delta(
+                &self,
+                t: &str,
+                c: &HashMap<IpNet, Option<RibEntry>>,
+            ) -> Result<(), crate::driver::DriverError> {
+                self.0.apply_delta(t, c).await
+            }
+            async fn teardown(&self, t: &str) -> Result<(), crate::driver::DriverError> {
+                self.0.teardown(t).await
+            }
+            async fn vrf_name(&self, t: &str) -> Option<String> {
+                self.0.vrf_name(t).await
+            }
+            async fn table_id(&self, t: &str) -> Option<u32> {
+                self.0.table_id(t).await
+            }
+            async fn has_nos_routes(&self, _: &str) -> bool {
+                true
+            }
+            async fn sync_guards(
+                &self,
+                t: &str,
+                g: &std::collections::BTreeMap<
+                    crate::driver::GuardLink,
+                    std::collections::BTreeSet<u32>,
+                >,
+            ) -> Result<(), (Vec<crate::driver::GuardLink>, crate::driver::DriverError)>
+            {
+                self.0.sync_guards(t, g).await
+            }
+        }
+        let driver = Arc::new(Found(crate::NoopRibDriver::default()));
+        let ctx = Context {
+            table: "rt1".into(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::new(KernelGate::default()),
+            driver: driver.clone(),
+        };
+        ctx.kernel.start_hold("rt1", driver.as_ref()).await;
+        let igp = RibRequest::PushMplsRoutes {
+            instance: "o1".into(),
+            routes: vec![],
+        };
+        dispatch(&ctx, IgpFamily::Ospf, igp).await;
+        assert_eq!(driver.0.guards("rt1"), None);
+        let push = |next_hops| RibRequest::PushBgpMpls {
+            instance: "b1".into(),
+            prefixes: vec![],
+            next_hops,
+            guards: vec![],
+        };
+        let lost = nos_proto::IlmRoute {
+            label: 100_000,
+            hops: vec![nos_proto::NextHop {
+                gateway: "10.0.0.9".parse().unwrap(),
+                interface_id: None,
+                labels: vec![1000],
+                weight: None,
+            }],
+            sid: None,
+        };
+        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![lost])).await;
+        assert!(matches!(got, Some(RibEvent::Error(_))));
+        assert!(driver.0.guards("rt1").unwrap().is_empty());
+        let got = dispatch(&ctx, IgpFamily::Bgp, push(vec![])).await;
+        assert!(
+            matches!(got, Some(RibEvent::BgpMpls { .. })),
+            "nothing missing"
+        );
+    }
+
+    /// #2072: the attributes of a CE's route reach the export and the
+    /// redistribution, and go with the route.
+    #[tokio::test]
+    async fn path_attributes_follow_the_route() {
+        let ctx = Context {
+            table: "rt1".into(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::new(KernelGate::default()),
+            driver: Arc::new(crate::NoopRibDriver::default()),
+        };
+        let attrs = Box::new(nos_proto::VpnAttrs {
+            med: Some(7),
+            ..nos_proto::VpnAttrs::default()
+        });
+        let p: IpNet = "10.1.0.0/24".parse().unwrap();
+        let bgp = |attrs| BgpRoute {
+            attrs,
+            next_hop_colors: vec![],
+            prefix: p,
+            next_hops: vec!["10.0.0.2".parse().unwrap()],
+            next_hop_weights: vec![],
+            interfaces: std::collections::BTreeMap::new(),
+            next_hop_labels: vec![],
+            tag: None,
+            ibgp: false,
+            backup_next_hop: None,
+            discard: false,
+            metric: None,
+        };
+        let vpn = |attrs| VpnRoute {
+            attrs,
+            prefix: p,
+            paths: vec![],
+            backup: None,
+            discard: false,
+            sr_policy: vec![],
+        };
+        for u in [
+            BgpRouteUpdate::Full(vec![bgp(Some(attrs.clone()))]),
+            BgpRouteUpdate::Add(bgp(Some(attrs.clone()))),
+        ] {
+            dispatch(&ctx, IgpFamily::Bgp, RibRequest::PushBgpRoutes(vec![u])).await;
+            assert_eq!(ctx.rib.read().await.bgp_attrs.get(&p), Some(&attrs));
+        }
+        for u in [
+            VpnRouteUpdate::Full(vec![vpn(Some(attrs.clone()))]),
+            VpnRouteUpdate::Add(vpn(Some(attrs.clone()))),
+        ] {
+            dispatch(&ctx, IgpFamily::Bgp, RibRequest::PushVpnRoutes(vec![u])).await;
+            assert_eq!(ctx.rib.read().await.vpn_attrs.get(&p), Some(&attrs));
+        }
+        let plain = RibRequest::PushBgpRoutes(vec![BgpRouteUpdate::Add(bgp(None))]);
+        dispatch(&ctx, IgpFamily::Bgp, plain).await;
+        let plain = RibRequest::PushVpnRoutes(vec![VpnRouteUpdate::Add(vpn(None))]);
+        dispatch(&ctx, IgpFamily::Bgp, plain).await;
+        let g = ctx.rib.read().await;
+        assert!(g.bgp_attrs.is_empty() && g.vpn_attrs.is_empty());
     }
 
     /// The ILM set reaches the driver merged, per owner, and a pushed
@@ -1735,6 +2046,7 @@ mod authz_tests {
     fn a_bgp_route_keeps_its_interfaces_and_labels() {
         let ll: std::net::IpAddr = "fe80::2".parse().unwrap();
         let e = bgp_entry(BgpRoute {
+            attrs: None,
             // Out of order, twice: sorted and merged per next hop.
             next_hop_colors: vec![vec![color(200), color(100), color(200)]],
             next_hop_weights: vec![1, 3],
@@ -1768,6 +2080,7 @@ mod authz_tests {
     #[test]
     fn a_bgp_discard_is_a_blackhole_and_an_ospf_one_is_not() {
         let b = bgp_entry(BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
@@ -1782,6 +2095,7 @@ mod authz_tests {
         });
         assert!(b.is_discard() && b.backup.is_none());
         let normal = bgp_entry(BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
@@ -1886,7 +2200,7 @@ mod authz_tests {
                         routes: vec![]
                     }
                 ),
-                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd | Role::Bgpd)
+                matches!(role, Role::Ospfd | Role::Ospfv3d | Role::Isisd)
             );
             assert_eq!(
                 allowed(
@@ -1894,6 +2208,18 @@ mod authz_tests {
                     &RibRequest::AllocateBgpLabels {
                         instance: String::new(),
                         keys: vec![]
+                    }
+                ),
+                role == Role::Bgpd
+            );
+            assert_eq!(
+                allowed(
+                    role,
+                    &RibRequest::PushBgpMpls {
+                        instance: String::new(),
+                        prefixes: vec![],
+                        next_hops: vec![],
+                        guards: vec![]
                     }
                 ),
                 role == Role::Bgpd
@@ -2078,6 +2404,7 @@ mod authz_tests {
         assert!(d.teardown("t").await.is_ok());
         assert_eq!((d.vrf_name("t").await, d.table_id("t").await), (None, None));
         let r = |p: &str| BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
@@ -2285,6 +2612,7 @@ mod authz_tests {
         };
         let (probe, ctx) = fresh().await;
         let bgp = BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
@@ -2397,6 +2725,7 @@ mod authz_tests {
 
     fn vpn_route(prefix: &str, label: u32) -> VpnRoute {
         VpnRoute {
+            attrs: None,
             prefix: prefix.parse().unwrap(),
             paths: vec![vpn_path("65001:1", label)],
             backup: None,
@@ -2455,6 +2784,7 @@ mod authz_tests {
             ..TableSegmentRouting::default()
         });
         let route = BgpRoute {
+            attrs: None,
             next_hop_colors: vec![vec![color(100)]],
             prefix: "10.100.0.0/24".parse().unwrap(),
             next_hops: vec![d],
@@ -2572,6 +2902,7 @@ mod authz_tests {
     #[test]
     fn a_multi_path_vpn_route_keeps_one_hop_per_path() {
         let r = VpnRoute {
+            attrs: None,
             prefix: "10.1.0.0/24".parse().unwrap(),
             paths: vec![vpn_path("65001:1", 100), vpn_path("65001:2", 200)],
             backup: None,

@@ -1485,6 +1485,10 @@ InterfaceL3Urpf,
     BgpInstanceLinkStateAs,
     /// `BgpPeerGroup.link_state_receive`
     BgpPeerGroupLinkStateReceive,
+    /// `BgpPeerGroup.vpn_next_hop_self`
+    BgpPeerGroupVpnNextHopSelf,
+    /// `BgpPeerGroup.site_of_origin`
+    BgpPeerGroupSiteOfOrigin,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

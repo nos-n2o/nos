@@ -135,7 +135,7 @@ edge-1(pbr)> set interface eth1 acl in STEER
 
 - `set interface eth1 flowspec` (a subinterface or port aggregate too) enforces the BGP flowspec rules of the instance that owns the device's routing table. The BGP side is in [BGP: Filter DDoS traffic with flowspec](bgp.md#filter-ddos-traffic-with-flowspec).
 - Flowspec rules run on ingress, before the ACL. A rule without the terminal bit jumps on to the ACL chain (chain 999).
-- At most 90 rules fit on one device (priority band 10 to 99).
+- At most 88 rules fit on one device (priority band 10 to 97).
 - The commit is refused for `flowspec` on a loopback, a port aggregate member, a switching-profile port, on a device and its untagged subinterface together, and on a device with no routing table or no BGP instance.
 - A rule that flower cannot express is not installed and logs `flowspec rule not applied`. Packet length, flow label and an IPv6 prefix offset are in this class. Other actions that the kernel path cannot do (for example `redirect` to an IP address) are shown as unsupported.
 - `traffic-rate` is policed on this path, with its own bucket per flowspec rule.

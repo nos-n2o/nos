@@ -1322,6 +1322,8 @@ mod tests {
                 orf_send: None,
                 aspa_reject_invalid: false,
                 link_state_receive: false,
+                vpn_next_hop_self: false,
+                site_of_origin: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1372,6 +1374,8 @@ mod tests {
                 orf_send: None,
                 aspa_reject_invalid: false,
                 link_state_receive: false,
+                vpn_next_hop_self: false,
+                site_of_origin: None,
                 add_path: None,
                 add_path_send_count: None,
                 role: None,
@@ -1434,6 +1438,8 @@ mod tests {
             orf_send: None,
             aspa_reject_invalid: false,
             link_state_receive: false,
+            vpn_next_hop_self: false,
+            site_of_origin: None,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1766,6 +1772,34 @@ mod tests {
             .address_families
             .push(fam);
         assert!(cfg.validate_with(&cfg).is_ok());
+    }
+
+    #[test]
+    fn vpn_next_hop_self_and_site_of_origin_are_checked() {
+        use crate::schema::AddressFamily::{Ipv4Unicast, Vpnv6Unicast};
+        let check = |af, rs, soo: Option<&str>| {
+            let mut inst = instance("r1", 65000);
+            let mut g = group_with_flags("pg1", 65001, false, rs);
+            g.vpn_next_hop_self = true;
+            g.site_of_origin = soo.map(Into::into);
+            g.address_families = vec![af];
+            inst.peer_groups = vec![g];
+            let cfg = config_with(vec![inst]);
+            cfg.validate_with(&cfg)
+                .map_err(|e| e.to_string())
+                .err()
+                .unwrap_or_default()
+        };
+        assert_eq!(check(Vpnv6Unicast, false, Some("65001:7")), "");
+        assert!(check(Ipv4Unicast, false, None).contains("needs the vpnv4"));
+        assert!(check(Vpnv6Unicast, true, None).contains("mutually exclusive"));
+        assert!(check(Vpnv6Unicast, false, Some("x")).contains("site-of-origin must be"));
+        // An old configuration has neither field.
+        let mut old = serde_json::to_value(group_with_flags("pg1", 65001, false, false)).unwrap();
+        let o = old.as_object_mut().unwrap();
+        assert!(o.remove("vpn_next_hop_self").is_some() && o.remove("site_of_origin").is_some());
+        let g: crate::schema::BgpPeerGroup = serde_json::from_value(old).unwrap();
+        assert!(!g.vpn_next_hop_self && g.site_of_origin.is_none());
     }
 
     #[test]

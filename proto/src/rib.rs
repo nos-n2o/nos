@@ -436,12 +436,18 @@ pub struct BgpRoute {
     /// policy (#2059); empty or shorter: none.
     #[serde(default)]
     pub next_hop_colors: Vec<Vec<crate::SrColor>>,
+    /// The best path's attributes, for the VPN export (#2072): set only by
+    /// the instance of a table with `vpn`.
+    #[serde(default)]
+    pub attrs: Option<Box<crate::VpnAttrs>>,
 }
 
 impl BgpRoute {
-    /// Frame budget weight: 1, plus one for every 256 colours.
+    /// Frame budget weight: 1, plus one for every 256 colours, plus the
+    /// attributes'.
     fn weight(&self) -> usize {
         1 + self.next_hop_colors.iter().map(Vec::len).sum::<usize>() / 256
+            + crate::bgp::attrs_weight(self.attrs.as_deref())
     }
 }
 
@@ -847,6 +853,8 @@ pub struct VpnRoute {
     pub discard: bool,
     /// The SR policies the paths are steered onto, by name.
     pub sr_policy: Vec<String>,
+    /// The best path's attributes, for `redistribute from vpn` (#2072).
+    pub attrs: Option<Box<crate::VpnAttrs>>,
 }
 
 /// `PushVpnRoutes`' payload: `Full` on connect, then `Add`/`Remove`, like
@@ -878,6 +886,7 @@ impl VpnRoute {
     fn weight(&self) -> usize {
         let path = |p: &VpnPath| 1 + p.hop.labels.len() / 32;
         1 + self.paths.iter().map(path).sum::<usize>()
+            + crate::bgp::attrs_weight(self.attrs.as_deref())
     }
 }
 
@@ -956,6 +965,10 @@ pub struct NextHopQuery {
     /// The BGP next hop when `address` is a SID and the path has a colour: a
     /// policy may name it as the endpoint too.
     pub next_hop: Option<IpAddr>,
+    /// A VPN next hop (#2072, RFC 4364 section 10 option c): the covering
+    /// route may also be a BGP one with a label (any BGP one for a SID),
+    /// whose own next hop resolves by the normal rule.
+    pub vpn: bool,
 }
 
 impl From<IpAddr> for NextHopQuery {
@@ -966,6 +979,7 @@ impl From<IpAddr> for NextHopQuery {
             colors: Vec::new(),
             srv6_sid: None,
             next_hop: None,
+            vpn: false,
         }
     }
 }
@@ -1096,9 +1110,10 @@ pub enum RibRequest {
         updates: Vec<IsisRouteUpdate>,
     },
     /// `nos-bgpd` only (#1819): allocate (or look up) one MPLS label per
-    /// labeled route this instance re-advertises; answered by
+    /// labeled route or VPN next hop this instance re-advertises; answered by
     /// `RibEvent::BgpLabels`. Labels are persisted and never reused while
-    /// the key exists. `instance` must equal the pusher's identity name.
+    /// the key exists: a prefix's stays, a next hop's goes with the first
+    /// `PushBgpMpls` that does not hold it. `instance` must equal the pusher's identity name.
     /// Appended (postcard indexes by position).
     AllocateBgpLabels {
         /// The BGP instance name.
@@ -1130,6 +1145,40 @@ pub enum RibRequest {
         /// The paths.
         paths: Vec<crate::BgpSrPath>,
     },
+    /// One-shot, `nos-bgpd` only (#2072): the complete ILM set of one BGP
+    /// instance (labeled unicast and VPN next-hop-self) and what each
+    /// directly connected eBGP peer may send, replacing the previous ones;
+    /// answered by `RibEvent::BgpMpls` once the kernel has them, or by
+    /// `Error` while `nos-ribd` cannot tell yet (its startup hold): the
+    /// pusher keeps what it had and sends the set again. The gateway of a hop
+    /// is the BGP next hop: `nos-ribd` resolves it and pushes the transport
+    /// labels above the hop's. `instance` must equal the pusher's identity
+    /// name. Appended.
+    PushBgpMpls {
+        /// The BGP instance name.
+        instance: String,
+        /// The ILM entries of labeled-unicast prefixes.
+        prefixes: Vec<IlmRoute>,
+        /// The ILM entries of VPN next hops, which may resolve through a
+        /// labeled BGP route (`NextHopQuery::vpn`). A `LabelKey::NextHop`
+        /// label absent here is released.
+        next_hops: Vec<IlmRoute>,
+        /// The label guards (RFC 4364 section 10 b, section 13.1).
+        guards: Vec<LabelGuard>,
+    },
+}
+
+/// The labels one directly connected eBGP peer was given: any other labeled
+/// packet that enters on its link is dropped (#2072).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LabelGuard {
+    /// The peer's address; only one on a connected prefix of the table (or
+    /// with an `interface_id`) has a link to guard.
+    pub peer: IpAddr,
+    /// The ifindex of a link-local `peer`.
+    pub interface_id: Option<u32>,
+    /// The labels it may use, sorted.
+    pub labels: Vec<u32>,
 }
 
 /// One best route a table offers for leaking (`RibRequest::SubscribeBest`).
@@ -1145,11 +1194,14 @@ pub struct BestRoute {
 /// encodes to at most ~25 bytes, far under the 16 MiB `MAX_FRAME`.
 pub const BEST_CHUNK: usize = 100_000;
 
-/// A labeled-unicast route we re-advertise: the key of its allocated label.
+/// What a label of ours stands for in BGP: the key of its allocation.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct LabelKey {
-    /// The prefix.
-    pub prefix: IpNet,
+pub enum LabelKey {
+    /// A labeled-unicast route we re-advertise.
+    Prefix(IpNet),
+    /// A received VPN (next hop, label stack) we re-advertise with ourselves
+    /// as the next hop (#2072).
+    NextHop(IpAddr, Vec<u32>),
 }
 
 /// Most prefixes `nos-ribd` returns in one `RoutesPage`, and the default
@@ -1234,6 +1286,13 @@ pub enum RibEvent {
     RoutesChanged(Vec<IpNet>),
     /// Reply to `GetSrPolicies`. Appended.
     SrPolicies(crate::SrPolicies),
+    /// Reply to `PushBgpMpls`: what the kernel does not have. Appended.
+    BgpMpls {
+        /// Labels whose next hop does not resolve, or that the kernel refused.
+        failed: Vec<u32>,
+        /// Peers whose guard is not in place: they must get no label.
+        unguarded: Vec<IpAddr>,
+    },
 }
 
 #[cfg(test)]
@@ -1252,6 +1311,7 @@ mod tests {
         let mut o = ospf_route(1, 1);
         o.tag = Some(9);
         let r = crate::RedistributedRoute {
+            attrs: None,
             prefix: b.prefix,
             gateway: IpAddr::from([10, 0, 0, 1]),
             tag: Some(11),
@@ -1273,6 +1333,7 @@ mod tests {
 
     fn route(i: u32) -> BgpRoute {
         BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             tag: None,
@@ -1386,6 +1447,7 @@ mod tests {
     fn a_chunk_of_worst_case_routes_fits_max_frame() {
         let v6 = |i: u16| IpAddr::from(Ipv6Addr::new(0x2001, 0xdb8, i, i, i, i, i, i));
         let worst = BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             tag: None,
             ibgp: false,
@@ -1471,6 +1533,7 @@ mod tests {
             },
         };
         VpnRoute {
+            attrs: None,
             prefix: IpNet::new(IpAddr::from(i.to_be_bytes()), 32).unwrap(),
             paths: vec![path; paths],
             backup: None,
@@ -1557,6 +1620,7 @@ mod tests {
         };
         // One route of VPN_PUSH_CHUNK - 1 paths weighs exactly the budget.
         let worst = VpnRoute {
+            attrs: None,
             prefix: IpNet::new(v6(3), 128).unwrap(),
             paths: vec![path; VPN_PUSH_CHUNK - 1],
             backup: None,

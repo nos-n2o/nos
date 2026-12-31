@@ -1527,3 +1527,45 @@ fn qos_qdiscs_classify_and_remark_read_back() {
     let shown = run(&["tc", "qdisc", "show", "dev", "q0"]);
     assert!(!shown.contains("ets"), "{shown}");
 }
+
+/// The label guard of `nos-ribd` (#2072): `mpls_uc` + `mpls_label` accepts
+/// the given labels, a keyless `mpls_uc` filter drops the others, and IP
+/// traffic meets neither.
+#[test]
+#[ignore = "talks to the kernel; needs CAP_NET_ADMIN"]
+fn mpls_label_guard_reads_back_and_counts() {
+    let (a, b) = pair("mg0", "mg1", 41);
+    let label = |l| FlowerKeys {
+        mpls_label: Some(l),
+        ..FlowerKeys::default()
+    };
+    add(
+        b,
+        0,
+        98,
+        Protocol::MplsUc,
+        label(100_001),
+        gact(Verdict::Ok),
+    );
+    add(
+        b,
+        0,
+        99,
+        Protocol::MplsUc,
+        FlowerKeys::default(),
+        gact(Verdict::Shot),
+    );
+    let shown = show("mg1", "ingress");
+    assert!(shown.contains("mpls_label 100001"), "{shown}");
+    assert!(shown.contains("mpls_uc"), "{shown}");
+    // One frame per label, straight out of `a`: MPLS header (label, S, TTL).
+    let script = "import socket\n\
+         s=socket.socket(socket.AF_PACKET,socket.SOCK_RAW)\n\
+         s.bind(('mg0',0))\n\
+         for l in (100001,100002,100002):\n \
+         s.send(bytes.fromhex('020000002902020000002901'+'8847')+((l<<12)|0x100|64).to_bytes(4,'big')+bytes(50))";
+    run(&["python3", "-c", script]);
+    udp(&dst4(41), 7300, 0);
+    assert_eq!((pkts(b, 0, 98, 1), pkts(b, 0, 99, 1)), (1, 2));
+    assert_ne!(a, b);
+}

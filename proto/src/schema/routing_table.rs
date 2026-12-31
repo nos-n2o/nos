@@ -8,9 +8,7 @@ use crate::validators::unique_key_in;
 use super::{Config, SourceAddress};
 use nos_proto_derive::Cli;
 
-/// The source side of a `Redistribute` rule. Only `Static` exists today —
-/// see `Redistribute`'s doc comment for why this is an enum rather than a
-/// bare marker.
+/// The source side of a `Redistribute` rule.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Cli, Default)]
@@ -26,6 +24,9 @@ pub enum RedistributeSource {
     /// Connected prefixes of the table's interfaces (loopbacks included, IPv6
     /// link-local excluded). Appended like `Bgp`.
     Connected,
+    /// Routes imported from the VPN (`vpn`), with the path attributes they
+    /// came with; into `Bgp` only (RFC 4364 section 8, #2072). Appended.
+    Vpn,
 }
 
 impl RedistributeSource {
@@ -36,6 +37,7 @@ impl RedistributeSource {
             RedistributeSource::Ospf => "ospf",
             RedistributeSource::Bgp => "bgp",
             RedistributeSource::Connected => "connected",
+            RedistributeSource::Vpn => "vpn",
         }
     }
 }
@@ -998,6 +1000,17 @@ fn valid_redistribute_rule(
                     "redistribute from bgp to bgp: same protocol",
                 ));
             }
+            // An IGP needs the loop protection of RFC 4577 (the DN bit).
+            (RedistributeSource::Vpn, to) if to != RedistributeTarget::Bgp => {
+                return Err(garde::Error::new(
+                    "redistribute from vpn is supported to bgp only",
+                ));
+            }
+            (RedistributeSource::Vpn, _) if table.vpn == RoutingTableVpn::default() => {
+                return Err(garde::Error::new(
+                    "redistribute from vpn requires vpn to be set",
+                ));
+            }
             _ => {}
         }
         if redistribute.from == RedistributeSource::Ospf
@@ -1909,6 +1922,9 @@ mod tests {
         assert!(check(S::Connected, T::Ospf, None, false, true, false));
         assert!(check(S::Connected, T::Ospfv3, None, false, false, true));
         assert!(!check(S::Connected, T::Bgp, None, false, true, false));
+        // From the VPN: a table with `vpn`, into BGP only.
+        assert!(!check(S::Vpn, T::Bgp, None, true, false, false));
+        assert!(!check(S::Vpn, T::Ospf, None, true, true, false));
     }
 
     #[test]
@@ -1939,6 +1955,10 @@ mod tests {
         assert_eq!(
             postcard::to_allocvec(&RedistributeSource::Connected).unwrap(),
             [3]
+        );
+        assert_eq!(
+            postcard::to_allocvec(&RedistributeSource::Vpn).unwrap(),
+            [4]
         );
         // Old config without `tag` still loads.
         let old = serde_json::json!({"from": "Static", "to": "Bgp", "policy": null});
@@ -2288,6 +2308,18 @@ mod tests {
             ok.routing_tables[1].vpn.label = Some(l);
             ok.validate_with(&ok).unwrap();
         }
+
+        // A VPN table with its own instance (the CE's) may take the VPN
+        // routes into it (#2072).
+        let mut ce = cfg.clone();
+        ce.bgp_instances.push(instance("ce"));
+        ce.routing_tables[1].bgp_instance = Some("ce".into());
+        ce.routing_tables[1].redistribute = vec![Redistribute {
+            from: RedistributeSource::Vpn,
+            to: RedistributeTarget::Bgp,
+            ..Default::default()
+        }];
+        ce.validate_with(&ce).unwrap();
 
         // The table's own instance can't be its underlay.
         let mut own = cfg.clone();

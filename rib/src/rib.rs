@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
 
@@ -10,6 +10,7 @@ use nos_proto::{
 use tokio::time::Instant;
 use tracing::{info, warn};
 
+use crate::driver::GuardLink;
 use crate::sr_policy::{Member, Policies, Service, Stack, Steering};
 
 /// Where a route came from. New sources are appended as new variants.
@@ -404,8 +405,20 @@ pub struct Rib {
     /// The SR policies of a `Vpn`-sourced prefix, by name (#2059); only the
     /// steered ones.
     pub vpn_sr: HashMap<IpNet, Vec<String>>,
+    /// The path attributes `nos-bgpd` gave with a `Bgp` route of a VRF, for
+    /// the export, and with a `Vpn` one, for `redistribute from vpn` (#2072):
+    /// beside `entries`, the kernel never sees them.
+    pub bgp_attrs: HashMap<IpNet, Box<nos_proto::VpnAttrs>>,
+    pub vpn_attrs: HashMap<IpNet, Box<nos_proto::VpnAttrs>>,
+    /// The table has a `redistribute from vpn` rule: a VPN push wakes it.
+    pub vpn_redistribute: bool,
     /// This VRF's label (`vpn::VrfExport::label`), for `show route`.
     pub vpn_label: Option<u32>,
+    /// What `nos-bgpd` pushed (`PushBgpMpls`); `ilm` holds it resolved.
+    bgp_mpls: Option<BgpMpls>,
+    ilm_moved: bool,
+    /// Labels `AllocateBgpLabels` never gives (`vpn::reserved_labels`).
+    pub bgp_reserved: HashSet<u32>,
     /// Each OSPF owner's ILM set (`PushMplsRoutes`, #1165), beside `ospf`.
     ilm: BTreeMap<IgpOwner, Vec<nos_proto::IlmRoute>>,
     /// ILM entries given on the command line (`--test-ilm`, e2e only).
@@ -442,6 +455,23 @@ pub struct Rib {
     sr_moved: bool,
     /// What `take_sr_change` last said, by policy.
     sr_said: HashMap<String, SrChange>,
+}
+
+/// The BGP instance's MPLS state (#2072), as pushed and as last resolved.
+#[derive(Debug, Clone, Default)]
+struct BgpMpls {
+    owner: String,
+    prefixes: Vec<nos_proto::IlmRoute>,
+    next_hops: Vec<nos_proto::IlmRoute>,
+    guards: Vec<nos_proto::LabelGuard>,
+    /// The guarded peers that were on a connected prefix once: a link that
+    /// goes down stays guarded.
+    on_link: HashSet<IpAddr>,
+    /// Per BGP next hop (and whether it is a VPN one), the hops toward it
+    /// without its own labels; `None`: unresolved.
+    transport: HashMap<(IpAddr, bool), Option<Vec<NextHop>>>,
+    /// The labels without a kernel form.
+    failed: Vec<u32>,
 }
 
 /// A new state of an SR policy, for the log and the `SrPolicyChanged` event.
@@ -483,6 +513,152 @@ impl Rib {
         } else {
             HashMap::new()
         }
+    }
+
+    /// Replaces what BGP instance `owner` pushed (`PushBgpMpls`, #2072); the
+    /// result is `set_ilm`'s.
+    pub fn set_bgp_mpls(
+        &mut self,
+        owner: String,
+        prefixes: Vec<nos_proto::IlmRoute>,
+        next_hops: Vec<nos_proto::IlmRoute>,
+        guards: Vec<nos_proto::LabelGuard>,
+    ) -> HashMap<IpNet, Option<RibEntry>> {
+        let mut on_link = self.bgp_mpls.take().map(|m| m.on_link).unwrap_or_default();
+        on_link.retain(|p| guards.iter().any(|g| g.peer == *p));
+        self.bgp_mpls = Some(BgpMpls {
+            owner,
+            prefixes,
+            next_hops,
+            guards,
+            on_link,
+            ..BgpMpls::default()
+        });
+        self.refresh_bgp_mpls();
+        if self.sr_in_use() {
+            self.resolution_changes()
+        } else {
+            HashMap::new()
+        }
+    }
+
+    /// Resolves the BGP ILM entries over the current routes.
+    /// Whether one moved is for `take_ilm_moved`. A next hop is
+    /// resolved once, whatever the number of labels toward it.
+    pub fn refresh_bgp_mpls(&mut self) {
+        let Some(mut m) = self.bgp_mpls.take() else {
+            return;
+        };
+        let mut transport = HashMap::new();
+        let entries = || {
+            let vpn = m.next_hops.iter().map(|r| (r, true));
+            m.prefixes.iter().map(|r| (r, false)).chain(vpn)
+        };
+        for (r, vpn) in entries() {
+            for h in r.hops.iter().filter(|h| !pinned(h)) {
+                transport
+                    .entry((h.gateway, vpn))
+                    .or_insert_with(|| self.transport(h.gateway, vpn));
+            }
+        }
+        if transport == m.transport && self.ilm.contains_key(&IgpOwner::bgp(m.owner.clone())) {
+            self.bgp_mpls = Some(m);
+            return;
+        }
+        let mut routes = Vec::new();
+        let mut failed = Vec::new();
+        for (r, vpn) in entries() {
+            let mut hops: Vec<NextHop> = Vec::new();
+            for h in &r.hops {
+                if pinned(h) {
+                    hops.push(h.clone());
+                    continue;
+                }
+                let via = transport[&(h.gateway, vpn)].iter().flatten();
+                hops.extend(via.map(|t| NextHop {
+                    labels: t.labels.iter().chain(&h.labels).copied().collect(),
+                    ..t.clone()
+                }));
+            }
+            let route = nos_proto::IlmRoute { hops, ..r.clone() };
+            // One entry the kernel would refuse must not cost the others.
+            if (route.hops.is_empty() && !r.hops.is_empty())
+                || crate::driver::mpls::check_ilm(&route).is_err()
+            {
+                failed.push(r.label);
+            } else {
+                routes.push(route);
+            }
+        }
+        self.ilm.insert(IgpOwner::bgp(m.owner.clone()), routes);
+        m.transport = transport;
+        m.failed = failed;
+        self.bgp_mpls = Some(m);
+        self.ilm_moved = true;
+    }
+
+    /// Whether `refresh_bgp_mpls` changed an ILM entry since the last call.
+    pub fn take_ilm_moved(&mut self) -> bool {
+        std::mem::take(&mut self.ilm_moved)
+    }
+
+    /// The hops toward a BGP next hop, the transport labels of each;
+    /// `None` when no route covers it.
+    fn transport(&self, gw: IpAddr, vpn: bool) -> Option<Vec<NextHop>> {
+        let c = self.next_hop_cover(gw, vpn.then_some(false))?;
+        Some(if c.source == RouteSource::Connected {
+            vec![plain_hop(gw, None)]
+        } else if c.next_hops.iter().any(|h| h.srv6_sid().is_some()) {
+            // A labelled packet has no SRv6 path here.
+            return None;
+        } else {
+            cover_hops(&c, &[], None)
+        })
+    }
+
+    /// The labels of the last `set_bgp_mpls` that have no kernel entry.
+    pub fn bgp_mpls_failed(&self) -> Vec<u32> {
+        self.bgp_mpls
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.failed.clone())
+    }
+
+    /// The label guards per link (#2072); `None` before `nos-bgpd` pushed.
+    /// Only a peer on a connected prefix has a link of its own; any other is
+    /// multihop.
+    pub fn label_guards(&mut self) -> Option<BTreeMap<GuardLink, BTreeSet<u32>>> {
+        let mut m = self.bgp_mpls.take()?;
+        let mut out: BTreeMap<GuardLink, BTreeSet<u32>> = BTreeMap::new();
+        for g in &m.guards {
+            let link = if let Some(i) = g.interface_id {
+                GuardLink::Ifindex(i)
+            } else {
+                let connected = |(_, c): (_, &RibEntry)| c.source == RouteSource::Connected;
+                if self.cover(g.peer).is_some_and(connected) {
+                    m.on_link.insert(g.peer);
+                }
+                if !m.on_link.contains(&g.peer) {
+                    continue;
+                }
+                GuardLink::Peer(g.peer)
+            };
+            out.entry(link).or_default().extend(&g.labels);
+        }
+        self.bgp_mpls = Some(m);
+        Some(out)
+    }
+
+    /// The peers whose guard is one of `links`; also those no route reaches
+    /// now, for which nothing can be said.
+    pub fn unguarded(&self, links: &[GuardLink]) -> Vec<IpAddr> {
+        let guards = self.bgp_mpls.iter().flat_map(|m| &m.guards);
+        guards
+            .filter(|g| match g.interface_id {
+                Some(i) => links.contains(&GuardLink::Ifindex(i)),
+                None => links.contains(&GuardLink::Peer(g.peer)) || self.cover(g.peer).is_none(),
+            })
+            .map(|g| g.peer)
+            .collect()
     }
 
     /// Every ILM entry of the table by label: the fixed ones, then each owner
@@ -943,6 +1119,39 @@ impl Rib {
         })
     }
 
+    /// `cover` for a next hop, as an owned kernel entry. With `overlay` (a VPN
+    /// next hop, #2072) the longest match may also be a `Bgp` route, whose own
+    /// next hop resolves by the normal rule, so the depth is 2 at most: one
+    /// with labels on every hop, or for an `SRv6` SID (`Some(true)`) one
+    /// without any.
+    fn next_hop_cover(&self, addr: IpAddr, overlay: Option<bool>) -> Option<RibEntry> {
+        let Some(sid) = overlay else {
+            return self.cover(addr).map(|(_, e)| e.clone());
+        };
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        (0..=max).rev().find_map(|len| {
+            let (net, c) = self
+                .entries
+                .get_key_value(&IpNet::new(addr, len).ok()?.trunc())?;
+            let bgp = c
+                .iter()
+                .find(|e| {
+                    e.source == RouteSource::Bgp
+                        && !e.is_discard()
+                        && e.next_hops.iter().all(|h| h.labels.is_empty() == sid)
+                })
+                .and_then(|e| Some((e.rank(self.distances), self.kernel_entry(e)?)))
+                .filter(|(_, e)| !e.is_discard());
+            match (self.resolving_best(net, c), bgp) {
+                (Some(igp), Some((rank, _))) if igp.rank(self.distances) <= rank => {
+                    Some(igp.clone())
+                }
+                (_, Some((_, e))) => Some(e),
+                (igp, None) => igp.cloned(),
+            }
+        })
+    }
+
     /// Replaces a prefix's `Static` candidate by `entry`.
     fn put_static(&mut self, entry: RibEntry) {
         let prefix = entry.prefix;
@@ -981,6 +1190,7 @@ impl Rib {
     /// The SR policies (#2059) are evaluated first: a gateway they steer
     /// elsewhere changed too.
     pub fn resolution_changes(&mut self) -> HashMap<IpNet, Option<RibEntry>> {
+        self.refresh_bgp_mpls();
         self.refresh_sr();
         let gateways: Vec<Via> = self.gw_index.keys().cloned().collect();
         let mut out = HashMap::new();
@@ -1289,11 +1499,35 @@ impl Rib {
     /// Every `Bgp` candidate (peer-learned best routes `nos-bgpd` pushed, never
     /// a `Local`-origin one), for `redistribute from bgp` (#1561).
     pub fn bgp_routes(&self) -> Vec<RibEntry> {
+        self.routes_of(RouteSource::Bgp)
+    }
+
+    /// Every candidate of `source`, winner or not.
+    pub fn routes_of(&self, source: RouteSource) -> Vec<RibEntry> {
         self.entries
             .values()
             .flatten()
-            .filter(|e| e.source == RouteSource::Bgp)
+            .filter(|e| e.source == source)
             .cloned()
+            .collect()
+    }
+
+    /// What `redistribute from vpn` offers (#2072): every `Vpn` candidate with
+    /// a path, with the attributes it crossed the VPN with.
+    pub fn vpn_redistributable(&self) -> Vec<nos_proto::RedistributedRoute> {
+        if !self.vpn_redistribute {
+            return Vec::new();
+        }
+        self.routes_of(RouteSource::Vpn)
+            .into_iter()
+            .filter_map(|e| {
+                Some(nos_proto::RedistributedRoute {
+                    prefix: e.prefix,
+                    gateway: e.next_hops.first()?.gateway,
+                    tag: None,
+                    attrs: Some(self.vpn_attrs.get(&e.prefix).cloned().unwrap_or_default()),
+                })
+            })
             .collect()
     }
 
@@ -1520,6 +1754,10 @@ impl Rib {
             .cloned()
             .collect();
         self.ilm.retain(|o, _| keep.contains(o));
+        self.bgp_mpls = self
+            .bgp_mpls
+            .take()
+            .filter(|m| keep.contains(&IgpOwner::bgp(m.owner.clone())));
         for owner in &gone {
             if let Some(old) = self.igp.remove(owner) {
                 for prefix in old.into_keys() {
@@ -1735,12 +1973,12 @@ impl Rib {
     /// the labels of each and, for an `SRv6` service, every segment, the
     /// service SID included.
     pub fn resolve(&self, q: &NextHopQuery) -> Option<ResolvedNextHop> {
-        let (_, c) = self.cover(q.address)?;
+        let c = self.next_hop_cover(q.address, q.vpn.then_some(q.srv6_sid.is_some()))?;
         let igp = || {
             let mut hops = if c.source == RouteSource::Connected {
                 vec![plain_hop(q.address, None)]
             } else {
-                cover_hops(c, &[], None)
+                cover_hops(&c, &[], None)
             };
             if let Some(sid) = q.srv6_sid {
                 // The kernel routes the outer packet by the SID itself.
@@ -1827,6 +2065,11 @@ impl Rib {
             })
             .collect()
     }
+}
+
+/// A BGP hop that is on its link whatever the routes say.
+fn pinned(h: &NextHop) -> bool {
+    h.interface_id.is_some() || on_link_gateway(h.gateway)
 }
 
 /// A hop without label or weight.
@@ -4040,3 +4283,7 @@ mod resolve_tests;
 #[cfg(test)]
 #[path = "rib_sr_tests.rs"]
 mod sr_tests;
+
+#[cfg(test)]
+#[path = "rib_bgp_mpls_tests.rs"]
+mod bgp_mpls_tests;

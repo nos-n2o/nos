@@ -19,6 +19,7 @@ nos-dylib = { workspace = true, optional = true }
 libc = { workspace = true }
 nos-pki            = { workspace = true }
 nos-nexthop        = { workspace = true }
+nos-tc             = { workspace = true }
 nos-daemon         = { workspace = true }
 tokio              = { workspace = true, features = ["signal"] }
 serde              = { workspace = true }

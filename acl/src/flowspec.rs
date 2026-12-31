@@ -16,9 +16,10 @@ use nos_tc::{
 };
 
 /// The flowspec band on chain 0: below the ACL entry (100), above
-/// `nos-fdbd`/`nos-interfaced` (1, 2). One priority per rule.
+/// `nos-fdbd`/`nos-interfaced` (1, 2). One priority per rule. 98 and 99 are
+/// `nos-ribd`'s MPLS label guard (#2072).
 pub const PRIO_FIRST: u16 = 10;
-pub const PRIO_LAST: u16 = 99;
+pub const PRIO_LAST: u16 = 97;
 /// Rules per device. ponytail: one priority per rule caps it at the band;
 /// a chain of our own would lift it but a `goto chain` miss ends
 /// classification (#563 spike), skipping the ACL.

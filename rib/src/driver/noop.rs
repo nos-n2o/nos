@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Mutex;
 
@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use nos_proto::{IlmRoute, IpNet};
 use tracing::debug;
 
-use super::{mpls, DriverError, Mpls, RibDriver};
+use super::{mpls, DriverError, GuardLink, Mpls, RibDriver};
 use crate::evpn::{L3Vni, Mac};
 use crate::rib::RibEntry;
 
@@ -18,6 +18,7 @@ use crate::rib::RibEntry;
 pub struct NoopRibDriver {
     mpls: Mutex<HashMap<String, u32>>,
     ilm: Mutex<HashMap<String, Vec<IlmRoute>>>,
+    guards: Mutex<HashMap<String, BTreeMap<GuardLink, BTreeSet<u32>>>>,
 }
 
 impl NoopRibDriver {
@@ -29,6 +30,11 @@ impl NoopRibDriver {
             .get(table_name)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The label guards `sync_guards` last got for `table_name`; `None`: never called.
+    pub fn guards(&self, table_name: &str) -> Option<BTreeMap<GuardLink, BTreeSet<u32>>> {
+        self.guards.lock().unwrap().get(table_name).cloned()
     }
 
     /// The label `sync_mpls` last set for `table_name`.
@@ -98,13 +104,30 @@ impl RibDriver for NoopRibDriver {
         Ok(None)
     }
 
-    async fn sync_ilm(&self, table_name: &str, routes: &[IlmRoute]) -> Result<(), DriverError> {
+    async fn sync_ilm(
+        &self,
+        table_name: &str,
+        routes: &[IlmRoute],
+        _failed: &mut Vec<u32>,
+    ) -> Result<(), DriverError> {
         routes.iter().try_for_each(mpls::check_ilm)?;
         debug!(table = %table_name, routes = routes.len(), "would install mpls ilm routes (noop driver — no OS effect)");
         self.ilm
             .lock()
             .unwrap()
             .insert(table_name.to_string(), routes.to_vec());
+        Ok(())
+    }
+
+    async fn sync_guards(
+        &self,
+        table_name: &str,
+        guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+    ) -> Result<(), (Vec<GuardLink>, DriverError)> {
+        self.guards
+            .lock()
+            .unwrap()
+            .insert(table_name.to_string(), guards.clone());
         Ok(())
     }
 

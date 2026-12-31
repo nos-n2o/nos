@@ -92,8 +92,8 @@ pub use bgp::{
     LinkStateRouteSummary, LinkStateSourceStatus, LlgrFamily, LlgrSummary, MessageCounts,
     NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
     RedistributeUpdate, RedistributedRoute, ReevalFamily, ResetReason, RpkiCacheStatus,
-    RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate,
-    VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
+    RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnAttrs, VpnPrefix,
+    VpnPrefixUpdate, VpnRouteCursor, VpnRouteSummary, BGP_PAGE_MAX,
 };
 pub use broker::{
     ticket_from_env, ticket_to_env, Role, ServiceRef, WatchdogEvent, WatchdogRequest, CERT_LIMIT,
@@ -181,10 +181,10 @@ pub use radv::{
 pub use relay::{RelayEvent, RelayLinkStatus, RelayRequest, RelayStatus};
 pub use rib::{
     srv6_labels, srv6_segments_of, srv6_sid_of, BestRoute, BgpRoute, BgpRouteUpdate, EvpnRouteInfo,
-    IlmRoute, IlmSid, IsisRoute, IsisRouteUpdate, NextHop, NextHopQuery, OspfRoute,
-    OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary, RouteEntry,
-    RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo, VpnRouteUpdate,
-    ROUTES_PAGE_MAX, SRV6_LABEL_MARK,
+    IlmRoute, IlmSid, IsisRoute, IsisRouteUpdate, LabelGuard, LabelKey, NextHop, NextHopQuery,
+    OspfRoute, OspfRouteUpdate, PrefixRoutes, ResolvedNextHop, RibEvent, RibRequest, RibSummary,
+    RouteEntry, RouteFilter, RouteSourceKind, SourceCount, VpnPath, VpnRoute, VpnRouteInfo,
+    VpnRouteUpdate, ROUTES_PAGE_MAX, SRV6_LABEL_MARK,
 };
 pub use schema::{
     effective_tag, loopback_table_name, parse_fingerprint, redact_at, Aaa, AddressFamily, Admin,

@@ -266,6 +266,8 @@ struct RibdState {
     igp_costs: Vec<(IpNet, u32)>,
     bgp_route_count: u32,
     evpn_irb: Option<EvpnIrb>,
+    /// Failed labels and unguarded peers; `None`: no verdict.
+    bgp_mpls: Option<(Vec<u32>, Vec<std::net::IpAddr>)>,
 }
 
 /// One `nos-ribd` (identity `ribd/<table>`).
@@ -282,6 +284,7 @@ impl FakeRibd {
             igp_costs: vec![],
             bgp_route_count: 0,
             evpn_irb: None,
+            bgp_mpls: Some((vec![], vec![])),
         }));
         let s = state.clone();
         let server = serve(path, "ribd", table, move |req: &RibRequest| {
@@ -306,6 +309,10 @@ impl FakeRibd {
                         .map(|(k, l)| (k.clone(), l))
                         .collect(),
                 )),
+                RibRequest::PushBgpMpls { .. } => Reply::One(match s.bgp_mpls.clone() {
+                    Some((failed, unguarded)) => RibEvent::BgpMpls { failed, unguarded },
+                    None => RibEvent::Error("startup hold".into()),
+                }),
                 RibRequest::GetSrPolicies => {
                     Reply::One(RibEvent::SrPolicies(nos_proto::SrPolicies::default()))
                 }
@@ -343,7 +350,11 @@ impl FakeRibd {
     pub fn set_evpn_irb(&self, v: Option<EvpnIrb>) {
         self.state.lock().unwrap().evpn_irb = v;
     }
-    /// Drains the `Push{Bgp,Ospf,Evpn,Mpls}Routes` requests received.
+    /// The answer to every later `PushBgpMpls`.
+    pub fn set_bgp_mpls(&self, v: Option<(Vec<u32>, Vec<std::net::IpAddr>)>) {
+        self.state.lock().unwrap().bgp_mpls = v;
+    }
+    /// Drains the `PushBgpMpls` and `Push{Bgp,Ospf,Evpn,Mpls}Routes` requests received.
     pub fn take_pushed(&self) -> Vec<RibRequest> {
         self.server
             .take_seen()
@@ -355,6 +366,7 @@ impl FakeRibd {
                         | RibRequest::PushOspfRoutes { .. }
                         | RibRequest::PushEvpnRoutes(_)
                         | RibRequest::PushMplsRoutes { .. }
+                        | RibRequest::PushBgpMpls { .. }
                         | RibRequest::PushSrPolicies { .. }
                 )
             })

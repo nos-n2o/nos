@@ -422,6 +422,7 @@ fn build_route(
             .any(|p| (p.hop.gateway, &p.hop.labels) == (b.gateway, &b.labels))
     };
     Some(VpnRoute {
+        attrs: None,
         prefix,
         backup: backups.into_iter().find(|b| !used(b)),
         // Every PE that resolves is behind a policy that drops.
@@ -852,6 +853,7 @@ mod tests {
     async fn a_snapshot_over_the_frame_budget_goes_as_parts_then_a_full() {
         let routes: Vec<VpnRoute> = (0..20_000u32)
             .map(|i| VpnRoute {
+                attrs: None,
                 backup: None,
                 discard: false,
                 sr_policy: vec![],

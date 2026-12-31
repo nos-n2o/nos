@@ -6,8 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 
-use nos_proto::evpn_id::{parse_rd, parse_rt, parse_soo};
-use nos_proto::{Config, IpNet, VpnPrefix};
+use nos_proto::evpn_id::{is_soo, parse_rd, parse_rt, parse_soo};
+use nos_proto::{Config, IpNet, VpnAttrs, VpnPrefix};
 
 use crate::rib::{RibEntry, RouteSource};
 
@@ -43,6 +43,34 @@ pub fn locator<'a>(
         .find(|l| l.name == name)
 }
 
+/// The labels the configuration gives a use: every explicit `vpn label` and
+/// binding SID (`fixed_labels`) and every configured SRGB. No BGP label is
+/// one of them (#2072).
+pub fn reserved_labels(cfg: &Config) -> HashSet<u32> {
+    let ospf = cfg.ospf_instances.iter().map(|i| {
+        let s = &i.segment_routing;
+        (s.enabled, s.srgb())
+    });
+    let isis = cfg.isis_instances.iter().map(|i| {
+        let s = &i.segment_routing;
+        (s.enabled, s.srgb())
+    });
+    let blocks = ospf.chain(isis).filter(|(on, _)| *on);
+    let mut out = fixed_labels(cfg);
+    out.extend(blocks.flat_map(|(_, (start, range))| start..start.saturating_add(range)));
+    out
+}
+
+fn fixed_labels(cfg: &Config) -> HashSet<u32> {
+    cfg.routing_tables
+        .iter()
+        .flat_map(|t| {
+            let binding = t.segment_routing.policies.iter().map(|p| p.binding_sid);
+            binding.chain([t.vpn.label]).flatten()
+        })
+        .collect()
+}
+
 /// What `table` needs before it can export: `None` without a `vpn.rd` and
 /// `vpn.bgp_instance` (commit validation guarantees a parsable RD). The
 /// explicit `vpn.label` wins; otherwise `allocate` is asked, with every
@@ -70,15 +98,7 @@ pub fn resolve<E>(
     let label = if let Some(l) = v.label {
         l
     } else {
-        let reserved = cfg
-            .routing_tables
-            .iter()
-            .flat_map(|t| {
-                let binding = t.segment_routing.policies.iter().map(|p| p.binding_sid);
-                binding.chain([t.vpn.label]).flatten()
-            })
-            .collect();
-        allocate(&reserved)?
+        allocate(&fixed_labels(cfg))?
     };
     // ponytail: the function number is the VRF's allocated label (stable,
     // never freed), or its table ID on a uSID locator; it must fit
@@ -121,21 +141,37 @@ pub fn resolve<E>(
 
 /// One VPN route per best route of the table, except the loop guard's
 /// `Vpn` (imported) ones and `Evpn` ones (no EVPN/VPN stitching): when the
-/// best route of a prefix is imported, nothing is exported for it.
+/// best route of a prefix is imported, nothing is exported for it. A route
+/// the VRF learned by BGP takes its path attributes along (`attrs`, #2072); a
+/// Site of Origin among them (the CE's peer-group's) replaces the table's.
 // ponytail: no RPL policy here; `nos-bgpd`'s export policy edits the RTs/SoO after.
 pub fn originated<S: BuildHasher>(
     best: &HashMap<IpNet, RibEntry, S>,
+    attrs: &HashMap<IpNet, Box<VpnAttrs>, S>,
     vrf: &VrfExport,
 ) -> Vec<VpnPrefix> {
     best.values()
         .filter(|e| !matches!(e.source, RouteSource::Vpn | RouteSource::Evpn))
-        .map(|e| VpnPrefix {
+        .map(|e| {
+            (
+                e,
+                attrs
+                    .get(&e.prefix)
+                    .filter(|_| e.source == RouteSource::Bgp),
+            )
+        })
+        .map(|(e, attrs)| VpnPrefix {
+            attrs: attrs.cloned(),
             rd: vrf.rd,
             prefix: e.prefix,
             // RFC 9252 section 4: implicit null when the SID travels apart.
             labels: vec![if vrf.srv6.is_some() { 3 } else { vrf.label }],
             srv6: vrf.srv6,
-            ext_communities: vrf.export.iter().copied().chain(vrf.soo).collect(),
+            ext_communities: {
+                let own = attrs.is_some_and(|a| a.ext_communities.iter().any(|c| is_soo(*c)));
+                let soo = vrf.soo.filter(|_| !own);
+                vrf.export.iter().copied().chain(soo).collect()
+            },
         })
         .collect()
 }
@@ -247,7 +283,7 @@ mod tests {
             class: None,
         };
         let routes = HashMap::from([(e.prefix, e)]);
-        let out = originated(&routes, &v);
+        let out = originated(&routes, &HashMap::new(), &v);
         assert_eq!(out[0].srv6, v.srv6);
         assert_eq!(out[0].labels, vec![3], "implicit null beside the SID");
         // A locator that does not exist withholds the export.
@@ -287,6 +323,52 @@ mod tests {
         assert_eq!(none, Ok(None));
     }
 
+    /// #2072: a CE's route takes its attributes along, and its Site of
+    /// Origin replaces the table's.
+    #[test]
+    fn originated_carries_the_ce_attributes() {
+        let v = resolve::<()>(
+            &cfg(Some(77), Some("65000:1")),
+            "red",
+            |_| panic!(),
+            || panic!(),
+        )
+        .unwrap()
+        .unwrap();
+        let p: IpNet = "10.1.0.0/24".parse().unwrap();
+        let entry = |source| RibEntry {
+            prefix: p,
+            next_hops: vec![("10.1.0.1".parse().unwrap(), None).into()],
+            source,
+            backup: None,
+            backup_interface_id: None,
+            backup_tunnel: false,
+            backup_labels: Vec::new(),
+            via: Vec::new(),
+            colors: std::collections::BTreeMap::new(),
+            distance: None,
+            tag: None,
+            interfaces: std::collections::BTreeMap::new(),
+            class: None,
+        };
+        let of = |source, ext: &[u64]| {
+            let attrs = Box::new(VpnAttrs {
+                ext_communities: ext.to_vec(),
+                ..VpnAttrs::default()
+            });
+            let best = HashMap::from([(p, entry(source))]);
+            let r = originated(&best, &HashMap::from([(p, attrs)]), &v).remove(0);
+            (r.attrs.is_some(), r.ext_communities)
+        };
+        let rt = parse_rt("65000:1").unwrap();
+        let table = parse_soo("65001:77").unwrap();
+        let ce = parse_soo("65001:5").unwrap();
+        assert_eq!(of(RouteSource::Bgp, &[ce]), (true, vec![rt]));
+        assert_eq!(of(RouteSource::Bgp, &[7]), (true, vec![rt, table]));
+        // The attributes are a losing BGP candidate's.
+        assert_eq!(of(RouteSource::Static, &[ce]), (false, vec![rt, table]));
+    }
+
     #[test]
     fn originated_skips_imported_and_evpn_routes() {
         let entry = |p: &str, source| RibEntry {
@@ -324,7 +406,7 @@ mod tests {
             underlay: None,
             label: 1000,
         };
-        let mut out = originated(&best, &vrf);
+        let mut out = originated(&best, &HashMap::new(), &vrf);
         out.sort_by_key(|r| r.prefix);
         let prefixes: Vec<String> = out.iter().map(|r| r.prefix.to_string()).collect();
         assert_eq!(
@@ -335,7 +417,7 @@ mod tests {
             && r.labels == [1000]
             && r.ext_communities == [7, parse_soo("65001:77").unwrap()]));
         let plain = VrfExport { soo: None, ..vrf };
-        assert!(originated(&best, &plain)
+        assert!(originated(&best, &HashMap::new(), &plain)
             .iter()
             .all(|r| r.ext_communities == [7]));
     }

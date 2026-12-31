@@ -155,6 +155,8 @@ mod tests {
             orf_send: None,
             aspa_reject_invalid: false,
             link_state_receive: false,
+            vpn_next_hop_self: false,
+            site_of_origin: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

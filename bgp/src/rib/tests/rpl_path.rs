@@ -201,6 +201,7 @@ fn export_policy_sees_destination_roles() {
 fn redistributed_tag_is_stamped_read_and_overridable() {
     let p = prefix("10.9.0.0/24");
     let route = |tag| nos_proto::RedistributedRoute {
+        attrs: None,
         prefix: p,
         gateway: addr("10.0.0.1"),
         tag,

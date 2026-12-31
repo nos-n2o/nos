@@ -979,6 +979,35 @@ fn dot1ad_vlan_golden_ethertype_and_edges() {
     );
 }
 
+#[test]
+fn mpls_label_key_and_refusals() {
+    let label = |l| FlowerKeys {
+        mpls_label: Some(l),
+        ..FlowerKeys::default()
+    };
+    let m = flower(Protocol::MplsUc, label(100_001));
+    assert_eq!(
+        u32_at(&m, 32) & 0xffff,
+        u32::from(u16::from_ne_bytes([0x88, 0x47]))
+    );
+    assert_eq!(
+        keys(&m),
+        [
+            (TCA_FLOWER_KEY_ETH_TYPE, vec![0x88, 0x47]),
+            (TCA_FLOWER_KEY_MPLS_LABEL, 100_001u32.to_ne_bytes().to_vec()),
+        ]
+    );
+    let bad = io::ErrorKind::InvalidInput;
+    let g = || ActionKind::Gact(Verdict::Ok);
+    assert_eq!(refused(Protocol::MplsUc, label(1 << 20), g()), bad);
+    assert_eq!(refused(Protocol::Ip, label(16), g()), bad);
+    let l4 = FlowerKeys {
+        ip_proto: Some(6),
+        ..label(16)
+    };
+    assert_eq!(refused(Protocol::MplsUc, l4, g()), bad);
+}
+
 /// What `nos-fdbd` drops on a VXLAN device's ingress (#1753): every IGMP
 /// message (flower has no IGMP type key), and the MLD queries (`ICMPv6` type 130).
 #[test]

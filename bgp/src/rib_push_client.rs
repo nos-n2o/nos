@@ -309,6 +309,7 @@ fn to_route(
     ifaces: &Ifaces,
 ) -> BgpRoute {
     BgpRoute {
+        attrs: None,
         tag: *tag,
         ibgp: *ibgp,
         prefix,
@@ -474,6 +475,7 @@ mod tests {
 
     fn route(prefix: &str, gws: &[&str], backup: Option<&str>) -> BgpRoute {
         BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),
@@ -624,6 +626,7 @@ mod tests {
             ),
         )]);
         let want = BgpRoute {
+            attrs: None,
             next_hop_weights: Vec::new(),
             next_hop_colors: Vec::new(),
             interfaces: std::collections::BTreeMap::new(),

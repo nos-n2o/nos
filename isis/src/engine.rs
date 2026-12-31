@@ -2524,6 +2524,7 @@ mod tests {
         use nos_proto::RedistributeUpdate::{Add, Full, Remove};
         let (mut e, _) = engine();
         let r = |p: &str| RedistributedRoute {
+            attrs: None,
             prefix: p.parse().unwrap(),
             gateway: "10.0.0.2".parse().unwrap(),
             tag: None,

@@ -71,6 +71,7 @@ fn nothing_is_sent_until_the_first_filter_then_only_what_it_permits() {
     );
     // A route learned meanwhile is held back too.
     rib.apply_redistribute_update(RedistributeUpdate::Add(nos_proto::RedistributedRoute {
+        attrs: None,
         tag: None,
         prefix: prefix("10.3.0.0/16"),
         gateway: addr("10.9.9.9"),
@@ -88,11 +89,13 @@ fn nothing_is_sent_until_the_first_filter_then_only_what_it_permits() {
     assert_eq!(rib.orf_entries(addr(PEER), V4), 1);
     // New routes obey it: a match goes, a miss (implicit deny) does not.
     rib.apply_redistribute_update(RedistributeUpdate::Add(nos_proto::RedistributedRoute {
+        attrs: None,
         tag: None,
         prefix: prefix("10.4.0.0/16"),
         gateway: addr("10.9.9.9"),
     }));
     rib.apply_redistribute_update(RedistributeUpdate::Add(nos_proto::RedistributedRoute {
+        attrs: None,
         tag: None,
         prefix: prefix("198.51.100.0/24"),
         gateway: addr("10.9.9.9"),
@@ -441,6 +444,7 @@ fn orf_commit_cost_of(n: u32, name: &str, make: fn(u32) -> OrfEntry) {
     rib.set_peer_orf_recv(addr(PEER), [true, false]);
     let routes = (0..n)
         .map(|i| nos_proto::RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: prefix(&format!(
                 "{}.{}.{}.0/24",

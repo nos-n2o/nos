@@ -176,6 +176,7 @@ async fn redistribution_past_max_frame_is_staged_until_the_closing_full() {
 
     let all: Vec<RedistributedRoute> = (0..N)
         .map(|i| RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: nos_proto::IpNet::new(std::net::Ipv4Addr::from(0x0a00_0000 | i).into(), 32)
                 .unwrap(),

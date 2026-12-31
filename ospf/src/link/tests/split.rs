@@ -127,6 +127,7 @@ async fn a_redistribute_update_is_filtered_without_a_resync() {
     let m = router(&wire);
     m.apply_redistribute_update(RedistributeUpdate::Full(vec![
         nos_proto::RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.9.9.9".parse().unwrap(),

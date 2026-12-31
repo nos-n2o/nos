@@ -312,6 +312,8 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         color_steering: false,
         aspa_reject_invalid: false,
         link_state_receive: false,
+        vpn_next_hop_self: false,
+        site_of_origin: None,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,

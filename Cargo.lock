@@ -2936,6 +2936,7 @@ dependencies = [
  "nos-pki",
  "nos-proto",
  "nos-rpl",
+ "nos-tc",
  "nos-test-support",
  "proptest",
  "rtnetlink",
