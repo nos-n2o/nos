@@ -290,6 +290,17 @@ impl KernelGate {
         )
     }
 
+    /// Whether the startup hold still waits for a producer that `wanted`
+    /// picks (any, before the first resync names them): the table lacks its
+    /// routes, so an answer from it would call live next hops lost.
+    pub(crate) fn awaits(&self, wanted: impl Fn(&Pending) -> bool) -> bool {
+        match &*self.hold.lock().unwrap() {
+            HoldState::Undecided { .. } => true,
+            HoldState::Holding(h) => h.pending.iter().any(wanted),
+            HoldState::Unarmed | HoldState::Done => false,
+        }
+    }
+
     /// When the running startup hold ends, if one runs.
     fn hold_deadline(&self) -> Option<Instant> {
         match &*self.hold.lock().unwrap() {

@@ -1468,6 +1468,9 @@ async fn the_first_resync_holds_until_every_source_pushed() {
     assert!(!e
         .kernel
         .source_done(&gate, &Pending::Source(RouteSource::Bgp)));
+    let igp = |p: &Pending| matches!(p, Pending::Igp(_));
+    assert!(e.kernel.awaits(igp));
+    assert!(!e.kernel.awaits(|p| matches!(p, Pending::Source(_))));
     // A v2 `Full` alone does not release: the v3 instance is awaited too.
     assert!(!e
         .kernel
@@ -1475,6 +1478,7 @@ async fn the_first_resync_holds_until_every_source_pushed() {
     assert!(e
         .kernel
         .source_done(&gate, &Pending::Igp(IgpOwner::new(true, "o3"))));
+    assert!(!e.kernel.awaits(igp));
     e.kernel
         .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
         .await;

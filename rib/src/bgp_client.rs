@@ -320,7 +320,10 @@ mod tests {
         let mut old = route("10.0.0.0/24", "10.0.0.1");
         old.attrs = Some(Box::default());
         let last_sent = build_last_sent(std::slice::from_ref(&old));
-        assert!(diff_routes(&last_sent, std::slice::from_ref(&old)).is_empty());
+        assert_eq!(
+            diff_routes(&last_sent, std::slice::from_ref(&old)),
+            [] as [nos_proto::RedistributeUpdate; 0]
+        );
         let mut new = old;
         new.attrs = Some(Box::new(nos_proto::VpnAttrs {
             med: Some(7),

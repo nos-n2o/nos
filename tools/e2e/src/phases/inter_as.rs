@@ -363,7 +363,11 @@ async fn inter_as_setup(w: &mut World) -> anyhow::Result<()> {
             vrf(c, "blue", CUST_BLUE, "65000:99", RT_BLUE, LABEL_BLUE)
         })
         .await?;
-    mpls_ready(w, &["router-a", "router-b", "router-c", "router-f"]).await
+    mpls_ready(w, &["router-a", "router-b", "router-c", "router-f"]).await?;
+    // zebra installs the VRF label once, and that was before the sysctls.
+    let vrf_label = |l| ["router bgp 65010 vrf red", "address-family ipv4 unicast", l];
+    frr_conf(w, "router-f", &vrf_label("no label vpn export auto")).await?;
+    frr_conf(w, "router-f", &vrf_label("label vpn export auto")).await
 }
 
 /// router-a's installed route to FRR's customer prefix: its label stack.

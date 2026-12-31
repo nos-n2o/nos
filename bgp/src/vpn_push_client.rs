@@ -217,6 +217,8 @@ async fn run(
             let pes: Vec<NextHopQuery> = mirror.pes.keys().cloned().collect();
             if let Some(r) = resolve(&watchdog_socket, underlay, pes).await {
                 dirty.extend(mirror.resolve(r));
+            } else {
+                unconnected = true; // asked again soon: `nos-ribd` restarts
             }
             let mut updates = mirror.rebuild(&dirty);
             conns.retain(|t, c| mirror.sent.contains_key(t) && !c.reader.closed());

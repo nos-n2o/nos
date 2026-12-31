@@ -613,6 +613,10 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             apply_sr(ctx, &gate, deltas, false).await;
             None
         }
+        // bgpd keeps the costs and the resolved PEs it has on an `Error`.
+        RibRequest::IgpCosts if ctx.kernel.awaits(|p| matches!(p, Pending::Igp(_))) => Some(
+            RibEvent::Error("igp routes not back yet: startup hold".into()),
+        ),
         RibRequest::IgpCosts => Some(RibEvent::IgpCosts(ctx.rib.read().await.igp_costs())),
         RibRequest::BgpRouteCount => Some(RibEvent::BgpRouteCount(
             ctx.rib.read().await.bgp_state_count(),
@@ -653,6 +657,14 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         }
         // ponytail: CLI only; REST `GET /v1/routes/<t>` does not show the label.
         RibRequest::GetVpnLabel => Some(RibEvent::VpnLabel(ctx.rib.read().await.vpn_label)),
+        // A PE next hop may also resolve through labeled BGP routes.
+        RibRequest::ResolveNextHop { .. }
+            if ctx
+                .kernel
+                .awaits(|p| matches!(p, Pending::Igp(_) | Pending::Source(RouteSource::Bgp))) =>
+        {
+            Some(RibEvent::Error("routes not back yet: startup hold".into()))
+        }
         RibRequest::ResolveNextHop { queries } => {
             let guard = ctx.rib.read().await;
             Some(RibEvent::NextHops(
@@ -1806,6 +1818,12 @@ mod authz_tests {
             driver: driver.clone(),
         };
         ctx.kernel.start_hold("rt1", driver.as_ref()).await;
+        // Half a table would tell bgpd its next hops are gone.
+        let costs = dispatch(&ctx, IgpFamily::Bgp, RibRequest::IgpCosts).await;
+        assert!(matches!(costs, Some(RibEvent::Error(_))), "{costs:?}");
+        let resolve = RibRequest::ResolveNextHop { queries: vec![] };
+        let hops = dispatch(&ctx, IgpFamily::Bgp, resolve).await;
+        assert!(matches!(hops, Some(RibEvent::Error(_))), "{hops:?}");
         let igp = RibRequest::PushMplsRoutes {
             instance: "o1".into(),
             routes: vec![],
