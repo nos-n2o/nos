@@ -232,8 +232,9 @@ impl BgpRib {
 
     /// Re-decides `k`'s best path among every peer's copy and the local VRF
     /// export of it and, when it changed, propagates it.
-    // ponytail: no next-hop feasibility, and an IGP cost change does not
-    // re-select.
+    // ponytail: an IGP cost change does not re-select. Feasibility is
+    // checked only for a `vpn-next-hop-self` peer (`own_vpn_label`): a
+    // reflector passes on what it cannot reach itself.
     pub(super) fn select_vpn(&mut self, k: &VpnKey<IpNet>) {
         let who = self.vpn_candidates(k);
         let candidates: Vec<Candidate> = who
@@ -247,6 +248,9 @@ impl BgpRib {
                 Some(n) => self.vpn_loc.insert(*k, n),
                 None => self.vpn_loc.remove(k),
             };
+            if !self.vpn_loc.contains_key(k) {
+                self.forget_srv6_withheld(k);
+            }
             self.loc_tap_vpn(k);
         }
         if self.deferring() {
@@ -317,6 +321,9 @@ impl BgpRib {
         let local = |r: VpnPrefix| {
             let mut route = decision::redistributed_route();
             route.extended_communities = r.ext_communities;
+            if let Some(a) = &r.attrs {
+                decision::set_attrs(&mut route, a);
+            }
             if let Some(sid) = &r.srv6 {
                 route.unknown = std::sync::Arc::from([crate::vpn::srv6::encode(sid)]);
             }
@@ -340,8 +347,10 @@ impl BgpRib {
                 // An unchanged re-push keeps its age (decision step 8).
                 if let Some(old) = slot.get(&k)
                     && old.labels == v.labels
-                    && old.route.extended_communities == v.route.extended_communities
-                    && old.route.unknown == v.route.unknown
+                    && (RibRoute {
+                        received_at: old.route.received_at,
+                        ..v.route.clone()
+                    }) == old.route
                 {
                     v.route.received_at = old.route.received_at;
                 }
@@ -384,10 +393,11 @@ impl BgpRib {
         )?;
         // A local export is always next-hop-self (its label is ours; the
         // codec sends an IPv4 one IPv4-mapped in a VPNv6 batch). A reflected
-        // path keeps its next hop so its label stays valid.
+        // path keeps its next hop so its label stays valid, except toward a
+        // `vpn-next-hop-self` peer (`sync_vpn_to` puts our label).
         route.next_hop = match r.route.origin {
-            RouteOrigin::Local => outbox.local_addr?,
-            RouteOrigin::Peer(_) => r.route.next_hop?,
+            RouteOrigin::Peer(_) if !self.vpn_next_hop_self(peer, r) => r.route.next_hop?,
+            _ => outbox.local_addr?,
         };
         Some(AdvertisedVpn {
             key: *k,
@@ -417,14 +427,28 @@ impl BgpRib {
         };
         let (tx, negotiated) = (outbox.tx.clone(), outbox.negotiated_afs.contains(&family));
         let mut selected: Vec<(PathKey, AdvertisedVpn)> = Vec::new();
+        let mut uses = Vec::new();
         for (pk, r) in self.vpn_ranked(k) {
             if selected.len() >= limit {
                 break;
             }
-            if let Some(adv) = self.advertise_vpn(peer, k, &r) {
-                selected.push((pk, adv));
+            let Some(mut adv) = self.advertise_vpn(peer, k, &r) else {
+                continue;
+            };
+            if self.vpn_next_hop_self(peer, &r) {
+                // No label (yet): the next path, or nothing.
+                let Some(l) = self.own_vpn_label(peer, k, &r, &mut uses) else {
+                    continue;
+                };
+                adv.labels = vec![l];
+            } else if r.route.origin == RouteOrigin::Local
+                && !self.may_give_vrf_label(peer, k, &adv.labels)
+            {
+                continue;
             }
+            selected.push((pk, adv));
         }
+        self.settle_vpn_uses(peer, k, uses);
         let mut sent = self
             .vpn_adj_rib_out
             .entry(peer)

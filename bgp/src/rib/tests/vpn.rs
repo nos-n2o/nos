@@ -7,12 +7,12 @@ use crate::vpn::{Rd, VpnNlri};
 pub(super) const SRC: &str = "10.0.0.1"; // eBGP source, AS 65001
 pub(super) const EBGP: &str = "10.0.0.3"; // eBGP observer, AS 65003
 pub(super) const IBGP: &str = "10.0.0.4"; // iBGP observer, not a client
-const CLIENT: &str = "10.0.0.5"; // iBGP observer, route-reflector client
+pub(super) const CLIENT: &str = "10.0.0.5"; // iBGP observer, route-reflector client
 const CLIENT_SRC: &str = "10.0.0.6"; // iBGP source, client
-const I1: &str = "10.0.0.7"; // iBGP source, not a client
+pub(super) const I1: &str = "10.0.0.7"; // iBGP source, not a client
 
 pub(super) const RD1: Rd = [0, 0, 0xfd, 0xe9, 0, 0, 0, 1]; // 65001:1
-const RD2: Rd = [0, 0, 0xfd, 0xe9, 0, 0, 0, 2]; // 65001:2
+pub(super) const RD2: Rd = [0, 0, 0xfd, 0xe9, 0, 0, 0, 2]; // 65001:2
 pub(super) const RT: u64 = 0x0002_fde8_0000_0001; // RT:65000:1
 pub(super) const P: &str = "10.10.0.0/24";
 
@@ -25,7 +25,7 @@ pub(super) fn nlri(rd: Rd, p: &str, label: u32) -> VpnNlri {
     }
 }
 
-fn key(rd: Rd, p: &str) -> VpnKey<IpNet> {
+pub(super) fn key(rd: Rd, p: &str) -> VpnKey<IpNet> {
     (rd, prefix(p))
 }
 
@@ -75,7 +75,7 @@ pub(super) fn unreach(vpn: Vec<VpnNlri>) -> UpdateMessage {
     u
 }
 
-fn afs() -> HashSet<AddressFamily> {
+pub(super) fn afs() -> HashSet<AddressFamily> {
     HashSet::from([
         AddressFamily::Ipv4Unicast,
         AddressFamily::Vpnv4Unicast,
@@ -128,7 +128,7 @@ pub(super) fn feed(rib: &mut BgpRib, peer: &str, ibgp: bool, u: &UpdateMessage) 
     rib.handle_update(addr(peer), ibgp, v4("2.2.2.2"), u, &nos_rpl::ACCEPT_ALL);
 }
 
-fn vpns(rx: &mut mpsc::Receiver<OutboundUpdate>) -> Vec<OutboundUpdate> {
+pub(super) fn vpns(rx: &mut mpsc::Receiver<OutboundUpdate>) -> Vec<OutboundUpdate> {
     recv_all(rx)
         .into_iter()
         .filter(|u| {
@@ -607,13 +607,14 @@ fn a_lost_vpn_update_is_resent_from_the_backlog() {
 
 const RT2: u64 = 0x0002_fde8_0000_0002; // RT:65000:2
 
-fn vrfs() -> crate::vpn::VrfSet {
+pub(super) fn vrfs() -> crate::vpn::VrfSet {
     let vrf = |table: &str, import: Vec<u64>| crate::vpn::Vrf {
         table: table.to_string(),
         rd: [0; 8],
         import,
         export: vec![],
         soo: None,
+        redistribute: false,
     };
     crate::vpn::VrfSet(vec![vrf("red", vec![RT]), vrf("blue", vec![RT2, RT])])
 }
@@ -804,7 +805,7 @@ fn vrf_import_waits_for_the_end_of_a_graceful_restart_deferral() {
 const RD_RED: Rd = [0, 0, 0xfd, 0xe8, 0, 0, 0, 1]; // 65000:1
 const LOCAL: &str = "10.0.0.254"; // every `reg` session's own address
 
-fn export(p: &str, label: u32) -> nos_proto::VpnPrefix {
+pub(super) fn export(p: &str, label: u32) -> nos_proto::VpnPrefix {
     nos_proto::VpnPrefix {
         attrs: None,
         srv6: None,
@@ -815,7 +816,7 @@ fn export(p: &str, label: u32) -> nos_proto::VpnPrefix {
     }
 }
 
-fn full(routes: Vec<nos_proto::VpnPrefix>) -> nos_proto::VpnPrefixUpdate {
+pub(super) fn full(routes: Vec<nos_proto::VpnPrefix>) -> nos_proto::VpnPrefixUpdate {
     nos_proto::VpnPrefixUpdate::Full(routes)
 }
 
@@ -1333,6 +1334,7 @@ fn copies_of_one_key_are_held_imported_and_withdrawn_each_by_its_id() {
         import,
         export: vec![],
         soo: None,
+        redistribute: false,
     };
     rib.set_vpn_vrfs(crate::vpn::VrfSet(vec![
         vrf("red", vec![RT]),

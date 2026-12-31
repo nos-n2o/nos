@@ -35,6 +35,16 @@ fn reg(rib: &mut BgpRib, peer: &str, ibgp: bool) -> mpsc::Receiver<OutboundUpdat
     rx
 }
 
+fn key(p: &str) -> nos_proto::LabelKey {
+    nos_proto::LabelKey::Prefix(prefix(p))
+}
+
+/// `nos-ribd` takes the whole set.
+pub(super) fn settle(rib: &mut BgpRib) {
+    let push = rib.mpls_push(std::time::Instant::now()).unwrap();
+    rib.mpls_pushed(&push, &[], &[]);
+}
+
 pub(super) fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.mp_reach = vec![message::MpReachNlri {
@@ -222,8 +232,11 @@ fn a_reflected_path_keeps_its_label_and_next_hop_self_needs_ours() {
     );
     // The eBGP observer gets next-hop-self: nothing until a label is ours.
     assert_eq!(labeled(&mut rx[1]), []);
-    assert_eq!(rib.take_label_requests(), vec![prefix(P)]);
-    rib.set_local_labels(vec![(prefix(P), 100_000)]);
+    assert_eq!(rib.take_label_requests(), vec![key(P)]);
+    rib.set_local_labels(vec![(key(P), 100_000)]);
+    // Allocated is not installed (#2072): nothing goes out before the answer.
+    assert_eq!(labeled(&mut rx[1]), []);
+    settle(&mut rib);
     let ebgp = labeled(&mut rx[1]);
     assert!(
         matches!(
@@ -613,8 +626,9 @@ fn an_ipv6_labeled_route_is_readvertised_next_hop_self_with_our_ipv4_address() {
     );
     // The eBGP one waits for our label, then gets our IPv4 session address.
     assert_eq!(labeled(&mut rx[1]), []);
-    assert_eq!(rib.take_label_requests(), vec![prefix(P6)]);
-    rib.set_local_labels(vec![(prefix(P6), 100_001)]);
+    assert_eq!(rib.take_label_requests(), vec![key(P6)]);
+    rib.set_local_labels(vec![(key(P6), 100_001)]);
+    settle(&mut rib);
     let ebgp = labeled(&mut rx[1]);
     assert!(
         matches!(

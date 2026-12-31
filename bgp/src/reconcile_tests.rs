@@ -412,7 +412,7 @@ async fn restart_check_holds_the_first_ilm_push_only_after_a_restart() {
         )
         .await;
         assert!(ok);
-        assert_eq!(e.sessions.labeled_ilm().await.is_none(), held, "{count}");
+        assert_eq!(e.sessions.mpls_push().await.is_none(), held, "{count}");
         assert_eq!(
             e.sessions.applied().await.deferral_waiting.is_some(),
             deferring,

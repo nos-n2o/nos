@@ -530,6 +530,7 @@ mod tests {
             added_hops: 0,
             received_ov: None,
             tag: None,
+            carried: false,
         }
     }
 

@@ -10,7 +10,8 @@ mod vrf;
 
 pub use crate::evpn::{format_ext_community, format_rd, Rd};
 pub use ext_comm::{
-    format_soo, has_soo, is_route_target, route_targets, rt, sites_of_origin, soo_from_rt,
+    format_soo, has_soo, is_route_target, is_site_of_origin, route_targets, rt, sites_of_origin,
+    soo_from_rt,
 };
 pub use nlri::{
     decode_next_hop, decode_vpn_reach, decode_vpn_unreach, encode_next_hop, encode_vpn_reach,

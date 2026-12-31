@@ -2112,6 +2112,9 @@ async fn report_established(
     );
     rib.set_peer_color_steering(peer.remote_address, slot.peer.color_steering);
     rib.set_peer_link_state_receive(peer.remote_address, slot.peer.link_state_receive);
+    rib.set_peer_vpn_next_hop_self(peer.remote_address, slot.peer.vpn_next_hop_self);
+    rib.set_peer_site_of_origin(peer.remote_address, slot.peer.site_of_origin);
+    rib.set_peer_guard(peer.remote_address, slot.peer.guard(kind));
     rib.set_peer_aspa_reject(peer.remote_address, slot.aspa_reject());
     rib.set_peer_blackhole(
         peer.remote_address,

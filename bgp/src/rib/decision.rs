@@ -37,7 +37,67 @@ pub(super) fn redistributed_route() -> RibRoute {
         added_hops: 0,
         received_ov: None,
         tag: None,
+        carried: false,
     }
+}
+
+/// The attributes of `r` that cross the VPN between two VRFs (#2072): no
+/// Route Target (the VRF sets those, never the CE) and no confederation
+/// segment.
+pub(super) fn attrs_of(r: &RibRoute) -> nos_proto::VpnAttrs {
+    let mut as_path = (*r.as_path).clone();
+    as_path.strip_confed();
+    nos_proto::VpnAttrs {
+        as_path: as_path
+            .segments()
+            .map(|(k, asns)| (k as u8, asns.to_vec()))
+            .collect(),
+        origin: r.bgp_origin as u8,
+        med: r.med,
+        communities: r.communities.clone(),
+        large_communities: r.large_communities.clone(),
+        ext_communities: without_route_targets(&r.extended_communities).collect(),
+    }
+}
+
+fn without_route_targets(c: &[u64]) -> impl Iterator<Item = u64> + '_ {
+    c.iter()
+        .copied()
+        .filter(|c| !crate::vpn::is_route_target(*c))
+}
+
+/// Writes what crossed the VPN into the local route `r`, whose own extended
+/// communities stay. A Route Target in `a` is ignored again: the sender is
+/// another process.
+pub(super) fn set_attrs(r: &mut RibRoute, a: &nos_proto::VpnAttrs) {
+    let mut as_path = AsPath::default();
+    for (kind, asns) in &a.as_path {
+        if let Some(k) = crate::as_path::SegKind::from_wire(*kind) {
+            as_path.push_segment(k, asns);
+        }
+    }
+    r.as_path = Arc::new(as_path);
+    r.bgp_origin = match a.origin {
+        0 => message::Origin::Igp,
+        1 => message::Origin::Egp,
+        _ => message::Origin::Incomplete,
+    };
+    r.med = a.med;
+    r.communities.clone_from(&a.communities);
+    r.large_communities.clone_from(&a.large_communities);
+    for c in without_route_targets(&a.ext_communities) {
+        if !r.extended_communities.contains(&c) {
+            r.extended_communities.push(c);
+        }
+    }
+    r.carried = true;
+}
+
+/// Whether `r`'s attributes are another router's: learned from a peer, or
+/// carried over the VPN from one. The rules on what must not be passed on
+/// (MED, well-known and non-transitive communities) apply.
+fn received(r: &RibRoute) -> bool {
+    r.carried || matches!(r.origin, RouteOrigin::Peer(_))
 }
 
 /// `ORIGIN` rank for the decision process's step 4 — lower wins (`Igp` <
@@ -86,7 +146,8 @@ pub(super) fn peer_rank(route: &RibRoute) -> u8 {
 /// loop filter reads; then the labels to push toward the (single) next hop
 /// of a labeled-unicast winner (#1819), empty otherwise; last the UCMP
 /// weight of each next hop (#1783), empty for equal cost, and the steering
-/// colours of each next hop (#2059), empty when none has one.
+/// colours of each next hop (#2059), empty when none has one; last the best
+/// path's attributes when the table exports to a VPN (#2072).
 pub type Hops = (
     Vec<IpAddr>,
     Option<IpAddr>,
@@ -97,6 +158,7 @@ pub type Hops = (
     Vec<u32>,
     Vec<u32>,
     Vec<Vec<nos_proto::SrColor>>,
+    Option<Box<nos_proto::VpnAttrs>>,
 );
 
 /// A multipath set: next hops, weights and colours, as in [`Hops`].
@@ -251,10 +313,12 @@ pub(super) fn decision_cmp(
             // Step 10: lowest peer address, then lowest RFC 7911 path
             // id (two paths of one peer tie on steps 9 and 10), so the
             // order is total — reverse the comparison since `max_by`
-            // favors the greater element. A local route never reaches
-            // this arm against a peer one (already decided by step 2).
+            // favors the greater element. Of the local routes only one from
+            // the VPN gets here against a peer's (see step 2): it wins.
             match (a.origin, b.origin) {
                 (RouteOrigin::Peer(x), RouteOrigin::Peer(y)) => (y, b_id).cmp(&(x, a_id)),
+                (RouteOrigin::Local, RouteOrigin::Peer(_)) => std::cmp::Ordering::Greater,
+                (RouteOrigin::Peer(_), RouteOrigin::Local) => std::cmp::Ordering::Less,
                 _ => std::cmp::Ordering::Equal,
             }
         })
@@ -274,9 +338,11 @@ pub(super) fn multipath_cmp(
         .then_with(|| a.local_pref.cmp(&b.local_pref))
         .then_with(|| {
             // Step 2 (not an RFC step): a Local route beats any
-            // Peer(_) route.
-            let a_is_local = matches!(a.origin, RouteOrigin::Local);
-            let b_is_local = matches!(b.origin, RouteOrigin::Local);
+            // Peer(_) route, except one from the VPN (`redistribute from
+            // vpn`, #2072): it ranks as learned over iBGP, so the site's own
+            // CE wins.
+            let local = |r: &RibRoute| r.origin == RouteOrigin::Local && !r.learned_via_ibgp;
+            let (a_is_local, b_is_local) = (local(a), local(b));
             a_is_local.cmp(&b_is_local)
         })
         .then_with(|| b.as_path.selection_len().cmp(&a.as_path.selection_len())) // step 3
@@ -441,10 +507,10 @@ pub(super) fn otc_leak(remote: nos_proto::BgpRole, otc: Option<u32>, peer_as: u3
 /// RFC 1997: does a well-known community on a route *received from a peer*
 /// forbid sending it to `outbox`? Peer classes: own member AS (`is_ibgp`),
 /// another member AS of our confederation (`is_confed`), outside. Locally
-/// originated routes are never filtered.
+/// originated routes are never filtered, one carried over the VPN is.
 pub(super) fn well_known_blocks(best: &RibRoute, outbox: &PeerOutbox) -> bool {
     use message::{COMMUNITY_NO_ADVERTISE, COMMUNITY_NO_EXPORT, COMMUNITY_NO_EXPORT_SUBCONFED};
-    if !matches!(best.origin, RouteOrigin::Peer(_)) {
+    if !received(best) {
         return false;
     }
     let has = |c| best.communities.contains(&c);
@@ -535,6 +601,14 @@ pub(super) fn build_advertisement_with(
     let reflecting = eligibility(family, best, peer, outbox, source_is_rr_client)?;
     // Prefix ORF (#2063): the peer's filter (unicast), ANDed with the export policy.
     (flow.is_some() || outbox.orf.permits(prefix)).then_some(())?;
+    // RFC 4364 section 8: a route of the peer's own site never goes back to it.
+    if outbox
+        .site_of_origin
+        .is_some_and(|s| crate::vpn::has_soo(&best.extended_communities, s))
+    {
+        tracing::debug!(%peer, %prefix, evt_key = "*", evt = "advertisement-suppressed-by-site-of-origin", "advertisement suppressed by site of origin");
+        return None;
+    }
     let llgr_demote = llgr_export(&best.communities, outbox)?;
     // RFC 1997, on the stored (post-import-policy) route and before the
     // export policy, so only an import policy can lift it.
@@ -553,11 +627,7 @@ pub(super) fn build_advertisement_with(
     // so a MED the policy sets (or a locally originated one) is still sent.
     // RFC 7947 §2.2: a route server passes MED through unchanged to its clients.
     // RFC 5065 §5.3: kept within the confederation too.
-    if !outbox.is_ibgp
-        && !outbox.is_confed
-        && !outbox.is_rs_client
-        && matches!(best.origin, RouteOrigin::Peer(_))
-    {
+    if !outbox.is_ibgp && !outbox.is_confed && !outbox.is_rs_client && received(best) {
         adjusted.med = None;
     }
     // RFC 8326 §4.2: tag unicast and VPN exports toward eBGP before the
@@ -623,11 +693,11 @@ pub(super) fn build_advertisement_with(
     // don't leave the AS (kept across a confederation, like MED). Only the
     // received ones: one our own export policy or a local route carries
     // (a link bandwidth for the eBGP neighbour, #1783) is sent.
-    if !outbox.is_ibgp && !outbox.is_confed && matches!(best.origin, RouteOrigin::Peer(_)) {
-        let received = &best.extended_communities;
+    if !outbox.is_ibgp && !outbox.is_confed && received(best) {
+        let theirs = &best.extended_communities;
         adjusted
             .extended_communities
-            .retain(|c| c >> 62 & 1 == 0 || !received.contains(c));
+            .retain(|c| c >> 62 & 1 == 0 || !theirs.contains(c));
     }
     // RFC 8097 §2: at most one, regenerated from our own state.
     adjusted

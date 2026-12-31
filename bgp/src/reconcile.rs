@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use nos_proto::{AddressFamily, DiffScope, Event, ServiceRef, SourceAddress, LOOPBACK_PREFIX};
+use nos_proto::{DiffScope, Event, ServiceRef, SourceAddress, LOOPBACK_PREFIX};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
@@ -309,6 +309,11 @@ fn resolve_one(
         announce_rpki_state: group.announce_rpki_state,
         color_steering: group.color_steering,
         link_state_receive: group.link_state_receive,
+        vpn_next_hop_self: group.vpn_next_hop_self,
+        site_of_origin: group
+            .site_of_origin
+            .as_deref()
+            .and_then(nos_proto::evpn_id::parse_soo),
         aspa_reject_invalid: group.aspa_reject_invalid,
         soft_reconfiguration_inbound: group.soft_reconfiguration_inbound,
         blackhole: group.blackhole.as_ref().map(|b| {
@@ -499,6 +504,14 @@ async fn resync(
         .collect();
     // The VRFs whose `vpn` rides this (underlay) instance (RFC 4364 import).
     let mut vpn_vrfs = crate::vpn::VrfSet::from_config(&cfg, instance);
+    // The attributes of our own table's routes cross its VPN (#2072).
+    let own_table = cfg
+        .routing_tables
+        .iter()
+        .find(|t| Some(&t.name) == own.routing_table.as_ref());
+    sessions
+        .set_vpn_attrs(own_table.is_some_and(|t| t.vpn.bgp_instance.is_some()))
+        .await;
     // RFC 4684: our membership is every import RT of this instance.
     let mut rtc_membership = crate::rib::rtc_membership(&cfg, instance);
 
@@ -631,8 +644,8 @@ fn bfd_target(
 /// Once per process before any session starts: does the owning `nos-ribd`
 /// still hold BGP routes or MPLS entries (a restarted `nos-bgpd`, `nos-ribd`
 /// kept running)? Then our forwarding state was preserved: with graceful
-/// restart, start selection deferral (RFC 4724 §4.1); with a labeled-unicast
-/// peer-group, hold the first ILM push (#2071), graceful restart or not.
+/// restart, start selection deferral (RFC 4724 §4.1); with a peer-group
+/// that gets labels of ours, hold the first ILM push (#2071), graceful restart or not.
 /// `false` (retry next pass) while the VRF or the count isn't answerable yet.
 async fn restart_check(
     watchdog_socket: &Path,
@@ -642,14 +655,7 @@ async fn restart_check(
     sessions: &SessionManager,
 ) -> bool {
     let restart_time = own.graceful_restart.enabled_restart_time();
-    let labeled = own.peer_groups.iter().any(|g| {
-        g.address_families.iter().any(|f| {
-            matches!(
-                f,
-                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
-            )
-        })
-    });
+    let labeled = own.gives_labels();
     if restart_time.is_none() && !labeled {
         return true;
     }

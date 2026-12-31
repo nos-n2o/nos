@@ -635,7 +635,8 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         )
     );
 
@@ -655,7 +656,8 @@ fn runner_up_backup_also_requires_resolvable_next_hop() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         )
     );
 }
@@ -842,7 +844,8 @@ fn push_snapshot_carries_runner_up_as_backup() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         ))
     );
 
@@ -860,7 +863,8 @@ fn push_snapshot_carries_runner_up_as_backup() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         ))
     );
 }

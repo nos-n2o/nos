@@ -702,6 +702,26 @@ pub struct BgpConfederation {
     pub peers: Vec<u32>,
 }
 
+impl BgpInstance {
+    /// Whether some peer may get a label of ours that `nos-ribd` must have an
+    /// entry or a guard for (`PushBgpMpls`, #2072): any labeled-unicast
+    /// family, and a VPN one with `vpn-next-hop-self` or over eBGP.
+    #[must_use]
+    pub fn gives_labels(&self) -> bool {
+        use crate::AddressFamily::{
+            Ipv4LabeledUnicast, Ipv6LabeledUnicast, Vpnv4Unicast, Vpnv6Unicast,
+        };
+        self.peer_groups.iter().any(|g| {
+            let has = |a, b| g.address_families.iter().any(|f| *f == a || *f == b);
+            let ebgp = g.remote_as_kind != Some(crate::RemoteAsKind::Internal)
+                && g.remote_as != self.asn
+                && !self.confederation.is_member(g.remote_as);
+            has(Ipv4LabeledUnicast, Ipv6LabeledUnicast)
+                || (has(Vpnv4Unicast, Vpnv6Unicast) && (g.vpn_next_hop_self || ebgp))
+        })
+    }
+}
+
 impl BgpConfederation {
     /// `asn` is another member AS — only meaningful with an identifier set.
     pub fn is_member(&self, asn: u32) -> bool {
@@ -2002,5 +2022,28 @@ mod tests {
             "rs-client group: the peers are clients"
         );
         assert!(!check(65001, Some(Customer), false, true, false));
+    }
+
+    #[test]
+    fn labels_are_given_over_ebgp_or_with_next_hop_self() {
+        use crate::AddressFamily::{Ipv4LabeledUnicast, Ipv4Unicast, Vpnv6Unicast};
+        let gives = |remote_as: u32, family, nhs: bool| {
+            let mut inst = instance("r1", 65000);
+            inst.confederation = crate::schema::BgpConfederation {
+                identifier: Some(65100),
+                peers: vec![65002],
+            };
+            let mut g = group_with_flags("pg1", remote_as, false, false);
+            g.address_families = vec![family];
+            g.vpn_next_hop_self = nhs;
+            inst.peer_groups = vec![g];
+            inst.gives_labels()
+        };
+        assert!(gives(65000, Ipv4LabeledUnicast, false));
+        assert!(gives(65001, Vpnv6Unicast, false));
+        assert!(gives(65000, Vpnv6Unicast, true));
+        assert!(!gives(65000, Vpnv6Unicast, false));
+        assert!(!gives(65002, Vpnv6Unicast, false), "a confederation member");
+        assert!(!gives(65001, Ipv4Unicast, false));
     }
 }

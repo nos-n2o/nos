@@ -134,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
             }
         }
     });
-    let labeled_task = nos_bgp::labeled_client::spawn(
+    let labeled_task = nos_bgp::mpls_client::spawn(
         args.watchdog_socket.clone(),
         sessions.clone(),
         shutdown_rx.clone(),

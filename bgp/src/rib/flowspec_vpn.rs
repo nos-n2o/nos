@@ -197,8 +197,7 @@ impl BgpRib {
             .flatten()
             .flat_map(|(k, ids)| ids.values().map(move |r| (k, r)))
         {
-            if r.route.next_hop.is_some()
-                && self.next_hop_feasible(r.route.next_hop)
+            if self.vpn_path_feasible(r)
                 && self
                     .vpn_vrfs
                     .import_targets(&r.route.extended_communities)

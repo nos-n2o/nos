@@ -297,3 +297,24 @@ fn every_vpn_candidate_is_offered_with_its_attributes() {
     let got: Vec<_> = got.into_iter().map(|r| (r.prefix, r.attrs)).collect();
     assert_eq!(got, [(a, Some(attrs)), (b, Some(Box::default()))]);
 }
+
+/// The cases `nos-bgpd` runs too: both must give the same answer.
+#[test]
+fn vpn_next_hops_resolve_as_nos_bgpd_decides() {
+    for c in nos_test_support::VPN_NEXT_HOPS {
+        let mut rib = Rib::new();
+        for p in c.igp {
+            igp(&mut rib, p, vec![hop("10.0.1.2", &[])]);
+        }
+        for (p, nh, label) in c.bgp {
+            let labels: Vec<u32> = label.filter(|l| *l != 3).into_iter().collect();
+            rib.upsert(entry(p, vec![hop(nh, &labels)], RouteSource::Bgp));
+        }
+        let q = NextHopQuery {
+            vpn: true,
+            srv6_sid: c.sid.then(|| c.address.parse().unwrap()),
+            ..NextHopQuery::from(ip(c.address))
+        };
+        assert_eq!(rib.resolve(&q).is_some(), c.resolves, "{}", c.name);
+    }
+}

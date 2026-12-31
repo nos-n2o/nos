@@ -4,8 +4,10 @@
 #![cfg(feature = "fakes")]
 
 mod fakes;
+mod next_hop;
 mod ports;
 pub use fakes::*;
+pub use next_hop::{NextHopCase, VPN_NEXT_HOPS};
 pub use ports::free_port;
 
 #[cfg(test)]

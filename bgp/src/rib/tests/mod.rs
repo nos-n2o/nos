@@ -54,6 +54,8 @@ mod unicast_feed;
 mod unknown_attr;
 mod unnegotiated;
 mod vpn;
+mod vpn_attrs;
+mod vpn_label;
 
 fn prefix(s: &str) -> IpNet {
     s.parse().unwrap()

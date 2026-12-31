@@ -305,11 +305,11 @@ async fn wait_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>)
 
 fn to_route(
     prefix: IpNet,
-    (next_hops, backup_next_hop, discard, metric, ibgp, tag, labels, weights, colors): &crate::rib::Hops,
+    (next_hops, backup_next_hop, discard, metric, ibgp, tag, labels, weights, colors, attrs): &crate::rib::Hops,
     ifaces: &Ifaces,
 ) -> BgpRoute {
     BgpRoute {
-        attrs: None,
+        attrs: attrs.clone(),
         tag: *tag,
         ibgp: *ibgp,
         prefix,
@@ -375,6 +375,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            None,
         );
         let ifaces = Ifaces::from([(ll, "eth1".to_string())]);
         let r = to_route("198.51.100.0/24".parse().unwrap(), &hops, &ifaces);
@@ -467,6 +468,7 @@ mod tests {
                         Vec::new(),
                         Vec::new(),
                         Vec::new(),
+                        None,
                     ),
                 )
             })
@@ -609,6 +611,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -623,6 +626,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let want = BgpRoute {
@@ -661,6 +665,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -675,6 +680,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let mut want = route("10.0.0.0/24", &["10.0.0.1"], None);
@@ -703,6 +709,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -717,6 +724,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         assert_eq!(
@@ -746,6 +754,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         let new_routes = HashMap::from([(
@@ -760,6 +769,7 @@ mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                None,
             ),
         )]);
         assert_eq!(

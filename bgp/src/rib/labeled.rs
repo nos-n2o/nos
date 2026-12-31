@@ -9,10 +9,10 @@
 //! label while its next hop is passed unchanged, and gets a label allocated
 //! by `nos-ribd` when the advertisement rewrites the next hop to ours (the
 //! ILM entry then swaps it to the received label). Until that label is
-//! known the route is not advertised (`wanted`, drained by
-//! `labeled_client`).
+//! known and its entry is installed the route is not advertised
+//! (`vpn_label`, `mpls_client`).
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 
 use ipnet::IpNet;
@@ -51,8 +51,6 @@ pub(super) struct Labeled {
     pub(super) out: HashMap<IpAddr, HashMap<IpNet, AdvertisedLabeled>>,
     /// Our label per prefix re-advertised next-hop-self (from `nos-ribd`).
     pub(super) local_labels: HashMap<IpNet, u32>,
-    /// Prefixes waiting for a label from `nos-ribd`.
-    pub(super) wanted: BTreeSet<IpNet>,
     /// The first ILM push waits for this (#2071).
     pub(super) hold: IlmHold,
     /// Per peer, the prefixes kept across a graceful restart and not
@@ -66,11 +64,16 @@ pub(super) struct Labeled {
 /// startup hold.
 pub const ILM_HOLD: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long of it a configured peer without a session counts (#2072): one
+/// that is down must not hold the push to the end.
+pub const ILM_PEER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// #2071: after a restart (`nos-ribd` still holds state of the previous
 /// process, `reconcile::restart_check`) the first ILM push waits for the
-/// End-of-RIB of every configured labeled-unicast peer family, or `ILM_HOLD`:
-/// an earlier (partial) set would make `nos-ribd` remove the swap entries the
-/// previous process installed. A first start holds nothing.
+/// End-of-RIB of every labeled-unicast (and, with `vpn-next-hop-self`, VPN)
+/// peer family, or `ILM_HOLD`: an earlier (partial) set would make `nos-ribd`
+/// remove the swap entries the previous process installed. A first start
+/// holds nothing.
 #[derive(Debug, Default)]
 pub(super) struct IlmHold {
     /// The first push is held; ends once.
@@ -81,6 +84,19 @@ pub(super) struct IlmHold {
     /// before the first config pass.
     peers: Option<HashSet<(IpAddr, AddressFamily)>>,
     eor: HashSet<(IpAddr, AddressFamily)>,
+    /// Set with `on`, until `nos-ribd` answered the first push: no route with
+    /// a label of ours went out yet.
+    pub(super) unanswered: bool,
+    /// The End-of-RIBs held back meanwhile: a restarting peer keeps our old
+    /// labeled routes until then (RFC 4724).
+    pub(super) owed: HashSet<(IpAddr, AddressFamily)>,
+}
+
+pub(crate) fn is_labeled(f: AddressFamily) -> bool {
+    matches!(
+        f,
+        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
+    )
 }
 
 impl LabeledPath {
@@ -397,6 +413,7 @@ impl BgpRib {
                 route: r.clone(),
             });
         }
+        let mut covers = self.labeled.loc.contains_key(&prefix);
         let candidates: Vec<Candidate> = paths.iter().map(|p| (p.route.clone(), 0)).collect();
         let new = best_index(&candidates, &self.igp).map(|i| paths[i].clone());
         if self.labeled.loc.get(&prefix) != new.as_ref() {
@@ -406,7 +423,11 @@ impl BgpRib {
             };
             // `push_entry` reads it.
             self.unicast_changes.mark(prefix);
+            covers = true;
             self.loc_tap_labeled(prefix);
+        }
+        if covers {
+            self.vpn_cover_changed(prefix);
         }
         if self.deferring() {
             return;
@@ -417,19 +438,17 @@ impl BgpRib {
         }
     }
 
-    /// `loc`'s path of `prefix` rewritten for `peer`: `Err(())` when it needs
-    /// a label of ours that `nos-ribd` has not given yet.
+    /// `loc`'s path of `prefix` rewritten for `peer`: `None` when it must not
+    /// have it. The label is `None` when it takes one of ours.
     fn advertise_labeled(
         &self,
         peer: IpAddr,
         prefix: IpNet,
         path: &LabeledPath,
-    ) -> Result<Option<AdvertisedLabeled>, ()> {
-        let Some(outbox) = self.peer_outboxes.get(&peer) else {
-            return Ok(None);
-        };
+    ) -> Option<(Option<u32>, AdvertisedRoute)> {
+        let outbox = self.peer_outboxes.get(&peer)?;
         let family = labeled_family(prefix);
-        let Some(route) = build_advertisement(
+        let route = build_advertisement(
             prefix,
             &path.route,
             peer,
@@ -438,16 +457,29 @@ impl BgpRib {
             self.source_is_rr_client(&path.route),
             self.cluster_id,
             Some((family, outbox.export_policy.as_ref(), None)),
-        ) else {
-            return Ok(None);
-        };
+        )?;
         let label = match path.route.origin {
-            RouteOrigin::Local => IMPLICIT_NULL,
+            RouteOrigin::Local => Some(IMPLICIT_NULL),
             // A reflected path keeps its next hop, so its label stays valid.
-            RouteOrigin::Peer(_) if path.route.next_hop == Some(route.next_hop) => path.label,
-            RouteOrigin::Peer(_) => *self.labeled.local_labels.get(&prefix).ok_or(())?,
+            RouteOrigin::Peer(_) if path.route.next_hop == Some(route.next_hop) => Some(path.label),
+            RouteOrigin::Peer(_) => None,
         };
-        Ok(Some(AdvertisedLabeled { label, route }))
+        Some((label, route))
+    }
+
+    /// Our label of `prefix` for `peer`, `None` (it waits) until `nos-ribd`
+    /// gave it, has its entry and lets the peer use it.
+    fn own_unicast_label(&mut self, peer: IpAddr, prefix: IpNet) -> Option<u32> {
+        let label = self.labeled.local_labels.get(&prefix).copied();
+        if let Some(l) = label {
+            if self.ours.may_give(peer, l, true) {
+                return Some(l);
+            }
+        } else {
+            self.ours.wanted.insert(nos_proto::LabelKey::Prefix(prefix));
+        }
+        self.ours.waiting_unicast.insert((peer, prefix));
+        None
     }
 
     /// Brings `peer` in line with `prefix`, diffed against what it was last
@@ -466,15 +498,11 @@ impl BgpRib {
             .labeled
             .loc
             .get(&prefix)
-            .map(|p| self.advertise_labeled(peer, prefix, p));
-        let adv = match adv {
-            Some(Ok(a)) => a,
-            Some(Err(())) => {
-                self.labeled.wanted.insert(prefix);
-                None
-            }
-            None => None,
-        };
+            .and_then(|p| self.advertise_labeled(peer, prefix, p));
+        let adv = adv.and_then(|(label, route)| {
+            let label = label.or_else(|| self.own_unicast_label(peer, prefix))?;
+            Some(AdvertisedLabeled { label, route })
+        });
         let sent = self.labeled.out.entry(peer).or_default();
         match adv {
             Some(a) => {
@@ -530,44 +558,15 @@ impl BgpRib {
         }
     }
 
-    /// The prefixes waiting for a label of ours, drained.
-    pub fn take_label_requests(&mut self) -> Vec<IpNet> {
-        let wanted = std::mem::take(&mut self.labeled.wanted);
-        wanted
-            .into_iter()
-            .filter(|p| !self.labeled.local_labels.contains_key(p))
-            .collect()
-    }
-
-    /// Puts back requests that could not be sent.
-    pub fn request_labels(&mut self, prefixes: Vec<IpNet>) {
-        self.labeled.wanted.extend(prefixes);
-    }
-
-    /// Labels `nos-ribd` allocated: every peer of those prefixes is synced.
-    pub fn set_local_labels(&mut self, labels: Vec<(IpNet, u32)>) {
-        let prefixes: Vec<IpNet> = labels.iter().map(|(p, _)| *p).collect();
-        self.labeled.local_labels.extend(labels);
-        let peers: Vec<IpAddr> = self.peer_outboxes.keys().copied().collect();
-        for prefix in prefixes {
-            for &peer in &peers {
-                self.sync_labeled_to(peer, prefix, false);
-            }
-        }
-    }
-
-    /// The configured labeled-unicast peer families the first ILM push
-    /// waits for (`IlmHold`).
+    /// The configured peer families the first ILM push waits for
+    /// (`IlmHold`).
     pub fn set_labeled_peers(&mut self, peers: HashSet<(IpAddr, AddressFamily)>) {
         self.labeled.hold.peers = Some(peers);
     }
 
     /// An End-of-RIB of `family` from `peer`, for `IlmHold`.
     pub(super) fn labeled_end_of_rib(&mut self, peer: IpAddr, family: AddressFamily) {
-        if matches!(
-            family,
-            AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
-        ) {
+        if is_labeled(family) || crate::fsm::is_vpn(family) {
             self.labeled.hold.eor.insert((peer, family));
         }
     }
@@ -575,6 +574,7 @@ impl BgpRib {
     /// `nos-ribd` kept a previous process's state: hold the first ILM push.
     pub fn begin_ilm_hold(&mut self) {
         self.labeled.hold.on = true;
+        self.labeled.hold.unanswered = true;
     }
 
     /// Whether the ILM set may be pushed (`IlmHold`).
@@ -589,7 +589,17 @@ impl BgpRib {
             return true;
         }
         let started = *h.started.get_or_insert(now);
-        let all_in = h.peers.as_ref().is_some_and(|p| p.is_subset(&h.eor));
+        let up = &self.peer_outboxes;
+        let all_in = h.peers.as_ref().is_some_and(|peers| {
+            peers.iter().all(|(peer, f)| {
+                h.eor.contains(&(*peer, *f))
+                    || up
+                        .get(peer)
+                        .map_or(now.duration_since(started) >= ILM_PEER_WAIT, |o| {
+                            !o.negotiated_afs.contains(f)
+                        })
+            })
+        });
         if all_in || now.duration_since(started) >= ILM_HOLD {
             h.on = false;
             let reason = if all_in { "end-of-rib" } else { "timer" };

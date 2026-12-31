@@ -923,6 +923,7 @@ mod tests {
             import: vec![],
             export: vec![],
             soo: None,
+            redistribute: false,
         };
         sessions.set_vpn_vrfs(VrfSet(vec![red])).await;
         let (tx, rx) = watch::channel(false);

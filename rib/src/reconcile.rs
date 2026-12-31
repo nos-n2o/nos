@@ -140,17 +140,9 @@ fn configured_igp_owners(cfg: &Config, table: &str) -> HashSet<IgpOwner> {
 /// Whether the BGP instance of `t` gives labels of its own to a peer, so it
 /// pushes them (`PushBgpMpls`) after every start.
 fn gives_labels(cfg: &Config, t: &nos_proto::RoutingTable) -> bool {
-    use nos_proto::AddressFamily::{Ipv4LabeledUnicast, Ipv6LabeledUnicast};
     cfg.bgp_instances
         .iter()
-        .filter(|i| t.bgp_instance.as_ref() == Some(&i.name))
-        .flat_map(|i| &i.peer_groups)
-        .any(|g| {
-            g.vpn_next_hop_self
-                || g.address_families
-                    .iter()
-                    .any(|f| matches!(f, Ipv4LabeledUnicast | Ipv6LabeledUnicast))
-        })
+        .any(|i| t.bgp_instance.as_ref() == Some(&i.name) && i.gives_labels())
 }
 
 /// The producers the running config says feed `table`.

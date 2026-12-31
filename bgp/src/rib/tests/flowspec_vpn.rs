@@ -25,6 +25,7 @@ pub(super) fn vrf(table: &str, import: Vec<u64>, soo: Option<u64>) -> Vrf {
         import,
         export: vec![],
         soo,
+        redistribute: false,
     }
 }
 

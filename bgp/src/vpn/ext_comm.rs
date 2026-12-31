@@ -27,13 +27,19 @@ pub fn route_targets(communities: &[u64]) -> Vec<u64> {
         .collect()
 }
 
+/// Whether `c` is a Site of Origin.
+#[must_use]
+pub fn is_site_of_origin(c: u64) -> bool {
+    is_vpn_type(c, SUB_SOO)
+}
+
 /// The Sites of Origin among `communities`, in order.
 #[must_use]
 pub fn sites_of_origin(communities: &[u64]) -> Vec<u64> {
     communities
         .iter()
         .copied()
-        .filter(|c| is_vpn_type(*c, SUB_SOO))
+        .filter(|c| is_site_of_origin(*c))
         .collect()
 }
 

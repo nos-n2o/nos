@@ -130,6 +130,7 @@ mod shared;
 mod stats;
 mod vpn_import;
 mod vpn_in;
+mod vpn_label;
 mod vpn_out;
 pub use changes::{Changes, Drained};
 pub use evpn_in::EvpnGroup;
@@ -148,8 +149,12 @@ pub(crate) use vpn_out::VpnCopy;
 use adj_in::{evpn_mac_key, mobility_key, AddPathSent, PathCounts, PathKey, PeerTable};
 pub use decision::Hops;
 use decision::Multipath;
+pub(crate) use labeled::is_labeled;
+pub use vpn_label::MplsPush;
 /// `rib_push_client`'s drain: per changed prefix, its entry now.
 pub type UnicastDrained = Drained<IpNet, Option<Hops>>;
+/// A redistributed prefix's tag and, from the VPN, its path attributes.
+type RawRedistributed = (Option<u32>, Option<Box<nos_proto::VpnAttrs>>);
 use decision::{
     best_index, best_path, build_advertisement, eligibility, igp_lookup, multipath_colors,
     multipath_next_hops, multipath_weights, origin_rank, otc_leak, rank, redistributed_route,
@@ -657,6 +662,9 @@ pub struct RibRoute {
     /// Local route tag (`this.bgp.tag`, #1591): set by import/redistribute
     /// policy, never sent to a peer and not a path attribute. `None` = 0.
     pub tag: Option<u32>,
+    /// The attributes crossed a VPN (`VpnAttrs`, #2072): those of a CE's
+    /// route, though `origin` is `Local`.
+    pub carried: bool,
     /// The Color extended communities of an eBGP peer without
     /// `color-steering`: they are propagated, but steer nothing (#2059).
     /// `None` when there is none, so a route without colours pays 8 bytes.
@@ -857,6 +865,8 @@ struct PeerOutbox {
     is_rs_client: bool,
     /// RFC 8097: attach the route's validation state (`set_peer_rpki_state`).
     announce_rpki_state: bool,
+    /// The peer-group's Site of Origin: a route that has it is not sent.
+    site_of_origin: Option<u64>,
     /// RFC 8326: tag every export on this eBGP session with 65535:0
     /// (`BgpRib::set_graceful_shutdown`).
     gs_send: bool,
@@ -1086,6 +1096,12 @@ pub struct BgpRib {
     vpn_adj_rib_in: vpn_in::VpnIn,
     /// RFC 8277 labeled unicast (#1819), see `labeled`.
     labeled: labeled::Labeled,
+    /// The labels of ours that peers get (#2072), see `vpn_label`.
+    ours: vpn_label::OurLabels,
+    /// The peer-group `site-of-origin` of each peer that has one.
+    soo_peers: HashMap<IpAddr, u64>,
+    /// The table exports to a VPN: `push_entry` adds the path attributes.
+    vpn_attrs: bool,
     /// BGP-LS (#2061), see `opaque`.
     opaque: opaque::Opaque,
     /// Received VPN Flowspec (SAFI 134) rules per peer (#1084).
@@ -1198,7 +1214,7 @@ pub struct BgpRib {
     /// The unfiltered prefix set as told by `nos-ribd`'s
     /// `RedistributeUpdate` — the raw truth `redistributed` below is
     /// filtered from (see `apply_redistribute_update`/`set_redistribute_policy`).
-    redistribute_raw: HashMap<IpNet, Option<u32>>,
+    redistribute_raw: HashMap<IpNet, RawRedistributed>,
     /// `redistribute_raw` filtered through `redistribute_policy` — this is
     /// what best-path selection (`recompute_and_propagate`) actually reads.
     redistributed: HashMap<IpNet, RibRoute>,
@@ -1318,6 +1334,9 @@ impl BgpRib {
             flowspec_validation: HashMap::new(),
             vpn_adj_rib_in: vpn_in::VpnIn::default(),
             labeled: labeled::Labeled::default(),
+            ours: vpn_label::OurLabels::default(),
+            soo_peers: HashMap::new(),
+            vpn_attrs: false,
             opaque: opaque::Opaque::default(),
             vpn_loc: HashMap::new(),
             vpn_local: HashMap::new(),
@@ -1717,6 +1736,30 @@ impl BgpRib {
         }
     }
 
+    /// The peer-group's `site-of-origin` (RFC 4364 section 7, #2072): every
+    /// route from `peer` gets it, none that has it goes to `peer`. Call
+    /// before `peer_established`.
+    pub fn set_peer_site_of_origin(&mut self, peer: IpAddr, soo: Option<u64>) {
+        match soo {
+            Some(s) => self.soo_peers.insert(peer, s),
+            None => self.soo_peers.remove(&peer),
+        };
+    }
+
+    /// Whether the owning table exports its routes to a VPN: they are pushed
+    /// with their path attributes.
+    pub fn set_vpn_attrs(&mut self, on: bool) {
+        if self.vpn_attrs != on {
+            self.vpn_attrs = on;
+            self.unicast_changes.mark_all();
+        }
+    }
+
+    /// `VpnAttrs` of the route `push_entry` sends, when the table wants them.
+    fn export_attrs(&self, r: &RibRoute) -> Option<Box<nos_proto::VpnAttrs>> {
+        self.vpn_attrs.then(|| Box::new(decision::attrs_of(r)))
+    }
+
     /// Sets the broadcast domains fed by `fdb_push_client`.
     pub fn set_fdb_domains(&mut self, domains: Vec<String>) {
         self.fdb_domains = domains;
@@ -1782,6 +1825,7 @@ impl BgpRib {
                 labeled::push_labels(p.label),
                 Vec::new(),
                 decision::hop_colors([r]),
+                self.export_attrs(r),
             ));
         }
         let route = self.loc_rib.get(&prefix)?;
@@ -1797,6 +1841,7 @@ impl BgpRib {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
+                self.export_attrs(route),
             ));
         }
         let (hops, weights, colors) = self
@@ -1815,6 +1860,7 @@ impl BgpRib {
             Vec::new(),
             weights,
             colors,
+            self.export_attrs(route),
         ))
     }
 
@@ -2247,6 +2293,7 @@ impl BgpRib {
             self.recompute_and_propagate(prefix);
         }
         self.opaque_igp_changed((!first).then_some(&old));
+        self.sync_moved_hops(None);
         // A VRF imports only feasible VPN paths: a rule's validity there
         // moves with the IGP too (#1083).
         self.revalidate_all_vpn_flows();
@@ -2369,6 +2416,7 @@ impl BgpRib {
         self.evpn_adj_rib_out.remove(&peer);
         self.flowspec_adj_rib_out.remove(&peer);
         self.vpn_adj_rib_out.remove(&peer);
+        self.our_labels_peer_down(peer);
         self.vpn_next_id.retain(|(p, _), _| *p != peer);
         self.vpn_flow_adj_rib_out.remove(&peer);
         self.vpn_flow_next_id.retain(|(p, _), _| *p != peer);
@@ -2453,8 +2501,10 @@ impl BgpRib {
     pub fn apply_redistribute_update(&mut self, update: RedistributeUpdate) {
         match update {
             RedistributeUpdate::Full(routes) => {
-                let new_raw: HashMap<IpNet, Option<u32>> =
-                    routes.iter().map(|r| (r.prefix, r.tag)).collect();
+                let new_raw: HashMap<IpNet, RawRedistributed> = routes
+                    .into_iter()
+                    .map(|r| (r.prefix, (r.tag, r.attrs)))
+                    .collect();
                 let touched: Vec<IpNet> = self
                     .redistribute_raw
                     .keys()
@@ -2469,7 +2519,8 @@ impl BgpRib {
                 }
             }
             RedistributeUpdate::Add(route) => {
-                self.redistribute_raw.insert(route.prefix, route.tag);
+                self.redistribute_raw
+                    .insert(route.prefix, (route.tag, route.attrs));
                 self.refilter_redistribute(route.prefix);
                 self.recompute_and_propagate(route.prefix);
             }
@@ -2528,12 +2579,14 @@ impl BgpRib {
     /// as needed. Returns whether the entry actually changed — callers use
     /// this to decide whether `recompute_and_propagate` is warranted.
     fn refilter_redistribute(&mut self, prefix: IpNet) -> bool {
-        let new = if let Some(&tag) = self.redistribute_raw.get(&prefix) {
-            let route = RibRoute {
-                tag,
-                validation_state: self.validate(prefix, &AsPath::default()),
-                ..redistributed_route()
-            };
+        let new = if let Some((tag, attrs)) = self.redistribute_raw.get(&prefix) {
+            let mut route = redistributed_route();
+            if let Some(a) = attrs {
+                decision::set_attrs(&mut route, a);
+                route.learned_via_ibgp = true;
+            }
+            route.tag = *tag;
+            route.validation_state = self.validate(prefix, &route.as_path);
             apply_policy(prefix, route, &self.redistribute_policy, None, None)
         } else {
             None
@@ -2630,6 +2683,10 @@ impl BgpRib {
         self.recompute_prefix(prefix);
         // A local route is also a labeled candidate (#1819).
         self.select_labeled(prefix);
+        // An SRv6 SID may resolve through this route (#2072).
+        if matches!(prefix, IpNet::V6(_)) && self.vpn_adj_rib_in.has_sid_in(prefix) {
+            self.vpn_cover_changed(prefix);
+        }
         // Every unicast change funnels through here, `unchanged` or not
         // (rule (c) reads non-best paths too).
         self.revalidate_around(prefix);

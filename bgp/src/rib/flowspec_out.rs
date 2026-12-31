@@ -104,6 +104,7 @@ pub(super) fn flow_rib_route(peer: IpAddr, r: &FlowspecRoute, confed: bool) -> R
         added_hops: 0,
         received_ov: None,
         tag: None,
+        carried: false,
     }
 }
 

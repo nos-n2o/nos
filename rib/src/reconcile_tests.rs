@@ -1403,6 +1403,8 @@ fn a_bgp_instance_that_gives_labels_is_waited_for() {
     let waits = |cfg: &Config| configured_sources(cfg, "rt1").contains(&Pending::BgpMpls);
     assert!(!waits(&cfg));
     cfg.bgp_instances[0].peer_groups[0].vpn_next_hop_self = true;
+    assert!(!waits(&cfg), "no VPN family");
+    cfg.bgp_instances[0].peer_groups[0].address_families = vec![AddressFamily::Vpnv4Unicast];
     assert!(waits(&cfg));
     cfg.bgp_instances[0].peer_groups[0].vpn_next_hop_self = false;
     cfg.bgp_instances[0].peer_groups[0].address_families = vec![AddressFamily::Ipv4LabeledUnicast];

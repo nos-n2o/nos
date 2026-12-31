@@ -2,6 +2,7 @@
 //! advertisement to a freshly established peer. Moved verbatim out of
 //! `rib.rs`.
 
+use super::labeled::is_labeled;
 use super::opaque::is_opaque;
 use super::{
     build_advertisement, family_of, info, message, warn, AddressFamily, Arc, BgpRib,
@@ -26,13 +27,6 @@ pub(super) struct GrTimer {
     /// How long the long-lived phase lasts once `until` passes in
     /// `Restart`; zero ends the graceful restart there.
     pub(super) llst: Duration,
-}
-
-fn is_labeled(family: AddressFamily) -> bool {
-    matches!(
-        family,
-        AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
-    )
 }
 
 /// A peer-group's RFC 8326 knobs, per peer (`BgpRib::set_graceful_shutdown`).
@@ -87,6 +81,7 @@ impl BgpRib {
                 is_ibgp,
                 is_confed: self.confed_peers.contains(&peer),
                 announce_rpki_state: self.rpki_state_peers.contains(&peer),
+                site_of_origin: self.soo_peers.get(&peer).copied(),
                 gs_send: self.gs_peers.get(&peer).is_some_and(|k| k.send),
                 confed_id: self.confed_id,
                 local_as: self.local_as_peers.get(&peer).copied(),
@@ -179,15 +174,12 @@ impl BgpRib {
             }
         }
         // RFC 4724 section 2 recommends End-of-RIB outside graceful restart
-        // too: labeled unicast always sends it, a restarted peer's first ILM
-        // push waits for it (#2071).
+        // too: labeled unicast and VPN always send it, a restarted peer's
+        // first ILM push waits for it (#2071, #2072).
         let gr = self.gr.contains_key(&peer);
         let outbox = &self.peer_outboxes[&peer];
         for family in AddressFamily::ALL {
-            let labeled = matches!(
-                family,
-                AddressFamily::Ipv4LabeledUnicast | AddressFamily::Ipv6LabeledUnicast
-            );
+            let labeled = is_labeled(family) || crate::fsm::is_vpn(family);
             // RT-Constraint's went out right after its dump.
             // ORF: the family's own End-of-RIB follows its filtered dump.
             if (gr || labeled)
@@ -195,7 +187,12 @@ impl BgpRib {
                 && outbox.negotiated_afs.contains(&family)
                 && !outbox.orf.is_waiting(family)
             {
-                outbox.tx.send(OutboundUpdate::EndOfRib(family));
+                // Our labels are not out yet: `send_owed_end_of_rib`.
+                if labeled && self.labeled.hold.unanswered {
+                    self.labeled.hold.owed.insert((peer, family));
+                } else {
+                    outbox.tx.send(OutboundUpdate::EndOfRib(family));
+                }
             }
         }
     }
