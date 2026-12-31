@@ -1878,7 +1878,7 @@
             ]
           },
           "link_state_receive": {
-            "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nApplied live.",
+            "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nA change restarts the sessions of the peer-group.",
             "type": "boolean"
           },
           "local_as": {
@@ -59142,7 +59142,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nApplied live.",
+                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nA change restarts the sessions of the peer-group.",
                   "type": "boolean"
                 }
               }
@@ -59221,7 +59221,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nApplied live.",
+                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nA change restarts the sessions of the peer-group.",
                   "type": "boolean"
                 }
               }
@@ -59267,7 +59267,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nApplied live.",
+                "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nA change restarts the sessions of the peer-group.",
                 "type": "boolean"
               }
             }
@@ -59279,7 +59279,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nApplied live.",
+                  "description": "Store the BGP-LS objects these peers send (#2061). Off: they are read\nand dropped, so only peers meant as producers or reflectors can fill\nour table (RFC 9552 section 8.2.2). Needs the `link-state` family.\nA change restarts the sessions of the peer-group.",
                   "type": "boolean"
                 }
               }

@@ -2370,7 +2370,8 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Store the BGP-LS objects these peers send.",
             "Off by default: BGP-LS received from the peers is dropped. Set it on a route \
              reflector for its producers. Needs the `link-state` family; limit the number of \
-             objects with `maximum-prefix link-state`. Applied without a session reset.",
+             objects with `maximum-prefix link-state`. A change restarts the sessions of the \
+             peer-group.",
         ),
         Topic::BgpInstanceAggregate => (
             "Originate an aggregate route covering more specific BGP routes.",

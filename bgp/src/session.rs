@@ -3954,6 +3954,9 @@ mod tests {
         let mut rx = a.clone();
         rx.orf_receive = true;
         assert!(reapply(&a, &rx).0);
+        let mut link_state = a.clone();
+        link_state.link_state_receive = true;
+        assert!(reapply(&a, &link_state).0, "the help says so");
     }
 
     #[test]

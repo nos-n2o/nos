@@ -911,7 +911,7 @@ pub struct BgpPeerGroup {
     /// Store the BGP-LS objects these peers send (#2061). Off: they are read
     /// and dropped, so only peers meant as producers or reflectors can fill
     /// our table (RFC 9552 section 8.2.2). Needs the `link-state` family.
-    /// Applied live.
+    /// A change restarts the sessions of the peer-group.
     #[serde(default)]
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupLinkStateReceive, words = "link-state-receive")]
