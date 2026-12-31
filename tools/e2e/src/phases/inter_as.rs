@@ -20,7 +20,7 @@ use super::frr::{frr_dump_on_err, frr_start, frr_vtysh_json};
 use super::ospf::ring_loopback;
 use super::ospf_sr_lfa::{flags, pair_link};
 use crate::consts::*;
-use crate::events::{kv1 as kv, pat};
+use crate::events::{kv1 as kv, pat, RouteQ};
 use crate::router::{log, Router, A, B, C};
 use crate::world::World;
 
@@ -798,13 +798,13 @@ async fn ce_steps(w: &World) -> anyhow::Result<()> {
 
     log("site-of-origin on both PEs: router-f's route does not come back, router-g gets it");
     let b = w.b()?;
-    let cur = b.events.cursor();
-    sites(w, true).await?;
-    let kept = pat(
+    let kept = RouteQ::keys(
         "advertisement-suppressed-by-site-of-origin",
-        &[kv("peer", "10.65.2.2"), kv("prefix", SITE_F)],
+        [format!("peer=10.65.2.2 prefix={SITE_F}")],
     );
-    b.wait_pat(cur, kept, 60).await?;
+    let before = b.count_route(&kept);
+    sites(w, true).await?;
+    b.wait_n_route(&kept, before, 60).await?;
     let v = frr_json(w, "router-g", &own, |v| {
         ce_paths(v).iter().any(|(_, p)| p == "65000 65010")
     })
