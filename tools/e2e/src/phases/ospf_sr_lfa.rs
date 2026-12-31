@@ -32,7 +32,7 @@ const SRGB: u32 = 16000;
 
 /// Router `n`: `iface` at `address` in profile `profile`, its loopback in OSPF,
 /// the Prefix-SID of the loopback; `extra` appended (cost, flex, TI-LFA).
-fn flags(
+pub(super) fn flags(
     id: Id,
     n: usize,
     (iface, address): (&str, &str),
