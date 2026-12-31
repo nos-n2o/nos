@@ -62,6 +62,7 @@ pub mod srv6;
 /// STAMP measurement wire types and query protocol (#2065).
 pub mod stamp;
 pub mod stp;
+pub mod topology;
 pub mod udld;
 /// Field validators shared by the config ops.
 pub mod validators;
@@ -87,7 +88,8 @@ pub use bgp::{
     AspaState, BgpBfdState, BgpEvent, BgpRequest, BgpRouteCursor, BgpRouteSummary, BgpSessionState,
     BmpFrameCounts, BmpStationState, BmpStationStatus, EvpnRouteCursor, EvpnRouteSummary,
     FamilyReeval, FlowspecRouteCursor, FlowspecRouteSummary, GrFamily, GrSummary,
-    LabeledRouteCursor, LabeledRouteSummary, LlgrFamily, LlgrSummary, MessageCounts,
+    LabeledRouteCursor, LabeledRouteSummary, LinkStateCursor, LinkStateKind, LinkStateNode,
+    LinkStateRouteSummary, LinkStateSourceStatus, LlgrFamily, LlgrSummary, MessageCounts,
     NegotiatedSummary, NotificationInfo, PeerIdleStatus, PeerSummary, PrefixCounts,
     RedistributeUpdate, RedistributedRoute, ReevalFamily, ResetReason, RpkiCacheStatus,
     RpkiSessionState, RpkiValidationState, UnknownAttributeSummary, VpnPrefix, VpnPrefixUpdate,
@@ -189,24 +191,24 @@ pub use schema::{
     AdminKey, AsPathList, BfdAuth, BfdAuthMethod, BfdProfile, BgpAddPath, BgpAggregate,
     BgpAoAlgorithm, BgpAoKey, BgpAuth, BgpBlackhole, BgpConfederation, BgpDamping,
     BgpDefaultOriginate, BgpFlowspecValidation, BgpGracefulRestart, BgpInstance, BgpInterfacePeer,
-    BgpListenRange, BgpLocalAs, BgpMacMobility, BgpMaximumPrefix, BgpPeer, BgpPeerGroup,
-    BgpPrefixLimit, BgpRemovePrivateAs, BgpRole, BgpShutdown, BmpMonitor, BmpMonitorOut,
-    BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config, ConversationRange,
-    DfAlgorithm, ErspanVersion, EsRedundancy, FlexAlgorithm, FlexMetricType, Forwarding, GnmiApi,
-    InnerVlan, Interface, InterfaceAddress, IsisInstance, IsisMetricStyle, IsisNetworkType,
-    IsisProfile, IsisType, L3Settings, LacpMode, LacpPortAlgorithm, LacpRate, LacpVersion,
-    LldpDestination, LldpSettings, LoggingSettings, LoginBackend, LoginPolicy, MacLimitAction,
-    MirrorDirection, MirrorSession, MirrorSource, NetworkType, NextHopMode, OspfArea,
-    OspfAreaRange, OspfAreaType, OspfAuth, OspfCryptoAlgorithm, OspfCryptoKey, OspfFlexSid,
-    OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink, Ospfv3AddressFamily, Ospfv3Area,
-    Ospfv3AreaRange, Ospfv3Instance, Ospfv3PrefixSid, Ospfv3Profile, Ospfv3SegmentRouting,
-    Ospfv3VirtualLink, PolicyDefinition, PortAggregate, PortAggregateMode, PrefixList,
-    PrefixListEntry, RadiusServer, Redistribute, RedistributeSource, RedistributeTarget,
-    RemoteAsKind, RestApi, RoleAttribute, RouteImport, RoutingTable, RoutingTableDistance,
-    RoutingTableEvpn, RoutingTableVpn, RpkiCache, RpkiTls, SegmentRouting, SflowCollector,
-    SflowSettings, SourceAddress, SpfThrottle, Srv6EndX, Srv6Locator, Srv6LocatorBehavior,
-    SshServer, StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction, StpMode,
-    Subinterface, SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer,
+    BgpLinkStateSource, BgpListenRange, BgpLocalAs, BgpMacMobility, BgpMaximumPrefix, BgpPeer,
+    BgpPeerGroup, BgpPrefixLimit, BgpRemovePrivateAs, BgpRole, BgpShutdown, BmpMonitor,
+    BmpMonitorOut, BmpStation, BroadcastDomain, CommunityAlias, CommunityGroup, Config,
+    ConversationRange, DfAlgorithm, ErspanVersion, EsRedundancy, FlexAlgorithm, FlexMetricType,
+    Forwarding, GnmiApi, InnerVlan, Interface, InterfaceAddress, IsisInstance, IsisMetricStyle,
+    IsisNetworkType, IsisProfile, IsisType, L3Settings, LacpMode, LacpPortAlgorithm, LacpRate,
+    LacpVersion, LinkStateProtocol, LldpDestination, LldpSettings, LoggingSettings, LoginBackend,
+    LoginPolicy, MacLimitAction, MirrorDirection, MirrorSession, MirrorSource, NetworkType,
+    NextHopMode, OspfArea, OspfAreaRange, OspfAreaType, OspfAuth, OspfCryptoAlgorithm,
+    OspfCryptoKey, OspfFlexSid, OspfInstance, OspfPrefixSid, OspfProfile, OspfVirtualLink,
+    Ospfv3AddressFamily, Ospfv3Area, Ospfv3AreaRange, Ospfv3Instance, Ospfv3PrefixSid,
+    Ospfv3Profile, Ospfv3SegmentRouting, Ospfv3VirtualLink, PolicyDefinition, PortAggregate,
+    PortAggregateMode, PrefixList, PrefixListEntry, RadiusServer, Redistribute, RedistributeSource,
+    RedistributeTarget, RemoteAsKind, RestApi, RoleAttribute, RouteImport, RoutingTable,
+    RoutingTableDistance, RoutingTableEvpn, RoutingTableVpn, RpkiCache, RpkiTls, SegmentRouting,
+    SflowCollector, SflowSettings, SourceAddress, SpfThrottle, Srv6EndX, Srv6Locator,
+    Srv6LocatorBehavior, SshServer, StaticNextHop, StaticRoute, StaticRoutingInstance, StormAction,
+    StpMode, Subinterface, SwitchingProfile, SwitchingProfileMember, SyslogFacility, SyslogServer,
     SyslogTls, SyslogTransport, TacacsAuthentication, TacacsServer, TiLfaMode, UdldMode, Urpf,
     User, UserRole, VlanTag, CONNECT_RETRY_TIME_DEFAULT_SECS, DEAD_INTERVAL_DEFAULT,
     GNMI_API_PORT_DEFAULT, GR_RESTART_TIME_DEFAULT, GR_SELECTION_DEFERRAL_TIME_DEFAULT,
@@ -227,7 +229,8 @@ pub use sflow::{
     SFLOW_PSAMPLE_GROUP,
 };
 pub use sr_policy::{
-    share_weights, SrColor, SrListState, SrOnDemandState, SrPathState, SrPolicies, SrPolicyState,
+    share_weights, BgpSrList, BgpSrPath, BgpSrSegment, BgpSrSid, SrColor, SrListState,
+    SrOnDemandState, SrPathState, SrPolicies, SrPolicyState,
 };
 pub use srv6::{
     LocatorSid, Srv6LocatorSummary, Srv6RouterSummary, Srv6Sid, Srv6SidSummary, Srv6Summary,

@@ -66,6 +66,7 @@ fn rpeer() -> ResolvedPeer {
         soft_reconfiguration_inbound: false,
         color_steering: false,
         aspa_reject_invalid: false,
+        link_state_receive: false,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,
@@ -181,6 +182,8 @@ fn remote(enhanced: bool, route_refresh: bool) -> RemoteInfo {
         negotiated_flowspec: [false; 2],
         negotiated_vpn: [false; 2],
         negotiated_labeled: [false; 2],
+        negotiated_link_state: false,
+        negotiated_sr_policy: [false; 2],
         negotiated_flowspec_vpn: [false; 2],
         negotiated_rtc: false,
         orf_recv: [false; 2],
@@ -1958,6 +1961,33 @@ fn labeled_encodes_as_safi_4_with_its_label() {
     assert!(u.attributes.is_none());
     assert_eq!(u.mp_unreach[0].safi, message::SAFI_LABELED);
     assert_eq!(u.mp_unreach[0].labeled[0].prefix, prefix);
+}
+
+#[test]
+fn an_opaque_object_encodes_in_its_family() {
+    let key = (
+        AddressFamily::LinkState,
+        bytes::Bytes::from_static(&[0, 99, 0, 1, 7]),
+    );
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::AnnounceOpaque(
+        crate::rib::AdvertisedOpaque {
+            key: key.clone(),
+            route: route("0.0.0.0/0", "192.0.2.9", false, None),
+        },
+    )));
+    let mp = &u.mp_reach[0];
+    assert_eq!((mp.afi, mp.safi), (16388, 71));
+    assert_eq!(
+        mp.next_hop,
+        "192.0.2.9".parse::<std::net::IpAddr>().unwrap()
+    );
+    assert_eq!(mp.opaque, std::slice::from_ref(&key.1));
+    let u = expect_update(outbound_update_to_message(OutboundUpdate::WithdrawOpaque(
+        key.clone(),
+    )));
+    assert!(u.attributes.is_none());
+    assert_eq!((u.mp_unreach[0].afi, u.mp_unreach[0].safi), (16388, 71));
+    assert_eq!(u.mp_unreach[0].opaque, [key.1]);
 }
 
 // ------------------------------------------------ #2063: ORF and disable

@@ -267,6 +267,11 @@ pub enum Resolved {
         family: nos_proto::AddressFamily,
         rd: Option<String>,
     },
+    /// `show bgp link-state [node|link|prefix]` — data-plane, any mode,
+    /// router-wide.
+    ShowBgpLinkState {
+        kind: Option<nos_proto::LinkStateKind>,
+    },
     /// `show bgp routes` — data-plane, valid in any mode, router-wide.
     ShowBgpRoutes,
     /// `show ospf neigh` — data-plane, valid in any mode. Router-wide (no
@@ -469,6 +474,7 @@ impl Resolved {
             | Resolved::ShowBgpRpki
             | Resolved::ShowBgpBmp
             | Resolved::ShowBgpVpn { .. }
+            | Resolved::ShowBgpLinkState { .. }
             | Resolved::ShowOspfNeigh
             | Resolved::ShowOspfDatabase { .. }
             | Resolved::ShowOspfSegmentRouting
@@ -653,6 +659,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowBgpRpki => Resolved::ShowBgpRpki,
         Command::ShowBgpBmp => Resolved::ShowBgpBmp,
         Command::ShowBgpVpn { family, rd } => Resolved::ShowBgpVpn { family, rd },
+        Command::ShowBgpLinkState { kind } => Resolved::ShowBgpLinkState { kind },
         Command::ShowBgpRoutes => Resolved::ShowBgpRoutes,
         Command::ShowOspfNeigh => Resolved::ShowOspfNeigh,
         Command::ShowOspfInterface => Resolved::ShowOspfInterface,
@@ -831,6 +838,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowBgpRpki
         | Command::ShowBgpBmp
         | Command::ShowBgpVpn { .. }
+        | Command::ShowBgpLinkState { .. }
         | Command::ShowBgpRoutes
         | Command::ShowOspfNeigh
         | Command::ShowOspfInterface

@@ -1120,6 +1120,16 @@ pub enum RibRequest {
     /// `RibEvent::SrPolicies` (#2059). Appended (postcard indexes by
     /// position).
     GetSrPolicies,
+    /// Fire-and-forget, `nos-bgpd` only (#2061): every candidate path it
+    /// received in the SR Policy families and may use, replacing the ones
+    /// before. On connect and at each change; a large set is cut by
+    /// [`crate::BgpSrPath::frames`]. Appended.
+    PushSrPolicies {
+        /// More frames of the same set follow.
+        more: bool,
+        /// The paths.
+        paths: Vec<crate::BgpSrPath>,
+    },
 }
 
 /// One best route a table offers for leaking (`RibRequest::SubscribeBest`).

@@ -96,6 +96,7 @@ pub async fn bgp_soft_in(
         | BgpEvent::FlowspecRoutes(_)
         | BgpEvent::VpnRoutes(_)
         | BgpEvent::LabeledRoutesPage { .. }
+        | BgpEvent::LinkStatePage { .. }
         | BgpEvent::PeerCleared
         | BgpEvent::Routes(_)
         | BgpEvent::RoutesPage { .. }
@@ -158,6 +159,7 @@ pub async fn bgp_clear_peer(
         | BgpEvent::FlowspecRoutes(_)
         | BgpEvent::VpnRoutes(_)
         | BgpEvent::LabeledRoutesPage { .. }
+        | BgpEvent::LinkStatePage { .. }
         | BgpEvent::RouteRefreshSent
         | BgpEvent::SoftInReevaluated { .. }
         | BgpEvent::Error(_)

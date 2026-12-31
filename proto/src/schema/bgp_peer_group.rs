@@ -56,11 +56,21 @@ pub enum AddressFamily {
     #[cli(words = "ipv6-labeled-unicast")]
     /// RFC 8277 IPv6 labeled unicast (AFI 2 / SAFI 4), one label (#1819).
     Ipv6LabeledUnicast,
+    #[cli(words = "link-state")]
+    /// RFC 9552 BGP-LS (AFI 16388 / SAFI 71), the IGP topology (#2061).
+    LinkState,
+    #[cli(words = "ipv4-sr-policy")]
+    /// RFC 9830 SR Policy with an IPv4 endpoint (AFI 1 / SAFI 73): candidate
+    /// paths a controller sends (#2061).
+    Ipv4SrPolicy,
+    #[cli(words = "ipv6-sr-policy")]
+    /// RFC 9830 SR Policy with an IPv6 endpoint (AFI 2 / SAFI 73).
+    Ipv6SrPolicy,
 }
 
 impl AddressFamily {
     /// Every variant, in declaration order.
-    pub const ALL: [AddressFamily; 12] = [
+    pub const ALL: [AddressFamily; 15] = [
         AddressFamily::Ipv4Unicast,
         AddressFamily::Ipv6Unicast,
         AddressFamily::L2vpnEvpn,
@@ -73,6 +83,9 @@ impl AddressFamily {
         AddressFamily::Vpnv6Flowspec,
         AddressFamily::Ipv4LabeledUnicast,
         AddressFamily::Ipv6LabeledUnicast,
+        AddressFamily::LinkState,
+        AddressFamily::Ipv4SrPolicy,
+        AddressFamily::Ipv6SrPolicy,
     ];
 
     /// The CLI spelling of the family.
@@ -90,6 +103,9 @@ impl AddressFamily {
             AddressFamily::Vpnv6Flowspec => "vpnv6-flowspec",
             AddressFamily::Ipv4LabeledUnicast => "ipv4-labeled-unicast",
             AddressFamily::Ipv6LabeledUnicast => "ipv6-labeled-unicast",
+            AddressFamily::LinkState => "link-state",
+            AddressFamily::Ipv4SrPolicy => "ipv4-sr-policy",
+            AddressFamily::Ipv6SrPolicy => "ipv6-sr-policy",
         }
     }
 }
@@ -452,6 +468,18 @@ pub struct BgpMaximumPrefix {
     #[cli(topic = BgpPeerGroupMaximumPrefix)]
     /// Limit for IPv6 labeled unicast; `None` is unlimited.
     pub ipv6_labeled: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for BGP-LS objects; `None` is unlimited.
+    pub link_state: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for SR policies with an IPv4 endpoint; `None` is unlimited.
+    pub ipv4_sr_policy: Option<BgpPrefixLimit>,
+    #[serde(default)]
+    #[cli(topic = BgpPeerGroupMaximumPrefix)]
+    /// Limit for SR policies with an IPv6 endpoint; `None` is unlimited.
+    pub ipv6_sr_policy: Option<BgpPrefixLimit>,
 }
 
 impl BgpMaximumPrefix {
@@ -470,6 +498,9 @@ impl BgpMaximumPrefix {
             AddressFamily::Vpnv6Flowspec => self.vpnv6_flowspec,
             AddressFamily::Ipv4LabeledUnicast => self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => self.ipv6_labeled,
+            AddressFamily::LinkState => self.link_state,
+            AddressFamily::Ipv4SrPolicy => self.ipv4_sr_policy,
+            AddressFamily::Ipv6SrPolicy => self.ipv6_sr_policy,
         }
     }
 
@@ -488,6 +519,9 @@ impl BgpMaximumPrefix {
             AddressFamily::Vpnv6Flowspec => &mut self.vpnv6_flowspec,
             AddressFamily::Ipv4LabeledUnicast => &mut self.ipv4_labeled,
             AddressFamily::Ipv6LabeledUnicast => &mut self.ipv6_labeled,
+            AddressFamily::LinkState => &mut self.link_state,
+            AddressFamily::Ipv4SrPolicy => &mut self.ipv4_sr_policy,
+            AddressFamily::Ipv6SrPolicy => &mut self.ipv6_sr_policy,
         }
     }
 }
@@ -873,6 +907,15 @@ pub struct BgpPeerGroup {
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupAspaRejectInvalid, words = "aspa-reject-invalid")]
     pub aspa_reject_invalid: bool,
+
+    /// Store the BGP-LS objects these peers send (#2061). Off: they are read
+    /// and dropped, so only peers meant as producers or reflectors can fill
+    /// our table (RFC 9552 section 8.2.2). Needs the `link-state` family.
+    /// A change restarts the sessions of the peer-group.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupLinkStateReceive, words = "link-state-receive")]
+    pub link_state_receive: bool,
 }
 
 fn orf_list_valid(name: Option<&String>, ctx: &Config) -> garde::Result {
@@ -1312,6 +1355,9 @@ fn valid_remote_as_and_knobs(group: &BgpPeerGroup, ctx: &Config) -> garde::Resul
             return err(&format!("default-originate policy '{p}' does not exist"));
         }
     }
+    if group.link_state_receive && !group.address_families.contains(&AddressFamily::LinkState) {
+        return err("link-state-receive needs the link-state family");
+    }
     for (af, name) in [
         (AddressFamily::Ipv4LabeledUnicast, "ipv4-labeled-unicast"),
         (AddressFamily::Ipv6LabeledUnicast, "ipv6-labeled-unicast"),
@@ -1382,6 +1428,8 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 
@@ -1429,6 +1477,7 @@ mod tests {
             orf_receive: false,
             orf_send: None,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -2061,6 +2110,9 @@ mod tests {
             (7, RtConstraint),
             (8, Vpnv4Flowspec),
             (9, Vpnv6Flowspec),
+            (12, LinkState),
+            (13, Ipv4SrPolicy),
+            (14, Ipv6SrPolicy),
         ] {
             let bytes = postcard::to_allocvec(&f).unwrap();
             assert_eq!(bytes, [i]);
@@ -2098,7 +2150,10 @@ mod tests {
                 "vpnv4-flowspec",
                 "vpnv6-flowspec",
                 "ipv4-labeled-unicast",
-                "ipv6-labeled-unicast"
+                "ipv6-labeled-unicast",
+                "link-state",
+                "ipv4-sr-policy",
+                "ipv6-sr-policy"
             ]
         );
         let roles = [

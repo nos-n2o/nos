@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use ipnet::IpNet;
 
 use crate::schema::{
-    BgpAggregate, BgpGracefulRestart, BgpInstance, BgpInterfacePeer, BgpListenRange, BmpStation,
-    Config, RpkiCache,
+    BgpAggregate, BgpGracefulRestart, BgpInstance, BgpInterfacePeer, BgpLinkStateSource,
+    BgpListenRange, BmpStation, Config, RpkiCache,
 };
 
 use super::OpError;
@@ -181,6 +181,27 @@ pub enum BgpInstanceOp {
         /// Graceful-restart parameters.
         graceful_restart: BgpGracefulRestart,
     },
+    /// Adds a BGP-LS source (#2061), or replaces the one with that name.
+    SetLinkStateSource {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// The source.
+        source: BgpLinkStateSource,
+    },
+    /// Removes BGP-LS source `source_name`.
+    RemoveLinkStateSource {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// Name of the source.
+        source_name: String,
+    },
+    /// Sets (or with `None` clears) the AS number of the BGP-LS node descriptors.
+    SetLinkStateAs {
+        /// Name of the BGP instance this op targets.
+        name: String,
+        /// Autonomous system number (4 bytes, RFC 6793).
+        asn: Option<u32>,
+    },
 }
 
 impl BgpInstanceOp {
@@ -211,6 +232,8 @@ impl BgpInstanceOp {
                         listen_limit: None,
                         listen_idle: None,
                         interface_peers: Vec::new(),
+                        link_state_sources: Vec::new(),
+                        link_state_as: None,
                     });
                 }
                 Ok(())
@@ -348,6 +371,24 @@ impl BgpInstanceOp {
                 find_instance_mut(config, name)?.graceful_restart = *graceful_restart;
                 Ok(())
             }
+            BgpInstanceOp::SetLinkStateSource { name, source } => {
+                let v = &mut find_instance_mut(config, name)?.link_state_sources;
+                match v.iter_mut().find(|s| s.name == source.name) {
+                    Some(s) => *s = source.clone(),
+                    None => v.push(source.clone()),
+                }
+                Ok(())
+            }
+            BgpInstanceOp::RemoveLinkStateSource { name, source_name } => {
+                find_instance_mut(config, name)?
+                    .link_state_sources
+                    .retain(|s| s.name != *source_name);
+                Ok(())
+            }
+            BgpInstanceOp::SetLinkStateAs { name, asn } => {
+                find_instance_mut(config, name)?.link_state_as = *asn;
+                Ok(())
+            }
             BgpInstanceOp::Delete { name } => {
                 let before = config.bgp_instances.len();
                 config.bgp_instances.retain(|i| &i.name != name);
@@ -397,7 +438,44 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
+    }
+
+    #[test]
+    fn link_state_ops_upsert_remove_and_set_the_as() {
+        let mut cfg = Config {
+            bgp_instances: vec![instance("r1", 65000)],
+            ..Default::default()
+        };
+        let name = || "r1".to_string();
+        let src = |id| BgpLinkStateSource {
+            name: "core".into(),
+            igp_instance: "c".into(),
+            instance_id: id,
+            ..Default::default()
+        };
+        for id in [1, 2] {
+            let (name, source) = (name(), src(id));
+            BgpInstanceOp::SetLinkStateSource { name, source }
+                .apply(&mut cfg)
+                .unwrap();
+        }
+        assert_eq!(cfg.bgp_instances[0].link_state_sources, vec![src(2)]);
+        for asn in [Some(65010), None] {
+            BgpInstanceOp::SetLinkStateAs { name: name(), asn }
+                .apply(&mut cfg)
+                .unwrap();
+            assert_eq!(cfg.bgp_instances[0].link_state_as, asn);
+        }
+        BgpInstanceOp::RemoveLinkStateSource {
+            name: name(),
+            source_name: "core".into(),
+        }
+        .apply(&mut cfg)
+        .unwrap();
+        assert_eq!(cfg.bgp_instances[0].link_state_sources, []);
     }
 
     #[test]

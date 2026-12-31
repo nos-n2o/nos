@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use nos_daemon::stamp_client::LinkDelays;
+use nos_daemon::topology::TopologyFeed;
 use nos_proto::schema::IsisRestartMode;
 use nos_proto::IsisLevel;
 use tokio::sync::watch;
@@ -82,6 +83,8 @@ pub struct Instance {
     pub bfd: BfdWants,
     /// The measured link delays (`<interface>.<tag>`).
     pub delays: LinkDelays,
+    /// The topology for the BGP-LS subscribers.
+    pub topology: TopologyFeed,
 }
 
 impl Instance {
@@ -95,6 +98,7 @@ impl Instance {
             table: watch::channel(None).0,
             bfd: BfdWants::default(),
             delays: LinkDelays::default(),
+            topology: TopologyFeed::default(),
         }
     }
 }
@@ -134,6 +138,8 @@ pub fn build_info(shared: &Shared, engine: &Engine, delays: &LinkDelays) -> Opti
                         system_id: n.system_id,
                         nh4: n.ipv4.first().copied(),
                         nh6: n.ipv6.first().copied(),
+                        global6: n.ipv6_global.first().copied(),
+                        remote_id: n.ext_circuit_id,
                         mt_ipv6: adj.in_mt_ipv6(n),
                         adj_sid: [label(false), label(true)],
                     });
@@ -314,7 +320,13 @@ pub async fn run(inst: Instance, mut shutdown: watch::Receiver<bool>) {
                         true
                     }
                 });
+                if inst.topology.wanted() {
+                    inst.topology.publish(e.topology(&info));
+                }
                 kick = true;
+            } else if inst.routes.borrow().is_some() && inst.topology.starved() {
+                // A subscriber came after the last SPF run.
+                inst.topology.publish(e.topology(&info));
             }
         }
         if kick {

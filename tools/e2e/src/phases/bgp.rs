@@ -6281,7 +6281,7 @@ pub(crate) async fn start_gobgp(w: &World, afi_safis: &[&str]) -> anyhow::Result
 }
 
 /// `start_gobgp` with GoBGP in AS `asn` (`ASN_A` makes it an iBGP peer).
-async fn start_gobgp_as(w: &World, afi_safis: &[&str], asn: u32) -> anyhow::Result<()> {
+pub(super) async fn start_gobgp_as(w: &World, afi_safis: &[&str], asn: u32) -> anyhow::Result<()> {
     start_gobgp_gr(w, afi_safis, asn, false).await
 }
 

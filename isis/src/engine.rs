@@ -1142,6 +1142,16 @@ impl Engine {
         changed
     }
 
+    /// The topology for the BGP-LS feed (#2061), from the last SPF run.
+    #[must_use]
+    pub fn topology(&self, info: &OwnInfo) -> nos_proto::topology::TopologyMap {
+        let reach = [0, 1].map(|l| {
+            let systems = self.spf[l].reach.keys().chain(self.spf_mt[l].reach.keys());
+            systems.copied().chain([info.system_id]).collect()
+        });
+        crate::topology::build([(&self.db[0], &reach[0]), (&self.db[1], &reach[1])])
+    }
+
     /// Elects the definition of every flexible algorithm (RFC 9350 section
     /// 5.3) per level and runs those we take part in: configured, with a
     /// winning definition we support. Returns their numbers per level and
@@ -1566,6 +1576,8 @@ mod tests {
                             system_id: sid(2),
                             nh4: Some("10.0.0.2".parse().unwrap()),
                             nh6: None,
+                            global6: None,
+                            remote_id: None,
                             mt_ipv6: false,
                             adj_sid: [None, None],
                         })

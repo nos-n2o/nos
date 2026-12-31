@@ -188,6 +188,41 @@ pub async fn for_each_labeled_routes_page(
     .await
 }
 
+/// Walks the instance's BGP-LS paths, only of `kind` when set (`show bgp
+/// link-state [node|link|prefix]`, #2061); the feed state of its sources goes
+/// to `on_sources` first.
+pub async fn for_each_link_state_page(
+    bgp_socket: &Path,
+    kind: Option<nos_proto::LinkStateKind>,
+    on_sources: impl FnOnce(&[nos_proto::LinkStateSourceStatus]),
+    on_page: impl FnMut(&[nos_proto::LinkStateRouteSummary]),
+) -> Result<(), BgpClientError> {
+    let on_sources = std::cell::Cell::new(Some(on_sources));
+    walk(
+        bgp_socket,
+        |after| BgpRequest::GetLinkStatePage {
+            kind,
+            after,
+            limit: nos_proto::BGP_PAGE_MAX,
+        },
+        |e| match e {
+            BgpEvent::LinkStatePage {
+                routes,
+                sources,
+                next,
+            } => {
+                if let Some(f) = on_sources.take() {
+                    f(&sources);
+                }
+                Ok((routes, next))
+            }
+            other => Err(other),
+        },
+        on_page,
+    )
+    .await
+}
+
 /// Walks the instance's unicast routes (`show bgp routes`).
 pub async fn for_each_routes_page(
     bgp_socket: &Path,

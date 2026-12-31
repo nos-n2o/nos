@@ -102,7 +102,7 @@ pub struct VirtualNextHops {
 
 /// A transit network's identity: (DR router id, `interface_id_key` of the
 /// DR's interface id). Interface ids alone collide across LANs (#613).
-type NetId = (Ipv4Addr, Ipv4Addr);
+pub(crate) type NetId = (Ipv4Addr, Ipv4Addr);
 
 /// One SPF vertex — a router (keyed by its router-id) or a transit network
 /// (keyed by `NetId`, RFC 5340 §4.8.1: the DR's router id and its interface
@@ -326,10 +326,10 @@ impl PartialOrd for HeapEntry {
 /// Every installed Link-LSA's own link-local address, keyed by
 /// `(advertising_router, link_state_id)` — `link_state_id` here is that
 /// link's own Interface ID, encoded via `lsa::interface_id_key`.
-type LinkLocalAddresses = HashMap<(Ipv4Addr, Ipv4Addr), Ipv6Addr>;
+pub(crate) type LinkLocalAddresses = HashMap<(Ipv4Addr, Ipv4Addr), Ipv6Addr>;
 
 /// One merged Router-LSA body per advertising router.
-type Routers = HashMap<Ipv4Addr, RouterLsaBody>;
+pub(crate) type Routers = HashMap<Ipv4Addr, RouterLsaBody>;
 
 /// Folds the several Router-/E-Router-LSAs one router may originate
 /// (fragments differ by Link State ID, RFC 5340 §A.4.3 / RFC 8362) into one
@@ -401,7 +401,7 @@ pub(crate) fn routers_networks_links(
 }
 
 /// RFC 2328 §16: a `MaxAge` LSA is being flushed, never a vertex or prefix.
-fn live_lsas(lsas: &[std::sync::Arc<Lsa>]) -> Vec<std::sync::Arc<Lsa>> {
+pub(crate) fn live_lsas(lsas: &[std::sync::Arc<Lsa>]) -> Vec<std::sync::Arc<Lsa>> {
     lsas.iter()
         .filter(|l| l.header.age < crate::lsa::MAX_AGE)
         .cloned()
@@ -746,9 +746,19 @@ pub fn compute_in(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>], ctx: &Context) -
 /// The routers of the area reachable in algorithm 0, `root` included: the
 /// originators whose FAD counts.
 pub fn reachable_routers(root: Ipv4Addr, lsas: &[std::sync::Arc<Lsa>]) -> HashSet<Ipv4Addr> {
+    reachable_routers_in(root, lsas, &Context::default())
+}
+
+/// [`reachable_routers`], over the backbone's virtual links too when `ctx`
+/// says so.
+pub fn reachable_routers_in(
+    root: Ipv4Addr,
+    lsas: &[std::sync::Arc<Lsa>],
+    ctx: &Context,
+) -> HashSet<Ipv4Addr> {
     let live = live_lsas(lsas);
     let (routers, networks, _) = routers_networks_links(&live);
-    run_dijkstra(root, &routers, &networks, None, &Context::default())
+    run_dijkstra(root, &routers, &networks, None, ctx)
         .0
         .into_keys()
         .filter_map(|v| match v {

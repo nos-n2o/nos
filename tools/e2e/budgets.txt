@@ -106,6 +106,7 @@ ospf-ti-lfa 110
 ospfv3-ti-lfa 150
 ospf-flex-algo 170
 sr-policy 360
+sr-policy-bgp 240
 ospfv3-sr 100
 stamp 150
 pki 110
@@ -135,6 +136,8 @@ isis-remote-lfa-sr 160
 isis-ti-lfa 150
 srv6-usid 150
 srv6-frr 150
+bgp-ls 240
+bgp-ls-reflect 90
 vrrp 80
 mroute 150
 pim-ssm 90

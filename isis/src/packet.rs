@@ -8,7 +8,7 @@
 //! (`isisd/isis_constants.h`, `isis_pdu.h`) and the Wireshark `isis`
 //! dissector; each carries a comment naming its source.
 
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use ipnet::{Ipv4Net, Ipv6Net};
 use nos_proto::{IsisLevel, IsisThreeWay, Srv6Sid};
@@ -672,6 +672,53 @@ fn put_sub(out: &mut Vec<u8>, ty: u8, v: &[u8]) {
     out.push(ty);
     out.push(u8::try_from(v.len()).unwrap_or(0));
     out.extend_from_slice(v);
+}
+
+/// The link address and identifier sub-TLVs of TLV 22/222.
+pub mod link_id {
+    /// Link local and remote identifiers (RFC 5307 section 1.1).
+    pub const IDS: u8 = 4;
+    /// IPv4 interface address (RFC 5305 section 3.2).
+    pub const LOCAL_V4: u8 = 6;
+    /// IPv4 neighbor address (RFC 5305 section 3.3).
+    pub const REMOTE_V4: u8 = 8;
+    /// IPv6 interface address, global (RFC 6119 section 4.2).
+    pub const LOCAL_V6: u8 = 12;
+    /// IPv6 neighbor address, global (RFC 6119 section 4.3).
+    pub const REMOTE_V6: u8 = 13;
+}
+
+/// IPv6 Global Interface Address TLV, in hellos only (RFC 6119 section 4.1).
+/// Kept as [`Tlv::Unknown`]: [`global_v6`] reads it.
+pub const TLV_GLOBAL_V6: u8 = 233;
+
+/// The addresses of every TLV 233 of a hello.
+#[must_use]
+pub fn global_v6(tlvs: &[Tlv]) -> Vec<Ipv6Addr> {
+    let of = |t: &Tlv| match t {
+        Tlv::Unknown { ty, data } if *ty == TLV_GLOBAL_V6 && data.len() % 16 == 0 => {
+            data.as_chunks::<16>().0.to_vec()
+        }
+        _ => Vec::new(),
+    };
+    let all = tlvs.iter().flat_map(of).map(Ipv6Addr::from);
+    all.filter(|a| !a.is_unicast_link_local()).collect()
+}
+
+/// Appends the interface (or, with `far`, the neighbor) address sub-TLV.
+pub fn put_link_address(out: &mut Vec<u8>, far: bool, addr: IpAddr) {
+    match (addr, far) {
+        (IpAddr::V4(a), false) => put_sub(out, link_id::LOCAL_V4, &a.octets()),
+        (IpAddr::V4(a), true) => put_sub(out, link_id::REMOTE_V4, &a.octets()),
+        (IpAddr::V6(a), false) => put_sub(out, link_id::LOCAL_V6, &a.octets()),
+        (IpAddr::V6(a), true) => put_sub(out, link_id::REMOTE_V6, &a.octets()),
+    }
+}
+
+/// Appends the link identifiers sub-TLV; `remote` is 0 when unknown.
+pub fn put_link_ids(out: &mut Vec<u8>, local: u32, remote: u32) {
+    let v = [local.to_be_bytes(), remote.to_be_bytes()].concat();
+    put_sub(out, link_id::IDS, &v);
 }
 
 /// RFC 8667 section 2.1 Prefix-SID sub-TLV.

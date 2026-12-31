@@ -4,8 +4,9 @@
 //! half is `bmp::Hub::loc_route` and `bmp::monitor`'s `*_to_update`.
 
 use ipnet::IpNet;
+use nos_proto::AddressFamily;
 
-use super::{BgpRib, FlowspecKey, RtcKey, VpnFlowKey};
+use super::{BgpRib, FlowspecKey, OpaqueKey, RtcKey, VpnFlowKey};
 use crate::bmp::monitor;
 use crate::bmp::stats::Stat;
 use crate::bmp::Hub;
@@ -24,6 +25,7 @@ pub(crate) enum LocKey {
     Vpn(VpnKey<IpNet>),
     VpnFlow(VpnFlowKey),
     Rtc(RtcKey),
+    Opaque(OpaqueKey),
 }
 
 impl BgpRib {
@@ -76,6 +78,12 @@ impl BgpRib {
         self.loc_tap(&LocKey::Rtc(*key));
     }
 
+    pub(super) fn loc_tap_opaque(&self, key: &OpaqueKey) {
+        if self.loc_hub().is_some() {
+            self.loc_tap(&LocKey::Opaque(key.clone()));
+        }
+    }
+
     /// A selection deferral ended: nothing was sent meanwhile, the stations
     /// dump the Loc-RIB again.
     pub(super) fn loc_resync(&self) {
@@ -125,6 +133,10 @@ impl BgpRib {
                 Some((_, r)) => monitor::rtc_to_update(*k, r),
                 None => monitor::rtc_withdraw_to_update(*k),
             },
+            LocKey::Opaque(k) => match self.opaque.loc.get(k) {
+                Some(r) => monitor::opaque_to_update(k, r),
+                None => monitor::opaque_withdraw_to_update(k),
+            },
         }
     }
 
@@ -141,6 +153,7 @@ impl BgpRib {
         out.extend(self.vpn_loc.keys().copied().map(LocKey::Vpn));
         out.extend(self.vpn_flow_loc.keys().cloned().map(LocKey::VpnFlow));
         out.extend(self.rtc_loc.keys().copied().map(LocKey::Rtc));
+        out.extend(self.opaque.loc.keys().cloned().map(LocKey::Opaque));
         Some(out)
     }
 
@@ -162,6 +175,7 @@ impl BgpRib {
             LocKey::Vpn(k) => self.vpn_loc.contains_key(k),
             LocKey::VpnFlow(k) => self.vpn_flow_loc.contains_key(k),
             LocKey::Rtc(k) => self.rtc_loc.contains_key(k),
+            LocKey::Opaque(k) => self.opaque.loc.contains_key(k),
         }
     }
 
@@ -213,7 +227,20 @@ impl BgpRib {
             (2, crate::message::SAFI_FLOWSPEC_VPN, count_vpn_flow(2)),
             (1, SAFI_RTC, self.rtc_loc.len() as u64),
         ];
-        all.into_iter().filter(|(.., n)| *n > 0).collect()
+        let opaque = [
+            AddressFamily::LinkState,
+            AddressFamily::Ipv4SrPolicy,
+            AddressFamily::Ipv6SrPolicy,
+        ]
+        .map(|f| {
+            let (afi, safi) = crate::gr::afi_safi(f);
+            let n = self.opaque.loc.keys().filter(|k| k.0 == f).count() as u64;
+            (afi, safi, n)
+        });
+        all.into_iter()
+            .chain(opaque)
+            .filter(|(.., n)| *n > 0)
+            .collect()
     }
 
     /// The Loc-RIB peer's Statistics Report: type 8 (all routes) and type 10

@@ -667,6 +667,24 @@ pub struct Args {
     #[arg(long)]
     pub labeled_unicast: bool,
 
+    /// If set, adds `address-family link-state` (BGP-LS, RFC 9552) to
+    /// `--peer-group` (#2061).
+    #[arg(long)]
+    pub link_state: bool,
+
+    /// Sets `link-state-receive` on `--peer-group`.
+    #[arg(long)]
+    pub link_state_receive: bool,
+
+    /// A `link-state-source` of `--bgp-instance`, repeatable:
+    /// `<name>:<isis|ospf|ospfv3>:<igp instance>:<identifier>`.
+    #[arg(long)]
+    pub link_state_source: Vec<String>,
+
+    /// Removes a `link-state-source` of `--bgp-instance` by name, repeatable.
+    #[arg(long)]
+    pub remove_link_state_source: Vec<String>,
+
     /// If set, adds `address-family vpnv4-flowspec` and `vpnv6-flowspec`
     /// (RFC 8955 section 8, SAFI 134) to `--peer-group`; needs `--vpn`.
     #[arg(long)]
@@ -3004,6 +3022,24 @@ fn sr_list(spec: &str) -> anyhow::Result<nos_proto::schema::SrSegmentList> {
     })
 }
 
+fn link_state_source(spec: &str) -> anyhow::Result<nos_proto::BgpLinkStateSource> {
+    let parts: Vec<&str> = spec.split(':').collect();
+    let [name, protocol, igp_instance, id] = parts[..] else {
+        bail!("not <name>:<protocol>:<igp instance>:<identifier>");
+    };
+    Ok(nos_proto::BgpLinkStateSource {
+        name: name.into(),
+        protocol: match protocol {
+            "isis" => nos_proto::LinkStateProtocol::Isis,
+            "ospf" => nos_proto::LinkStateProtocol::Ospf,
+            "ospfv3" => nos_proto::LinkStateProtocol::Ospfv3,
+            other => bail!("unknown protocol {other:?}"),
+        },
+        igp_instance: igp_instance.into(),
+        instance_id: id.parse()?,
+    })
+}
+
 fn sr_policy(spec: &str) -> anyhow::Result<nos_proto::schema::SrPolicy> {
     let mut words = spec.split(',');
     let mut policy = nos_proto::schema::SrPolicy {
@@ -4765,6 +4801,7 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
         (args.vpn, &vpn[..]),
         (args.vpn_flowspec, &vpn_flowspec[..]),
         (args.rtc, &rtc[..]),
+        (args.link_state, &[AddressFamily::LinkState][..]),
     ] {
         if !on {
             continue;
@@ -4956,6 +4993,30 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
                 tls: rpki_tls.clone(),
             },
         }));
+    }
+    if args.link_state_receive {
+        ops.push(ConfigOp::BgpPeerGroup(
+            BgpPeerGroupOp::SetLinkStateReceive {
+                instance: args.bgp_instance.clone(),
+                name: args.peer_group.clone(),
+                enabled: true,
+            },
+        ));
+    }
+    for spec in &args.link_state_source {
+        ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetLinkStateSource {
+            name: args.bgp_instance.clone(),
+            source: link_state_source(spec)
+                .with_context(|| format!("--link-state-source {spec:?}"))?,
+        }));
+    }
+    for source in &args.remove_link_state_source {
+        ops.push(ConfigOp::BgpInstance(
+            BgpInstanceOp::RemoveLinkStateSource {
+                name: args.bgp_instance.clone(),
+                source_name: source.clone(),
+            },
+        ));
     }
     for (i, station) in args.bmp_station.iter().enumerate() {
         ops.push(ConfigOp::BgpInstance(BgpInstanceOp::SetBmpStation {
@@ -7336,6 +7397,56 @@ mod tests {
 
     fn has(ops: &[ConfigOp], op: &ConfigOp) {
         assert!(ops.contains(op), "{op:?} missing from {ops:#?}");
+    }
+
+    /// BGP-LS flags (#2061).
+    #[test]
+    fn link_state_flags() {
+        let o = ops(&[
+            "--link-state",
+            "--link-state-receive",
+            "--link-state-source",
+            "ls1:isis:i1:7",
+            "--remove-link-state-source",
+            "ls2",
+        ])
+        .unwrap();
+        has(
+            &o,
+            &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::AddAddressFamily {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                af: AddressFamily::LinkState,
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpPeerGroup(BgpPeerGroupOp::SetLinkStateReceive {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                enabled: true,
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::SetLinkStateSource {
+                name: "r1".into(),
+                source: nos_proto::BgpLinkStateSource {
+                    name: "ls1".into(),
+                    protocol: nos_proto::LinkStateProtocol::Isis,
+                    igp_instance: "i1".into(),
+                    instance_id: 7,
+                },
+            }),
+        );
+        has(
+            &o,
+            &ConfigOp::BgpInstance(BgpInstanceOp::RemoveLinkStateSource {
+                name: "r1".into(),
+                source_name: "ls2".into(),
+            }),
+        );
+        assert!(ops(&["--link-state-source", "a:b"]).is_err());
     }
 
     /// #1740/#1741 flags turn into their ops.

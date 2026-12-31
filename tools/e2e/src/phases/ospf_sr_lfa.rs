@@ -13,6 +13,7 @@ use nos_proto::schema::{
 use serde_json::Value;
 
 use super::bgp::frozen;
+use super::bgp_ls::{attr, hex4, ibgp_base, next_step, scripted, update};
 use super::isis_lfa::{forwarding, ping_across_cut};
 use super::ospf::{mpls_packets, ring_link, ring_loopback, RING};
 use crate::consts::*;
@@ -1252,6 +1253,13 @@ async fn srp_change(
 /// RFC 9256 SR policies over SR-MPLS (#2059, self-contained), on the diamond
 /// of `ospf-flex-algo` with iBGP between the loopbacks of a and d.
 pub async fn sr_policy(w: &mut World) -> anyhow::Result<()> {
+    srp_setup(w).await?;
+    let steps = srp_steps(w).await;
+    srp_dump(w, steps).await
+}
+
+/// The diamond with the BGP of [`srp_bgp`].
+async fn srp_setup(w: &mut World) -> anyhow::Result<()> {
     diamond(w).await?;
     pair_link(w, ("router-d", "eth3"), ("router-d", "eth4")).await?;
     for (id, n) in [(D, 4), (A, 1)] {
@@ -1272,7 +1280,11 @@ pub async fn sr_policy(w: &mut World) -> anyhow::Result<()> {
             })
             .await?;
     }
-    let steps = srp_steps(w).await;
+    Ok(())
+}
+
+/// The kernel state of each router when `steps` failed.
+async fn srp_dump(w: &World, steps: anyhow::Result<()>) -> anyhow::Result<()> {
     if steps.is_err() {
         let dump = "ip route show vrf vrf100 | grep -v '^100.6[456].[1-9]'; ip nexthop; \
                     ip -f mpls route; ip rule";
@@ -1287,6 +1299,165 @@ pub async fn sr_policy(w: &mut World) -> anyhow::Result<()> {
     steps
 }
 
+// --- sr-policy-bgp ---
+
+/// The NLRI of a colour 100 candidate path (RFC 9830 section 2.1).
+fn srp_nlri(distinguisher: u32, endpoint: &str) -> anyhow::Result<String> {
+    Ok(format!(
+        "60{distinguisher:08x}{:08x}{}",
+        100,
+        hex4(endpoint)?
+    ))
+}
+
+/// The UPDATE that announces it to the router whose id is `target`, with one
+/// segment list of `labels`.
+fn srp_announce(
+    nlri: &str,
+    preference: u32,
+    labels: &[u32],
+    target: &str,
+) -> anyhow::Result<String> {
+    let segments = labels.iter().map(|l| format!("01060000{:08x}", l << 12));
+    let segments = segments.collect::<Vec<_>>().concat();
+    let list = format!("80{:04x}00{segments}", 1 + segments.len() / 2);
+    let subs = format!("0c060000{preference:08x}{list}");
+    let tunnel = format!("000f{:04x}{subs}", subs.len() / 2);
+    Ok(update(&[
+        ibgp_base(),
+        attr(0x80, 14, &format!("00014904{}00{nlri}", hex4(IP_G.s())?)),
+        attr(0xC0, 16, &format!("0102{}0000", hex4(target)?)),
+        attr(0xC0, 23, &tunnel),
+    ]))
+}
+
+/// `sr-policy-bgp` (#2061, self-contained): the diamond of `sr-policy`, but the
+/// policies of colour 100 come from a scripted BGP speaker (router-g, SAFI 73).
+///
+/// - A received segment list over router-c carries the class; a path for
+///   another router, and a malformed one, change nothing.
+/// - A path of a higher preference moves the class to router-b, its withdrawal
+///   back to router-c.
+/// - With the last path withdrawn the class is on the IGP path.
+pub async fn sr_policy_bgp(w: &mut World) -> anyhow::Result<()> {
+    srp_setup(w).await?;
+    w.a()?
+        .edit(|c| {
+            let bgp = c.bgp_instances.first_mut().context("no bgp instance")?;
+            let mut group = bgp.peer_groups[0].clone();
+            group.name = "controller".into();
+            group.source_address = None;
+            group.address_families = vec![AddressFamily::Ipv4SrPolicy];
+            let mut peer = bgp.peers[0].clone();
+            peer.remote_address = IP_G.s().parse()?;
+            peer.peer_group.clone_from(&group.name);
+            bgp.peer_groups.push(group);
+            bgp.peers.push(peer);
+            Ok(())
+        })
+        .await?;
+    let steps = srp_bgp_steps(w).await;
+    w.dock.container_remove("router-g").await;
+    srp_dump(w, steps).await
+}
+
+async fn srp_bgp_steps(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    let end = ring_loopback(4);
+    let gold = srp_host(SRP_GOLD);
+    let last = srp_prefix(SRP_GOLD, SRP_PREFIXES - 1);
+    let [one, two, three, four] = [1, 2, 3, 4].map(|n| srp_nlri(n, &end));
+    let (one, two) = (one?, two?);
+    let withdraw = |nlri: &str| update(&[attr(0x80, 15, &format!("000149{nlri}"))]);
+    let over = |n: u32| [SRGB + n, SRGB + 4];
+    let mut malformed = srp_announce(&four?, 900, &over(2), &rid(1))?;
+    // The tunnel type 15 becomes 14: no SR policy, treat-as-withdraw.
+    let at = malformed.rfind("000f").context("no tunnel type")?;
+    malformed.replace_range(at..at + 4, "000e");
+    let steps = [
+        vec![
+            srp_announce(&three?, 900, &over(2), &rid(2))?,
+            malformed,
+            srp_announce(&one, 100, &over(3), &rid(1))?,
+        ],
+        vec![srp_announce(&two, 200, &over(2), &rid(1))?],
+        vec![withdraw(&two)],
+        vec![withdraw(&one)],
+    ];
+
+    log("no policy: colour 100 uses the IGP path over router-b");
+    srp_settled(w).await?;
+    wait_candidate(a, &last, 120, |c| {
+        c["source"] == "Bgp" && c["installed"] == true
+    })
+    .await?;
+    srp_crosses(w, false, ping_a(w, &gold, 30)).await?;
+
+    // The paths of the one policy: origin, preference, active.
+    let paths = |v: &Value| -> Vec<(u64, u64, bool)> {
+        let p = &v[0]["state"]["policies"];
+        let all = p.as_array().into_iter().flatten();
+        all.filter_map(|p| p["candidate_paths"].as_array())
+            .flatten()
+            .map(|c| {
+                let n = |k: &str| c[k].as_u64().unwrap_or_default();
+                (n("protocol_origin"), n("preference"), c["active"] == true)
+            })
+            .collect()
+    };
+    let name = format!("bgp 100 {end}");
+    let active = |want: Vec<(u64, u64, bool)>, steered: bool| {
+        let (last, name) = (&last, &name);
+        async move {
+            a.wait_state("/v1/segment-routing/policies?table=rt1", 60, |v| {
+                paths(v) == want
+            })
+            .await?;
+            let policy = if steered {
+                serde_json::json!([name])
+            } else {
+                serde_json::json!([])
+            };
+            wait_candidate(a, last, 60, |c| {
+                c["sr_policy"] == policy && c["installed"] == true
+            })
+            .await
+        }
+    };
+    log("router-g sends a list over router-c: the class follows it");
+    scripted(w, ("router-g", IP_G, RID_G, 65000), &[(1, 73)], &steps).await?;
+    active(vec![(20, 100, true)], true).await?;
+    srp_crosses(w, true, ping_a(w, &gold, 30)).await?;
+
+    log("a path of a higher preference over router-b takes over");
+    next_step(w, "router-g").await?;
+    active(vec![(20, 200, true), (20, 100, false)], true).await?;
+    srp_crosses(w, false, ping_a(w, &gold, 30)).await?;
+
+    log("it is withdrawn: back over router-c");
+    next_step(w, "router-g").await?;
+    active(vec![(20, 100, true)], true).await?;
+    srp_crosses(w, true, ping_a(w, &gold, 30)).await?;
+
+    log("the last path is withdrawn: the IGP path");
+    next_step(w, "router-g").await?;
+    active(vec![], false).await?;
+    srp_crosses(w, false, ping_a(w, &gold, 30)).await
+}
+
+/// OSPF settled at both ends: until the last SPF the path may be router-c's.
+async fn srp_settled(w: &World) -> anyhow::Result<()> {
+    let ends = [(A, 4, "10.63.1.2"), (D, 1, "10.63.3.1")];
+    for (id, n, over_b) in ends {
+        wait_candidate(w.get(id)?, &format!("10.62.0.{n}/32"), 60, |c| {
+            c["gateways"] == serde_json::json!([over_b])
+                && c["mpls_labels"] == serde_json::json!([[SRGB + n]])
+        })
+        .await?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)]
 async fn srp_steps(w: &World) -> anyhow::Result<()> {
     let a = w.a()?;
@@ -1296,15 +1467,7 @@ async fn srp_steps(w: &World) -> anyhow::Result<()> {
     let last = |k| srp_prefix(k, SRP_PREFIXES - 1);
 
     log("no policy: the three classes use the IGP path of the BGP next hop");
-    // OSPF first settles at both ends: until the last SPF the path may be router-c's.
-    let ends = [(A, 4, "10.63.1.2"), (D, 1, "10.63.3.1")];
-    for (id, n, over_b) in ends {
-        wait_candidate(w.get(id)?, &format!("10.62.0.{n}/32"), 60, |c| {
-            c["gateways"] == serde_json::json!([over_b])
-                && c["mpls_labels"] == serde_json::json!([[SRGB + n]])
-        })
-        .await?;
-    }
+    srp_settled(w).await?;
     for k in [SRP_PLAIN, SRP_GOLD, SRP_FLEX] {
         wait_candidate(a, &last(k), 120, |c| {
             c["source"] == "Bgp" && c["installed"] == true

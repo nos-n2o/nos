@@ -15,6 +15,7 @@ pub mod ratelimit;
 #[cfg(feature = "serve")]
 pub mod serve;
 pub mod stamp_client;
+pub mod topology;
 pub mod vrf;
 pub mod watchdog;
 

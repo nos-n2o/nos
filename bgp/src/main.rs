@@ -139,6 +139,11 @@ async fn main() -> anyhow::Result<()> {
         sessions.clone(),
         shutdown_rx.clone(),
     );
+    let link_state_task = nos_bgp::link_state_client::spawn(
+        args.watchdog_socket.clone(),
+        sessions.clone(),
+        shutdown_rx.clone(),
+    );
     let unnumbered_task = nos_bgp::unnumbered::spawn(
         args.watchdog_socket.clone(),
         sessions.clone(),
@@ -202,6 +207,7 @@ async fn main() -> anyhow::Result<()> {
     damping_task.abort();
     unnumbered_task.abort();
     labeled_task.abort();
+    link_state_task.abort();
 
     info!(instance = %args.instance, "shutting down");
     Ok(())

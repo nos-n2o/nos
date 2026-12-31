@@ -252,6 +252,10 @@ pub enum Ospfv3Request {
     /// One-shot: the segment routing state (SRGBs, Prefix-SIDs, Adj-SIDs),
     /// local and received (#1815).
     GetSegmentRouting,
+    /// Streaming, `nos-bgpd` only (#2061): the topology as `Topology` events, a
+    /// whole `Full` first and then the changes, until the client closes the
+    /// connection. The client never writes again.
+    SubscribeTopology,
 }
 
 /// Messages sent from `nos-ospfv3d` to a query client.
@@ -269,6 +273,8 @@ pub enum Ospfv3Event {
     Instance(crate::InstanceSummary),
     /// Reply with the segment routing state.
     SegmentRouting(Ospfv3SrSummary),
+    /// Reply to `SubscribeTopology`.
+    Topology(crate::topology::TopologyUpdate),
 }
 
 /// `show ospfv3 segment-routing` (#1815): `SrSummary`'s twin with IPv6

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use ipnet::IpNet;
 use nos_proto::AddressFamily;
 
-use super::{BgpRib, FlowspecKey, VpnCopy, VpnFlowCopy};
+use super::{BgpRib, FlowspecKey, OpaqueKey, VpnCopy, VpnFlowCopy};
 use crate::bmp::{monitor, Hub};
 use crate::evpn::EvpnNlri;
 use crate::message::UpdateMessage;
@@ -30,6 +30,7 @@ pub(crate) enum BmpKey {
     Flow(FlowspecKey),
     Vpn(VpnCopy),
     VpnFlow(VpnFlowCopy),
+    Opaque(OpaqueKey),
 }
 
 impl BgpRib {
@@ -97,6 +98,8 @@ impl BgpRib {
                 .into_iter()
                 .flat_map(|t| t.keys().map(|k| BmpKey::VpnFlow(k.clone()))),
         );
+        // No policy applies to them: the same before and after.
+        out.extend(self.opaque_keys(peer, None).into_iter().map(BmpKey::Opaque));
         out
     }
 
@@ -157,6 +160,10 @@ impl BgpRib {
                             .map(|r| monitor::vpn_to_update(k, r, ap)),
                     );
                 }
+                BmpKey::Opaque(k) => out.extend(
+                    self.opaque_in(peer, k)
+                        .map(|r| monitor::opaque_to_update(k, r)),
+                ),
                 BmpKey::VpnFlow(k) => {
                     let table = if post {
                         self.vpn_flow_adj_rib_in.get(&peer)

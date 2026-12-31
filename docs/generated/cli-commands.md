@@ -170,6 +170,10 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `show bgp vpnv4 rd <rd>` | any | Show the vpnv4 routes of one Route Distinguisher. |
 | `show bgp ipv4 labeled-unicast` | any | Show every IPv4 labeled-unicast route received from BGP peers, across every instance. |
 | `show bgp ipv6 labeled-unicast` | any | Show every IPv6 labeled-unicast route received from BGP peers, across every instance. |
+| `show bgp link-state` | any | Show every BGP-LS object, across every instance. |
+| `show bgp link-state node` | any | Show the BGP-LS nodes. |
+| `show bgp link-state link` | any | Show the BGP-LS links. |
+| `show bgp link-state prefix` | any | Show the BGP-LS prefixes. |
 | `show bgp vpnv6` | any | Show every vpnv6 route received from BGP peers, across every instance. |
 | `show bgp vpnv6 rd <rd>` | any | Show the vpnv6 routes of one Route Distinguisher. |
 | `show ospf neigh` | any | Show a one-line-per-neighbor OSPF adjacency summary across every instance. |

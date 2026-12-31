@@ -452,6 +452,7 @@ async fn handle_text_action(
         | Resolved::ShowBgpRpki
         | Resolved::ShowBgpBmp
         | Resolved::ShowBgpVpn { .. }
+        | Resolved::ShowBgpLinkState { .. }
         | Resolved::ShowBgpRoutes
         | Resolved::ShowOspfNeigh
         | Resolved::ShowOspfInterface
@@ -734,6 +735,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowBgpFlowspec { family, vrf } => {
             show_bgp_flowspec(socket, watchdog_socket, family, vrf.as_deref()).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowBgpLinkState { kind } => {
+            show_bgp_link_state(socket, watchdog_socket, kind).await;
             Outcome::Continue(mode)
         }
         Resolved::ShowBgpRoutes => {
@@ -2598,6 +2603,52 @@ async fn show_bgp_flowspec(
             Ok(None) => eprintln!(
                 "{}",
                 format::not_running(&format!("bgp instance \'{}\'", instance.name))
+            ),
+            Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+        }
+    }
+}
+
+/// `show bgp link-state [node|link|prefix]` — same shape as `show_bgp_evpn`,
+/// the state of the instance's `link-state-source`s first.
+async fn show_bgp_link_state(
+    config_socket: &Path,
+    watchdog_socket: &Path,
+    kind: Option<nos_proto::LinkStateKind>,
+) {
+    let cfg = match client::fetch_running_config(config_socket).await {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("error: {}", format::sanitize(&e.to_string()));
+            return;
+        }
+    };
+    if cfg.bgp_instances.is_empty() {
+        println!("{}", format::none(None, "bgp instances"));
+        return;
+    }
+    for instance in &cfg.bgp_instances {
+        let service = nos_proto::ServiceRef::BgpInstance(instance.name.clone());
+        match watchdog_client::resolve(watchdog_socket, service).await {
+            Ok(Some(bgp_socket)) => {
+                let mut out = PagedOut::new(&instance.name);
+                let walked = bgp_client::for_each_link_state_page(
+                    &bgp_socket,
+                    kind,
+                    |sources| print!("{}", format::render_link_state_sources(sources)),
+                    |page| {
+                        out.page(page.is_empty(), || {
+                            format::render_bgp_link_state_lines(page)
+                        });
+                    },
+                )
+                .await;
+                let head = format!("bgp instance {}", instance.name);
+                out.finish(walked, &format::none(Some(&head), "link-state objects"));
+            }
+            Ok(None) => eprintln!(
+                "{}",
+                format::not_running(&format!("bgp instance '{}'", instance.name))
             ),
             Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
         }

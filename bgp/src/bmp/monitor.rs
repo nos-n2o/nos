@@ -17,7 +17,9 @@ use crate::message::{
     BgpCodec, BgpMessage, MpReachNlri, MpUnreachNlri, PathAttributes, UpdateMessage, AFI_IPV4,
     AFI_IPV6, AFI_L2VPN, SAFI_EVPN, SAFI_VPN,
 };
-use crate::rib::{EvpnRoute, FlowspecKey, FlowspecRoute, RibRoute, VpnCopy, VpnFlowCopy, VpnRoute};
+use crate::rib::{
+    EvpnRoute, FlowspecKey, FlowspecRoute, OpaqueKey, RibRoute, VpnCopy, VpnFlowCopy, VpnRoute,
+};
 use crate::vpn::VpnNlri;
 
 const TYPE_ROUTE_MONITORING: u8 = 0;
@@ -66,6 +68,7 @@ fn attributes_of(r: &RibRoute, next_hop: Ipv4Addr) -> PathAttributes {
 
 fn reach(afi: u16, safi: u8, next_hop: IpAddr) -> MpReachNlri {
     MpReachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi,
         safi,
@@ -82,6 +85,7 @@ fn reach(afi: u16, safi: u8, next_hop: IpAddr) -> MpReachNlri {
 
 fn unreach(afi: u16, safi: u8) -> MpUnreachNlri {
     MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi,
         safi,
@@ -278,6 +282,33 @@ pub fn rtc_withdraw_to_update(key: crate::message::RtcNlri) -> UpdateMessage {
     }
 }
 
+/// The UPDATE announcing a route of an opaque family (BGP-LS) as stored.
+pub fn opaque_to_update(key: &OpaqueKey, r: &RibRoute) -> UpdateMessage {
+    let (afi, safi) = crate::gr::afi_safi(key.0);
+    let next_hop = r.next_hop.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+    let mut mp = reach(afi, safi, next_hop);
+    mp.opaque = vec![key.1.clone()];
+    let mut attributes = attributes_of(r, Ipv4Addr::UNSPECIFIED);
+    // The BGP-LS attribute is among them.
+    attributes.unknown = r.unknown.clone();
+    UpdateMessage {
+        attributes: Some(attributes),
+        mp_reach: vec![mp],
+        ..Default::default()
+    }
+}
+
+/// The UPDATE withdrawing a route of an opaque family.
+pub fn opaque_withdraw_to_update(key: &OpaqueKey) -> UpdateMessage {
+    let (afi, safi) = crate::gr::afi_safi(key.0);
+    let mut mp = unreach(afi, safi);
+    mp.opaque = vec![key.1.clone()];
+    UpdateMessage {
+        mp_unreach: vec![mp],
+        ..Default::default()
+    }
+}
+
 /// The UPDATE announcing path `id` of `prefix` as stored: IPv4 in `nlri`
 /// (unless its next hop is IPv6, RFC 8950), everything else in `MP_REACH_NLRI`.
 /// `add_path` writes the path id (the session negotiated it for this AFI).
@@ -309,6 +340,7 @@ pub fn rib_route_to_update(prefix: IpNet, id: u32, r: &RibRoute, add_path: bool)
         None => UpdateMessage {
             attributes,
             mp_reach: vec![MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: afi_of(prefix),
                 safi: 1,
@@ -340,6 +372,7 @@ pub fn rib_withdraw_to_update(prefix: IpNet, id: u32, add_path: bool) -> UpdateM
         },
         IpNet::V6(_) => UpdateMessage {
             mp_unreach: vec![MpUnreachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: AFI_IPV6,
                 safi: 1,

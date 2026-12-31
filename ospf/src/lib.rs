@@ -20,5 +20,7 @@ pub mod rib_push_client;
 pub mod server;
 pub mod socket;
 pub mod spf;
+pub mod topology;
+pub mod topology_attrs;
 
 pub use nos_ospf_common::{bfd, election, neighbor};

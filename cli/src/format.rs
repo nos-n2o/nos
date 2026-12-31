@@ -2227,6 +2227,79 @@ pub fn render_bgp_labeled_lines(routes: &[nos_proto::LabeledRouteSummary]) -> St
     sanitize(&lines.join("\n")).into_owned()
 }
 
+/// One line per `link-state-source`, before the objects of `show bgp
+/// link-state`; empty when there is none.
+pub fn render_link_state_sources(sources: &[nos_proto::LinkStateSourceStatus]) -> String {
+    let lines = sources.iter().map(|s| {
+        let state = if s.connected {
+            "connected"
+        } else {
+            "not connected"
+        };
+        format!(
+            "link-state-source {}: {} instance {} identifier {}, {state}, {} objects, {} stale\n",
+            s.name, s.protocol, s.igp_instance, s.instance_id, s.objects, s.stale
+        )
+    });
+    sanitize(&lines.collect::<String>()).into_owned()
+}
+
+fn link_state_node(n: &nos_proto::LinkStateNode) -> String {
+    let mut out = n.router_id.clone();
+    if let Some(a) = n.asn {
+        let _ = write!(out, " as {a}");
+    }
+    if let Some(a) = &n.area {
+        let _ = write!(out, " area {a}");
+    }
+    out
+}
+
+/// One line per BGP-LS path (no header), `>` marking the best per object, `S`
+/// a stale one — used for `show bgp link-state` (#2061).
+pub fn render_bgp_link_state_lines(routes: &[nos_proto::LinkStateRouteSummary]) -> String {
+    let lines = routes.iter().map(|r| {
+        let mark = format!(
+            "{}{}",
+            if r.best { '>' } else { ' ' },
+            if r.stale { 'S' } else { ' ' }
+        );
+        let mut line = match r.kind {
+            nos_proto::LinkStateKind::Unknown => format!("  {mark} unknown {}", r.nlri),
+            kind => {
+                let kind = match kind {
+                    nos_proto::LinkStateKind::Link => "link",
+                    nos_proto::LinkStateKind::Prefix => "prefix",
+                    _ => "node",
+                };
+                format!(
+                    "  {mark} {kind} {} id {} {}",
+                    r.protocol,
+                    r.instance_id,
+                    link_state_node(&r.node)
+                )
+            }
+        };
+        if let Some(n) = &r.remote_node {
+            let _ = write!(line, " -> {}", link_state_node(n));
+        }
+        for p in [&r.route_type, &r.prefix].into_iter().flatten() {
+            let _ = write!(line, " {p}");
+        }
+        for d in &r.descriptors {
+            let _ = write!(line, " {d}");
+        }
+        if !r.attributes.is_empty() {
+            let _ = write!(line, " [{}]", r.attributes.join(", "));
+        }
+        match (r.peer, r.next_hop) {
+            (Some(p), Some(nh)) => line + &format!(" next-hop {nh} from {p}"),
+            _ => line + " local",
+        }
+    });
+    sanitize(&lines.collect::<Vec<_>>().join("\n")).into_owned()
+}
+
 /// Render one BGP instance's received Flowspec rules, one line per rule —
 /// used for `show bgp flowspec`.
 pub fn render_bgp_flowspec(instance: &str, routes: &[FlowspecRouteSummary]) -> String {
@@ -2830,7 +2903,13 @@ pub fn render_sr_policies(table: &str, p: &nos_proto::SrPolicies) -> String {
             s.name, s.color, s.endpoint
         ));
         for c in &s.candidate_paths {
-            let kind = c.algorithm.map_or_default(|a| format!(" algorithm {a}"));
+            let mut kind = c.algorithm.map_or_default(|a| format!(" algorithm {a}"));
+            if let Some(o) = &c.originator {
+                let _ = write!(kind, " from bgp {o}");
+            }
+            if let Some(n) = &c.name {
+                let _ = write!(kind, " name {n}");
+            }
             let state = match (c.active, c.valid) {
                 (true, _) => "active",
                 (false, true) => "valid",
@@ -3777,6 +3856,8 @@ mod tests {
         let path = |preference, algorithm, active, valid, reason: Option<&str>| SrPathState {
             preference,
             protocol_origin: 30,
+            originator: None,
+            name: None,
             algorithm,
             active,
             valid,
@@ -3810,6 +3891,13 @@ mod tests {
         down.up = false;
         down.drop_upon_invalid = true;
         down.binding_sid = None;
+        let mut received = path(50, None, false, true, None);
+        received.originator = Some("65000/10.255.0.9/1".into());
+        received.name = Some("from-pce".into());
+        let policy = SrPolicyState {
+            candidate_paths: [policy.candidate_paths, vec![received]].concat(),
+            ..policy
+        };
         down.candidate_paths = vec![path(1, None, false, false, Some("no valid segment list"))];
         let mut all = SrPolicies {
             policies: vec![policy, down.clone()],
@@ -3833,7 +3921,8 @@ mod tests {
              candidate-path 200: active\n      \
              via 10.0.2.3 labels 16003/16004\n      \
              segment-list VIA-C weight 3: valid\n    \
-             candidate-path 100 algorithm 128: valid: lower preference\n  \
+             candidate-path 100 algorithm 128: valid: lower preference\n    \
+             candidate-path 50 from bgp 65000/10.255.0.9/1 name from-pce: valid\n  \
              policy GOLD color 100 endpoint 10.255.0.4: down, drops\n    \
              candidate-path 1: invalid: no valid segment list\n  \
              on-demand color 200 algorithm 128: next hops 10.255.0.4\n  \
@@ -6135,6 +6224,81 @@ mod mdb_tests {
         assert!(out.contains("permanent"));
         assert!(out.contains("eth1\\x1b"), "{out}");
         assert!(!out.contains('\x1b'));
+    }
+
+    #[test]
+    fn link_state_lines_name_the_object_and_its_attributes() {
+        use nos_proto::{LinkStateKind, LinkStateNode, LinkStateRouteSummary};
+        let node = |id: &str| LinkStateNode {
+            asn: Some(65000),
+            area: Some("0.0.0.0".into()),
+            router_id: id.into(),
+        };
+        let link = LinkStateRouteSummary {
+            peer: None,
+            kind: LinkStateKind::Link,
+            protocol: "ospf".into(),
+            instance_id: 7,
+            node: node("1.1.1.1"),
+            remote_node: Some(node("2.2.2.2")),
+            descriptors: vec!["local 10.0.0.1".into()],
+            prefix: None,
+            route_type: None,
+            attributes: vec!["igp-metric 10".into(), "te-metric 5".into()],
+            next_hop: None,
+            as_path: String::new(),
+            local_pref: 100,
+            best: true,
+            stale: true,
+            nlri: "ab".into(),
+        };
+        let prefix = LinkStateRouteSummary {
+            peer: Some("10.0.0.9".parse().unwrap()),
+            next_hop: Some("10.0.0.9".parse().unwrap()),
+            kind: LinkStateKind::Prefix,
+            remote_node: None,
+            descriptors: vec![],
+            prefix: Some("192.0.2.0/24".into()),
+            route_type: Some("intra-area".into()),
+            attributes: vec![],
+            best: false,
+            stale: false,
+            ..link.clone()
+        };
+        let mut unknown = prefix.clone();
+        unknown.kind = LinkStateKind::Unknown;
+        unknown.prefix = None;
+        unknown.route_type = None;
+        let mut router = link.clone();
+        router.kind = LinkStateKind::Node;
+        router.remote_node = None;
+        router.node.asn = None;
+        router.node.area = None;
+        assert_eq!(
+            render_bgp_link_state_lines(&[link, prefix, unknown, router])
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "  >S link ospf id 7 1.1.1.1 as 65000 area 0.0.0.0 -> 2.2.2.2 as 65000 area 0.0.0.0 local 10.0.0.1 [igp-metric 10, te-metric 5] local",
+                "     prefix ospf id 7 1.1.1.1 as 65000 area 0.0.0.0 intra-area 192.0.2.0/24 next-hop 10.0.0.9 from 10.0.0.9",
+                "     unknown ab next-hop 10.0.0.9 from 10.0.0.9",
+                "  >S node ospf id 7 1.1.1.1 local 10.0.0.1 [igp-metric 10, te-metric 5] local",
+            ]
+        );
+        let source = |connected| nos_proto::LinkStateSourceStatus {
+            name: "s".into(),
+            protocol: "isis".into(),
+            igp_instance: "i1".into(),
+            instance_id: 7,
+            connected,
+            stale: 1,
+            objects: 4,
+        };
+        assert_eq!(
+            render_link_state_sources(&[source(true), source(false)]),
+            "link-state-source s: isis instance i1 identifier 7, connected, 4 objects, 1 stale\n\
+             link-state-source s: isis instance i1 identifier 7, not connected, 4 objects, 1 stale\n"
+        );
     }
 
     #[test]

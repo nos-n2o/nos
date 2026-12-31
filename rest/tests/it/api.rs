@@ -309,6 +309,8 @@ fn bgp_instance(name: &str, asn: u32) -> Value {
         listen_limit: None,
         listen_idle: None,
         interface_peers: Vec::new(),
+        link_state_sources: Vec::new(),
+        link_state_as: None,
     })
     .unwrap()
 }
@@ -2397,6 +2399,74 @@ async fn bgp_labeled_routes_pass_the_family_through() {
         None,
     )
     .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+/// #2061: `/v1/bgp/link-state` passes the kind and the page, and shows the
+/// sources beside the objects.
+#[tokio::test]
+async fn bgp_link_state_pages_with_its_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let bgpd = dir.path().join("bgp.sock");
+    serve(&bgpd, ("bgpd", "r1"), |req: BgpRequest| match req {
+        BgpRequest::GetLinkStatePage { kind, after, limit } => BgpEvent::LinkStatePage {
+            routes: vec![nos_proto::LinkStateRouteSummary {
+                peer: None,
+                kind: kind.unwrap_or(nos_proto::LinkStateKind::Node),
+                protocol: "isis-l2".into(),
+                instance_id: u64::from(limit),
+                node: nos_proto::LinkStateNode::default(),
+                remote_node: None,
+                descriptors: vec![],
+                prefix: None,
+                route_type: None,
+                attributes: vec![],
+                next_hop: None,
+                as_path: String::new(),
+                local_pref: 100,
+                best: true,
+                stale: false,
+                nlri: "00".into(),
+            }],
+            sources: vec![nos_proto::LinkStateSourceStatus {
+                name: "s1".into(),
+                ..Default::default()
+            }],
+            next: after.is_none().then(|| nos_proto::LinkStateCursor {
+                nlri: vec![0, 1],
+                peer: None,
+            }),
+        },
+        _ => BgpEvent::PeerNotFound,
+    });
+    let f = fixture(vec![(ServiceRef::BgpInstance("r1".into()), bgpd)]).await;
+    let app = &f.app;
+    send(app, Method::POST, "/v1/transactions/v1?base=current", None).await;
+    send(
+        app,
+        Method::PUT,
+        "/v1/transactions/v1/bgp-instance/r1",
+        Some(bgp_instance("r1", 1)),
+    )
+    .await;
+    send(app, Method::POST, "/v1/transactions/v1/commit", None).await;
+
+    let (s, v) = send(app, Method::GET, "/v1/bgp/link-state", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let r = &v[0]["result"];
+    assert_eq!(r["items"][0]["kind"], json!("node"));
+    assert_eq!(r["sources"][0]["name"], json!("s1"));
+    let next = r["pagination"]["next"].as_str().unwrap().to_string();
+    let uri = format!("/v1/bgp/link-state?kind=prefix&instance=r1&limit=5&after={next}");
+    let (s, v) = send(app, Method::GET, &uri, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let r = &v[0]["result"];
+    assert_eq!(
+        (&r["items"][0]["kind"], &r["items"][0]["instance_id"]),
+        (&json!("prefix"), &json!(5))
+    );
+    assert_eq!(r["pagination"]["next"], json!(null));
+    let (s, _) = send(app, Method::GET, "/v1/bgp/link-state?kind=x", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 

@@ -569,6 +569,7 @@ fn evpn_routes_are_stored_per_peer_withdrawn_and_cleared_on_disconnect() {
 
     let mut withdraw = empty_update();
     withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
@@ -631,6 +632,7 @@ fn evpn_labels_and_esi_are_not_part_of_the_route_key() {
 
     let mut withdraw = empty_update();
     withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
@@ -769,6 +771,7 @@ fn same_mac_and_vni_under_two_tags_stay_separate() {
 
     let mut withdraw = empty_update();
     withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,
@@ -893,6 +896,7 @@ fn evpn_mcast_routes_are_held_pushed_and_malformed_ones_withdraw() {
     // An MP_UNREACH carrying other flags still removes the route.
     let mut withdraw = empty_update();
     withdraw.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,

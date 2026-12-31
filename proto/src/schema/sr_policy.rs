@@ -306,7 +306,12 @@ fn valid_lists(lists: &[SrSegmentList]) -> garde::Result {
     Ok(())
 }
 
-fn valid_segment(s: &SrSegment, block: u8) -> Result<(), &'static str> {
+/// Whether one segment can be used: checked at commit, and by `nos-ribd` for
+/// the segments a BGP peer sent (#2061).
+///
+/// # Errors
+/// What is wrong with it.
+pub fn valid_segment(s: &SrSegment, block: u8) -> Result<(), &'static str> {
     let kinds = [
         s.prefix.is_some(),
         s.label.is_some(),

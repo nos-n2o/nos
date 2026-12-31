@@ -122,6 +122,8 @@ fn route_server_client_without_add_path_gets_only_ordinary_single_best() {
         | OutboundUpdate::AnnounceVpnFlowspec(..)
         | OutboundUpdate::AnnounceLabeled(_)
         | OutboundUpdate::WithdrawLabeled(_)
+        | OutboundUpdate::AnnounceOpaque(_)
+        | OutboundUpdate::WithdrawOpaque(_)
         | OutboundUpdate::WithdrawVpnFlowspec(..) => true,
     }));
     // Still transparent (no AS_PATH prepend) — that's governed by

@@ -75,6 +75,7 @@ fn unsend(rib: &mut BgpRib, from: IpAddr, nlris: Vec<EvpnNlri>) {
     let ibgp = rib.peer_outboxes[&from].is_ibgp;
     let mut u = ebgp_update(vec![], vec![], "192.0.2.1");
     u.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,

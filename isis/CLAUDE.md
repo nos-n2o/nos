@@ -15,7 +15,7 @@ Adjacencies (#1965), LSPs, flooding, SPF, routes, redistribution, leaking (#1966
 - PDU type numbers, multicast groups and the padding rule are ISO 10589 only, not in an RFC: their source is FRR `isisd/isis_constants.h` and the Wireshark `isis` dissector, named in code comments.
 - `allowed(role, &request)` in `server.rs` has no wildcard arm. `RedistributeRoutes` comes from `nos-ribd` only.
 - IS-IS routes use kernel protocol 200 (`NOS_RTPROT`), distance 115. `rib_push_client` sends `PushIsisRoutes`.
-- `lsdb.rs`, `originate.rs`, `engine.rs`, `spf.rs` are pure (injected clock): keep sockets out of them. The engine sits behind one mutex (`instance::EngineHandle`); lock order: engine, then `Shared` (`instance::build_info`); a circuit never locks the engine inside a `Shared` closure.
+- `lsdb.rs`, `originate.rs`, `engine.rs`, `spf.rs`, `topology.rs` are pure (injected clock): keep sockets out of them. The engine sits behind one mutex (`instance::EngineHandle`); lock order: engine, then `Shared` (`instance::build_info`); a circuit never locks the engine inside a `Shared` closure.
 - An LSDB entry keeps the PDU bytes as received and forwards them with only the lifetime patched (a peer's TLV layout and checksum survive); never re-encode a received LSP.
 - Every purge is built by `lsdb::build_purge` (signed); the accept rule is `purge_acceptable`. Every PDU is verified (`auth.rs`) before any other processing; a scope whose admin secret is missing fails closed, never open.
 - `restart.rs`, `sr.rs` are pure too. While restarting (RFC 8706) the RIB watch stays `None`: no route and no ILM push, so `nos-ribd` keeps the old state.

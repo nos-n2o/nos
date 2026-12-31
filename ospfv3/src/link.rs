@@ -2623,6 +2623,8 @@ pub struct LinkManager {
     originate_lsinfinity: AtomicBool,
     /// The one-time no-backbone `warn!` was logged and the state still holds.
     no_backbone_warned: AtomicBool,
+    /// The topology for the BGP-LS subscribers (#2061).
+    pub topology: nos_daemon::topology::TopologyFeed,
     /// Each area's RFC 5340 §4.4.3.3 ranges `(cidr, advertise)`, replaced on
     /// every resync (`set_area_ranges`).
     area_ranges: std::sync::Mutex<HashMap<Ipv4Addr, Vec<(Ipv6Net, bool)>>>,
@@ -3133,6 +3135,7 @@ impl LinkManager {
             ipv4_af: AtomicBool::new(false),
             originate_lsinfinity: AtomicBool::new(false),
             no_backbone_warned: AtomicBool::new(false),
+            topology: nos_daemon::topology::TopologyFeed::default(),
             area_ranges: std::sync::Mutex::new(HashMap::new()),
             stub_areas: std::sync::Mutex::new(HashMap::new()),
             nssa_areas: std::sync::Mutex::new(HashMap::new()),
@@ -4980,6 +4983,41 @@ impl LinkManager {
                 "ospfv3 ti-lfa searches all routes again"
             );
         }
+    }
+
+    /// Publishes the topology of every area, when a BGP-LS subscriber listens
+    /// (#2061). Called after every SPF run.
+    pub async fn publish_topology(&self) {
+        let Some(router_id) = *self.router_id.lock().await else {
+            return;
+        };
+        if !self.topology.wanted() {
+            return;
+        }
+        let stores: Vec<(Ipv4Addr, Arc<Mutex<Lsdb>>)> = {
+            let lsdbs = self.lsdbs.lock().await;
+            lsdbs.iter().map(|(id, l)| (*id, Arc::clone(l))).collect()
+        };
+        let virtual_hops = self.virtual_next_hops(router_id).await;
+        let mut areas = Vec::new();
+        for (id, lsdb) in stores {
+            let mut lsas = lsdb.lock().await.all();
+            let stub = self.stub_areas.lock().unwrap().contains_key(&id);
+            let nssa = self.nssa_areas.lock().unwrap().contains_key(&id);
+            lsas.retain(|l| lsa::in_area_scope(l.header.lsa_type, stub, nssa));
+            if !stub && !nssa {
+                lsas.extend(self.as_lsdb.lock().await.all());
+            }
+            let ctx = spf::Context {
+                backbone: id.is_unspecified(),
+                virtual_links: &virtual_hops,
+                ..spf::Context::default()
+            };
+            let reach = spf::reachable_routers_in(router_id, &lsas, &ctx);
+            areas.push(crate::topology::Area { id, lsas, reach });
+        }
+        let map = crate::topology::build(&areas, self.ipv4_af());
+        self.topology.publish(map);
     }
 
     /// Runs `crate::spf::compute` against every area's current LSDB and
@@ -7462,6 +7500,13 @@ pub(crate) mod tests {
             });
         }
         assert_eq!(manager.compute_routes().await, []);
+        // The BGP-LS topology: only for a subscriber.
+        manager.publish_topology().await;
+        let topology = manager.topology.subscribe();
+        assert!(topology.borrow().is_none());
+        manager.publish_topology().await;
+        // Two routers, a link each way, a prefix.
+        assert_eq!(topology.borrow().as_ref().unwrap().len(), 5);
 
         // w's Link-LSA arrives on eth0.0 — into that link's own store.
         manager

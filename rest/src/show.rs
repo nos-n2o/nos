@@ -884,6 +884,8 @@ pub type BgpFlowspecReport = Vec<InstanceReport<BgpFlowspecPage>>;
 pub type BgpVpnReport = Vec<InstanceReport<BgpVpnPage>>;
 /// `GET /v1/bgp/ipv4-labeled-unicast` and `/v1/bgp/ipv6-labeled-unicast`.
 pub type BgpLabeledReport = Vec<InstanceReport<BgpLabeledPage>>;
+/// `GET /v1/bgp/link-state`.
+pub type BgpLinkStateReport = Vec<InstanceReport<BgpLinkStatePage>>;
 pub type BgpRoutesReport = Vec<InstanceReport<BgpRoutesPage>>;
 pub type BgpRpkiReport = Vec<InstanceReport<Vec<nos_proto::RpkiCacheStatus>>>;
 /// `GET /v1/bgp/bmp`.
@@ -1451,6 +1453,67 @@ async fn bgp_labeled(
     ))
 }
 
+/// Query of `GET /v1/bgp/link-state`.
+#[derive(Deserialize)]
+pub struct LinkStateQuery {
+    kind: Option<nos_proto::LinkStateKind>,
+    instance: Option<String>,
+    after: Option<String>,
+    limit: Option<u32>,
+}
+
+#[utoipa::path(get, path = "/v1/bgp/link-state", tag = "show", summary = "One page of BGP-LS objects (RFC 9552), per instance, optionally of one kind", description = "Each instance's `result` is `{items, sources, pagination}`: `items` are the paths in (NLRI bytes, peer) order, decoded, a TLV that is not known in hex; `sources` is the state of each `link-state-source` of the instance. Without `instance`, every instance's FIRST page is returned; continue with `?instance=<name>&after=<pagination.next>` until it is null, `kind` unchanged.", params(("kind" = Option<String>, Query, description = "node, link or prefix"), ("instance" = Option<String>, Query, description = "only this BGP instance; required with after or limit"), ("after" = Option<String>, Query, description = "cursor: the previous page's pagination.next (opaque)"), ("limit" = Option<u32>, Query, description = "page size, 1 to 1000 (default 1000)")), responses((status = 200, body = BgpLinkStateReport), (status = 400, body = ErrorBody, description = "kind is unknown, after is not a cursor, or after/limit without instance"), (status = 404, body = ErrorBody, description = "no such bgp instance"), (status = 503, body = ErrorBody, description = "a daemon this query needs is not running")))]
+pub async fn bgp_link_state(
+    State(d): State<Daemons>,
+    Query(q): Query<LinkStateQuery>,
+) -> ApiResult<Json<BgpLinkStateReport>> {
+    let scope = BgpPageQuery {
+        instance: q.instance,
+        after: q.after,
+        limit: q.limit,
+    };
+    let (names, limit) = bgp_page_scope(&d, &scope).await?;
+    let after: Option<nos_proto::LinkStateCursor> = bgp_after(scope.after.as_deref())?;
+    Ok(Json(
+        per_instance(
+            &d,
+            names,
+            ServiceRef::BgpInstance,
+            |_| BgpRequest::GetLinkStatePage {
+                kind: q.kind,
+                after: after.clone(),
+                limit,
+            },
+            |e| match e {
+                BgpEvent::LinkStatePage {
+                    routes,
+                    sources,
+                    next,
+                } => Some(BgpLinkStatePage {
+                    items: routes,
+                    sources,
+                    pagination: Pagination {
+                        limit,
+                        next: next.map(|n| n.to_string()),
+                    },
+                }),
+                _ => None,
+            },
+        )
+        .await,
+    ))
+}
+
+/// One page of one instance's `GET /v1/bgp/link-state`.
+#[derive(Serialize, ToSchema)]
+pub struct BgpLinkStatePage {
+    /// Paths in (NLRI bytes, peer) order.
+    items: Vec<nos_proto::LinkStateRouteSummary>,
+    /// Every `link-state-source` of the instance.
+    sources: Vec<nos_proto::LinkStateSourceStatus>,
+    pagination: Pagination,
+}
+
 /// One page of one instance's `GET /v1/bgp/routes`.
 #[derive(Serialize, ToSchema)]
 pub struct BgpRoutesPage {
@@ -1547,7 +1610,8 @@ pub async fn ospf_neighbors(State(d): State<Daemons>) -> ApiResult<Json<OspfNeig
                 | OspfEvent::SegmentRouting(_)
                 | OspfEvent::Interfaces(_)
                 | OspfEvent::Routes(_)
-                | OspfEvent::Instance(_) => None,
+                | OspfEvent::Instance(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1569,7 +1633,8 @@ pub async fn ospf_interfaces(State(d): State<Daemons>) -> ApiResult<Json<OspfInt
                 | OspfEvent::Database(_)
                 | OspfEvent::SegmentRouting(_)
                 | OspfEvent::Routes(_)
-                | OspfEvent::Instance(_) => None,
+                | OspfEvent::Instance(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1591,7 +1656,8 @@ pub async fn ospf_database(State(d): State<Daemons>) -> ApiResult<Json<OspfDatab
                 | OspfEvent::SegmentRouting(_)
                 | OspfEvent::Interfaces(_)
                 | OspfEvent::Routes(_)
-                | OspfEvent::Instance(_) => None,
+                | OspfEvent::Instance(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1613,7 +1679,8 @@ pub async fn ospf_instance(State(d): State<Daemons>) -> ApiResult<Json<OspfInsta
                 | OspfEvent::Database(_)
                 | OspfEvent::SegmentRouting(_)
                 | OspfEvent::Interfaces(_)
-                | OspfEvent::Routes(_) => None,
+                | OspfEvent::Routes(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1637,7 +1704,8 @@ pub async fn ospf_segment_routing(
                 | OspfEvent::Database(_)
                 | OspfEvent::Interfaces(_)
                 | OspfEvent::Routes(_)
-                | OspfEvent::Instance(_) => None,
+                | OspfEvent::Instance(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1659,7 +1727,8 @@ pub async fn ospf_routes(State(d): State<Daemons>) -> ApiResult<Json<OspfRoutesR
                 | OspfEvent::Database(_)
                 | OspfEvent::SegmentRouting(_)
                 | OspfEvent::Interfaces(_)
-                | OspfEvent::Instance(_) => None,
+                | OspfEvent::Instance(_)
+                | OspfEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1681,7 +1750,8 @@ pub async fn ospfv3_routes(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3Rou
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Instance(_)
-                | Ospfv3Event::SegmentRouting(_) => None,
+                | Ospfv3Event::SegmentRouting(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,
@@ -1705,7 +1775,8 @@ pub async fn ospfv3_segment_routing(
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
-                | Ospfv3Event::Instance(_) => None,
+                | Ospfv3Event::Instance(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,
@@ -1727,7 +1798,8 @@ pub async fn isis_neighbors(State(d): State<Daemons>) -> ApiResult<Json<IsisNeig
                 | nos_proto::IsisEvent::Database(_)
                 | nos_proto::IsisEvent::Routes(_)
                 | nos_proto::IsisEvent::Status(_)
-                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+                | nos_proto::IsisEvent::SegmentRouting(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1749,7 +1821,8 @@ pub async fn isis_interfaces(State(d): State<Daemons>) -> ApiResult<Json<IsisInt
                 | nos_proto::IsisEvent::Database(_)
                 | nos_proto::IsisEvent::Routes(_)
                 | nos_proto::IsisEvent::Status(_)
-                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+                | nos_proto::IsisEvent::SegmentRouting(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1771,7 +1844,8 @@ pub async fn isis_database(State(d): State<Daemons>) -> ApiResult<Json<IsisDatab
                 | nos_proto::IsisEvent::Interfaces(_)
                 | nos_proto::IsisEvent::Routes(_)
                 | nos_proto::IsisEvent::Status(_)
-                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+                | nos_proto::IsisEvent::SegmentRouting(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1793,7 +1867,8 @@ pub async fn isis_routes(State(d): State<Daemons>) -> ApiResult<Json<IsisRoutesR
                 | nos_proto::IsisEvent::Interfaces(_)
                 | nos_proto::IsisEvent::Database(_)
                 | nos_proto::IsisEvent::Status(_)
-                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+                | nos_proto::IsisEvent::SegmentRouting(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1815,7 +1890,8 @@ pub async fn isis_status(State(d): State<Daemons>) -> ApiResult<Json<IsisStatusR
                 | nos_proto::IsisEvent::Interfaces(_)
                 | nos_proto::IsisEvent::Database(_)
                 | nos_proto::IsisEvent::Routes(_)
-                | nos_proto::IsisEvent::SegmentRouting(_) => None,
+                | nos_proto::IsisEvent::SegmentRouting(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1839,7 +1915,8 @@ pub async fn isis_segment_routing(
                 | nos_proto::IsisEvent::Interfaces(_)
                 | nos_proto::IsisEvent::Database(_)
                 | nos_proto::IsisEvent::Routes(_)
-                | nos_proto::IsisEvent::Status(_) => None,
+                | nos_proto::IsisEvent::Status(_)
+                | nos_proto::IsisEvent::Topology(_) => None,
             },
         )
         .await,
@@ -1861,7 +1938,8 @@ pub async fn ospfv3_neighbors(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
                 | Ospfv3Event::Instance(_)
-                | Ospfv3Event::SegmentRouting(_) => None,
+                | Ospfv3Event::SegmentRouting(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,
@@ -1885,7 +1963,8 @@ pub async fn ospfv3_interfaces(
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Routes(_)
                 | Ospfv3Event::Instance(_)
-                | Ospfv3Event::SegmentRouting(_) => None,
+                | Ospfv3Event::SegmentRouting(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,
@@ -1907,7 +1986,8 @@ pub async fn ospfv3_database(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3D
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
                 | Ospfv3Event::Instance(_)
-                | Ospfv3Event::SegmentRouting(_) => None,
+                | Ospfv3Event::SegmentRouting(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,
@@ -1929,7 +2009,8 @@ pub async fn ospfv3_instance(State(d): State<Daemons>) -> ApiResult<Json<Ospfv3I
                 | Ospfv3Event::Database(_)
                 | Ospfv3Event::Interfaces(_)
                 | Ospfv3Event::Routes(_)
-                | Ospfv3Event::SegmentRouting(_) => None,
+                | Ospfv3Event::SegmentRouting(_)
+                | Ospfv3Event::Topology(_) => None,
             },
         )
         .await,

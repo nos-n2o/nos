@@ -42,6 +42,7 @@ pub fn allowed(role: Role, req: &IsisRequest) -> bool {
         | IsisRequest::GetStatus
         | IsisRequest::GetSegmentRouting => matches!(role, Role::User | Role::Restd),
         IsisRequest::RedistributeRoutes(_) => role == Role::Ribd,
+        IsisRequest::SubscribeTopology => role == Role::Bgpd,
     }
 }
 
@@ -85,6 +86,12 @@ async fn handle_connection(stream: Stream, role: Role, inst: Instance) {
             IsisRequest::GetNeighbors => {
                 trace!("serving isis neighbor query");
                 IsisEvent::Neighbors(neighbors(&shared, Instant::now()))
+            }
+            IsisRequest::SubscribeTopology => {
+                let feed = &inst.topology;
+                return feed
+                    .serve(&mut reader, &mut writer, IsisEvent::Topology)
+                    .await;
             }
             IsisRequest::GetInterfaces => IsisEvent::Interfaces(interfaces(&shared)),
             IsisRequest::GetStatus => {

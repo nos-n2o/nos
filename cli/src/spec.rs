@@ -1951,6 +1951,47 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
             family: nos_proto::AddressFamily::Ipv6LabeledUnicast,
             rd: None,
         }),
+    cmd!(["show" "bgp" "link-state"],
+        Doc::Local {
+            summary: "Show every BGP-LS object, across every instance.",
+            detail: "Queries every configured BGP instance's nos-bgpd for the IGP topology it \
+                     exports (link-state-source) and received (RFC 9552, AFI 16388 / SAFI 71). \
+                     First the state of each link-state-source, then one line per path: `>` for \
+                     the best path of its object, `S` for a stale one, the kind, the protocol, \
+                     the node with its AS and area, the link or prefix, then the attributes. A \
+                     TLV that is not decoded is shown in hex. Only peers whose peer-group has \
+                     `address-family link-state` exchange them, and what they send is held only \
+                     with `link-state-receive`.",
+        },
+        Always,
+        Command::ShowBgpLinkState { kind: None }),
+    cmd!(["show" "bgp" "link-state" "node"],
+        Doc::Local {
+            summary: "Show the BGP-LS nodes.",
+            detail: "Same as show bgp link-state, for one kind of object.",
+        },
+        Always,
+        Command::ShowBgpLinkState {
+            kind: Some(nos_proto::LinkStateKind::Node),
+        }),
+    cmd!(["show" "bgp" "link-state" "link"],
+        Doc::Local {
+            summary: "Show the BGP-LS links.",
+            detail: "Same as show bgp link-state, for one kind of object.",
+        },
+        Always,
+        Command::ShowBgpLinkState {
+            kind: Some(nos_proto::LinkStateKind::Link),
+        }),
+    cmd!(["show" "bgp" "link-state" "prefix"],
+        Doc::Local {
+            summary: "Show the BGP-LS prefixes.",
+            detail: "Same as show bgp link-state, for one kind of object.",
+        },
+        Always,
+        Command::ShowBgpLinkState {
+            kind: Some(nos_proto::LinkStateKind::Prefix),
+        }),
     cmd!(["show" "bgp" "vpnv6"],
         Doc::Local {
             summary: "Show every vpnv6 route received from BGP peers, across every instance.",

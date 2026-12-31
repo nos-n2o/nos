@@ -49,6 +49,7 @@ tools/e2e/src/phases/bfd_auth.rs multi-vpn interop
 tools/e2e/src/phases/bfd_echo.rs multi-vpn
 tools/e2e/src/phases/bfd_frr.rs interop
 tools/e2e/src/phases/bgp_orf.rs interop
+tools/e2e/src/phases/bgp_ls.rs isis-ext
 tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn isis isis-ext
 tools/e2e/src/phases/ospf_frr.rs interop
 tools/e2e/src/phases/aaa_interop.rs interop
@@ -89,6 +90,7 @@ tools/e2e/src/phases/isis_lfa.rs isis-ext isis ospf-resilience ospf-area
 tools/e2e/src/phases/stamp.rs ospf-area
 tools/e2e/src/phases/ospf_sr_lfa.rs ospf-resilience ospf-area isis isis-ext
 # Python helpers: the groups of the phase files that load them.
+tools/e2e/src/phases/bgp_script.py isis-ext
 tools/e2e/src/phases/borr.py base rpl ospf-core multi-bgp multi-vpn multi-evpn
 tools/e2e/src/phases/evpn_mcast.py multi-evpn
 tools/e2e/src/phases/evpn_mobility.py multi-evpn
@@ -110,6 +112,10 @@ gnmi/ drivers
 isis/ isis isis-ext
 spf/ isis isis-ext ospf-resilience ospf-area
 ospf-common/ ospf-core ospf-resilience ospf-area ospf-v3-core ospf-v3-dr interop
+bgp/src/link_state*.rs isis-ext
+bgp/src/rib/opaque.rs isis-ext ospf-area
+bgp/src/sr_policy.rs ospf-area
+rib/src/sr_policy.rs ospf-area
 bgp/ base rpl multi-bgp multi-vpn multi-evpn
 rpl/ base rpl multi-bgp multi-vpn multi-evpn
 fdb/ base rpl multi-bgp multi-vpn multi-evpn

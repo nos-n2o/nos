@@ -7,18 +7,25 @@
 //! entry's out-stack, then the remaining segments, then the service label
 //! (section 8.3).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 
-use nos_proto::schema::{SrPolicy, SrSegment, SrSegmentList, TableSegmentRouting};
+use nos_proto::schema::{
+    valid_segment, SrPolicy, SrSegment, SrSegmentList, TableSegmentRouting, SR_LIST_MAX_SEGMENTS,
+};
 use nos_proto::srv6::usid_len;
 use nos_proto::{
-    share_weights, IlmRoute, NextHop, SrColor, SrListState, SrOnDemandState, SrPathState,
-    SrPolicies, SrPolicyState,
+    share_weights, BgpSrPath, BgpSrSid, IlmRoute, NextHop, SrColor, SrListState, SrOnDemandState,
+    SrPathState, SrPolicies, SrPolicyState,
 };
 
 /// Protocol-Origin of a configured candidate path (RFC 9256 section 2.3).
 pub const ORIGIN_CONFIG: u8 = 30;
+/// Of one received in BGP (RFC 9830).
+pub const ORIGIN_BGP: u8 = 20;
+/// Most segment lists a path received in BGP may have: the peer chooses how
+/// many it sends, and a kernel nexthop group has a limit.
+const MAX_BGP_LISTS: usize = 64;
 /// Most hops of a binding SID: `AF_MPLS` has no weights, so they are repeated.
 const MAX_BINDING_HOPS: usize = 32;
 
@@ -190,6 +197,10 @@ pub struct Path {
     /// (AS number, node address).
     originator: (u32, IpAddr),
     discriminator: u32,
+    /// The symbolic name of a BGP path.
+    name: Option<String>,
+    /// The binding SID of a BGP path.
+    binding_sid: Option<u32>,
     algorithm: Option<u8>,
     lists: Vec<List>,
     /// The weighted hops of the valid lists, or why there is none.
@@ -220,6 +231,15 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// Puts the paths in order; the binding SID is the configured one, else
+    /// that of the active path (section 6.2).
+    fn settle(&mut self) {
+        self.paths.sort_by(better);
+        if self.binding_sid.is_none() {
+            self.binding_sid = self.active().and_then(|p| p.binding_sid);
+        }
+    }
+
     fn active(&self) -> Option<&Path> {
         self.paths.iter().find(|p| p.members.is_ok())
     }
@@ -295,20 +315,50 @@ impl<'a> Index<'a> {
 pub type Reach<'a> = &'a dyn Fn(Ipv6Addr) -> Option<Vec<NextHop>>;
 
 impl Policies {
-    /// Evaluates every policy of `cfg` over the table's ILM set (`ilm`,
-    /// without the binding SIDs) and IPv6 routes (`reach`).
+    /// Evaluates every policy of `cfg` and the candidate paths received in
+    /// BGP over the table's ILM set (`ilm`, without the binding SIDs) and IPv6
+    /// routes (`reach`). The paths of one (colour, endpoint) are one policy,
+    /// whoever they come from (RFC 9256 section 2.9).
     // ponytail: every policy on every change; O(ILM + policies), rebuilt only
     // in a table that has policies.
-    pub fn evaluate(cfg: &TableSegmentRouting, ilm: &[IlmRoute], reach: Reach<'_>) -> Self {
-        if cfg.policies.is_empty() && cfg.on_demand.is_empty() {
+    pub fn evaluate(
+        cfg: &TableSegmentRouting,
+        bgp: &[BgpSrPath],
+        ilm: &[IlmRoute],
+        reach: Reach<'_>,
+    ) -> Self {
+        if cfg.is_empty() && bgp.is_empty() {
             return Self::default();
         }
         let index = Index::new(ilm);
-        let list = cfg
+        let mut list: Vec<Policy> = cfg
             .policies
             .iter()
             .filter_map(|p| policy(p, cfg, &index, reach))
             .collect();
+        let mut at: HashMap<(u32, IpAddr), usize> = list
+            .iter()
+            .enumerate()
+            .map(|(i, p)| ((p.color, p.endpoint), i))
+            .collect();
+        for b in bgp {
+            let i = *at.entry((b.color, b.endpoint)).or_insert_with(|| {
+                list.push(Policy {
+                    // A configured name has no space.
+                    name: format!("bgp {} {}", b.color, b.endpoint),
+                    color: b.color,
+                    endpoint: b.endpoint,
+                    binding_sid: None,
+                    clash: false,
+                    drop: false,
+                    paths: Vec::new(),
+                });
+                list.len() - 1
+            });
+            list[i].drop |= b.drop_upon_invalid;
+            list[i].paths.push(bgp_path(b, &index, reach));
+        }
+        list.iter_mut().for_each(Policy::settle);
         let on_demand: BTreeMap<u32, u8> = cfg
             .on_demand
             .iter()
@@ -391,10 +441,12 @@ impl Policies {
             .and_then(Policy::steering)
     }
 
-    /// Marks the binding SIDs that `taken` says are another source's labels.
+    /// Marks the binding SIDs that `taken` says are another source's labels,
+    /// or that a policy before has (two BGP paths may ask for one label).
     pub fn mark_clashes(&mut self, taken: impl Fn(u32) -> bool) {
+        let mut seen = HashSet::new();
         for p in &mut self.list {
-            p.clash = p.binding_sid.is_some_and(&taken);
+            p.clash = p.binding_sid.is_some_and(|l| taken(l) || !seen.insert(l));
         }
     }
 
@@ -434,28 +486,37 @@ impl Policies {
 }
 
 fn show_policy(p: &Policy) -> SrPolicyState {
-    let active = p.active_preference();
+    let active = p.paths.iter().position(|c| c.members.is_ok());
     SrPolicyState {
         name: p.name.clone(),
         color: p.color,
         endpoint: p.endpoint,
         up: active.is_some(),
-        active_preference: active,
+        active_preference: p.active_preference(),
         binding_sid: p.binding_sid,
         binding_sid_conflict: p.clash,
         drop_upon_invalid: p.drop,
         candidate_paths: p
             .paths
             .iter()
-            .map(|c| SrPathState {
+            .enumerate()
+            .map(|(i, c)| SrPathState {
                 preference: c.preference,
                 protocol_origin: c.origin,
+                originator: (c.origin == ORIGIN_BGP).then(|| {
+                    let (asn, node) = c.originator;
+                    format!("{asn}/{node}/{}", c.discriminator)
+                }),
+                name: c.name.clone(),
                 algorithm: c.algorithm,
-                active: active == Some(c.preference),
+                active: active == Some(i),
                 valid: c.members.is_ok(),
                 reason: match &c.members {
                     Err(e) => Some(e.clone()),
-                    Ok(_) if active == Some(c.preference) => None,
+                    Ok(_) if active == Some(i) => None,
+                    Ok(_) if p.active_preference() == Some(c.preference) => {
+                        Some("another path of this preference is active".into())
+                    }
                     Ok(_) => Some("a higher preference is active".into()),
                 },
                 next_hops: show_members(c.members.as_ref().map_or(&[][..], Vec::as_slice)),
@@ -504,7 +565,7 @@ fn policy(
 ) -> Option<Policy> {
     // Commit refuses a policy without an endpoint.
     let endpoint = p.endpoint?;
-    let mut paths: Vec<Path> = p
+    let paths: Vec<Path> = p
         .candidate_paths
         .iter()
         .map(|c| {
@@ -528,28 +589,21 @@ fn policy(
                     .and_then(first_segment)
                     .map(|r| weigh(vec![(1, first_hops(r, &[]))]))
             } else {
-                let valid: Vec<(u32, Vec<Member>)> = lists
-                    .iter()
-                    .filter_map(|l| Some((l.weight, l.members.clone().ok()?)))
-                    .collect();
-                if valid.is_empty() {
-                    Err("no valid segment list".into())
-                } else {
-                    Ok(weigh(valid))
-                }
+                of_lists(&lists)
             };
             Path {
                 preference: c.preference,
                 origin: ORIGIN_CONFIG,
                 originator: (0, IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
                 discriminator: 0,
+                name: None,
+                binding_sid: None,
                 algorithm: c.algorithm,
                 lists,
                 members,
             }
         })
         .collect();
-    paths.sort_by(better);
     Some(Policy {
         name: p.name.clone(),
         color: p.color,
@@ -559,6 +613,93 @@ fn policy(
         drop: p.drop_upon_invalid,
         paths,
     })
+}
+
+/// The members of the valid `lists` of a path.
+fn of_lists(lists: &[List]) -> Result<Vec<Member>, String> {
+    let valid: Vec<(u32, Vec<Member>)> = lists
+        .iter()
+        .filter_map(|l| Some((l.weight, l.members.clone().ok()?)))
+        .collect();
+    if valid.is_empty() {
+        Err("no valid segment list".into())
+    } else {
+        Ok(weigh(valid))
+    }
+}
+
+/// A candidate path received in BGP, its lists evaluated like configured ones.
+fn bgp_path(b: &BgpSrPath, index: &Index<'_>, reach: Reach<'_>) -> Path {
+    let too_many = b.segment_lists.len() > MAX_BGP_LISTS;
+    let lists: Vec<List> = b
+        .segment_lists
+        .iter()
+        .take(MAX_BGP_LISTS)
+        .enumerate()
+        .map(|(i, l)| List {
+            name: format!("{}", i + 1),
+            weight: l.weight,
+            members: bgp_list(&l.segments)
+                .and_then(|segments| segment_list(&segments, l.weight, index, reach)),
+        })
+        .collect();
+    // The binding SID (section 6.2): a label already in use is not available.
+    let bsid = b
+        .binding_sid
+        .filter(|l| *l >= 16 && !index.label.contains_key(l));
+    let srv6 = lists.iter().filter_map(|l| l.members.as_ref().ok());
+    let srv6 = srv6
+        .flatten()
+        .any(|m| matches!(m.stack, Stack::Srv6 { .. }));
+    let members = if too_many {
+        Err(format!("more than {MAX_BGP_LISTS} segment lists"))
+    } else if b.binding_sid_only && (bsid.is_none() || srv6) {
+        Err("its binding sid is not available".into())
+    } else {
+        of_lists(&lists)
+    };
+    Path {
+        preference: b.preference,
+        origin: ORIGIN_BGP,
+        originator: (b.originator.0, b.originator.1.into()),
+        discriminator: b.discriminator,
+        name: b.name.clone(),
+        binding_sid: bsid.filter(|_| !srv6),
+        algorithm: None,
+        lists,
+        members,
+    }
+}
+
+/// The segments of a list received in BGP, held to the rules of a configured
+/// one.
+// ponytail: an SRv6 SID is a segment of its own, never packed with its
+// neighbours (the list says nothing of its block without a behaviour).
+fn bgp_list(segments: &[nos_proto::BgpSrSegment]) -> Result<SrSegmentList, String> {
+    if segments.len() > SR_LIST_MAX_SEGMENTS {
+        return Err(format!("more than {SR_LIST_MAX_SEGMENTS} segments"));
+    }
+    let mut list = SrSegmentList::default();
+    for (seq, s) in (1..).zip(segments) {
+        let mut one = SrSegment {
+            seq,
+            ..SrSegment::default()
+        };
+        match s.sid {
+            BgpSrSid::Label(l) => one.label = Some(l),
+            BgpSrSid::Srv6(a) => one.sid = Some(a),
+        }
+        valid_segment(&one, 32).map_err(|e| format!("segment {seq}: {e}"))?;
+        // The first segment is always resolved, which is the check asked for.
+        if s.verify && seq > 1 {
+            return Err(format!("segment {seq}: this router cannot verify the sid"));
+        }
+        list.segments.push(one);
+    }
+    if list.is_srv6() && list.segments.iter().any(|s| s.label.is_some()) {
+        return Err("mixes SR-MPLS and SRv6 segments".into());
+    }
+    Ok(list)
 }
 
 /// The entry of a first segment: one of our own SIDs (a local pop) leads

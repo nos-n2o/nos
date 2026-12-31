@@ -50,6 +50,10 @@ pub struct AdjInfo {
     pub nh4: Option<Ipv4Addr>,
     /// Its IPv6 link-local address (TLV 232).
     pub nh6: Option<Ipv6Addr>,
+    /// Its global IPv6 interface address (TLV 233).
+    pub global6: Option<Ipv6Addr>,
+    /// Its circuit ID (TLV 240, point-to-point).
+    pub remote_id: Option<u32>,
     /// RFC 5120: the circuit is in MT 2 and so is the neighbor (TLV 229).
     pub mt_ipv6: bool,
     /// RFC 8667 Adj-SID labels, IPv4 then IPv6 (segment routing on).
@@ -445,6 +449,38 @@ fn adj_sid_subs(a: &AdjInfo, v4: bool, v6: bool, lan: bool) -> Vec<u8> {
     out
 }
 
+/// The sub-TLVs that tell this link from another one between the same routers
+/// (RFC 5305 sections 3.2 and 3.3, RFC 6119 sections 4.2 and 4.3, RFC 5307
+/// section 1.1): the addresses of both ends, or the link identifiers of a
+/// point-to-point link without them. On a LAN (`a` is `None`) the far end is
+/// the pseudonode, so only our address. BGP-LS needs them (#2061).
+fn link_id_subs(c: &CircuitInfo, a: Option<&AdjInfo>, v4: bool, v6: bool) -> Vec<u8> {
+    // Our address in the subnet of the neighbor, else the first.
+    let ours = |v6: bool, near: Option<IpAddr>| {
+        let mut own = c.prefixes.iter().filter(|p| p.addr().is_ipv6() == v6);
+        let first = own.clone().next();
+        let same = own.find(|p| near.is_some_and(|n| p.contains(&n)));
+        same.or(first).map(IpNet::addr)
+    };
+    let mut out = Vec::new();
+    for (on, is6, far) in [
+        (v4, false, a.and_then(|a| a.nh4).map(IpAddr::V4)),
+        (v6, true, a.and_then(|a| a.global6).map(IpAddr::V6)),
+    ] {
+        let Some(own) = ours(is6, far).filter(|_| on && (far.is_some() || a.is_none())) else {
+            continue;
+        };
+        packet::put_link_address(&mut out, false, own);
+        if let Some(far) = far {
+            packet::put_link_address(&mut out, true, far);
+        }
+    }
+    if let Some(a) = a.filter(|_| out.is_empty()) {
+        packet::put_link_ids(&mut out, c.ifindex, a.remote_id.unwrap_or(0));
+    }
+    out
+}
+
 /// Appends `sub` unless the entry would overflow. `ponytail:` a LAN with
 /// more neighbors than fit (about 9 with both families) leaves the rest
 /// without a LAN-Adj-SID; RFC 5305 lets the entry repeat, the upgrade.
@@ -650,12 +686,14 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                     let srv6: Vec<Vec<u8>> = srv6.map(|(_, x)| x.encode()).collect();
                     if mt {
                         let mut r6 = reach.clone();
+                        push_sub(&mut r6, &link_id_subs(c, Some(a), false, true));
                         push_sub(&mut r6, &adj_sid_subs(a, false, true, false));
                         for x in &srv6 {
                             push_sub(&mut r6, x);
                         }
                         items.push(Item::MtIs(r6));
                     }
+                    push_sub(&mut reach, &link_id_subs(c, Some(a), true, !mt));
                     push_sub(&mut reach, &adj_sid_subs(a, true, !mt, false));
                     if !info.mt_ipv6 {
                         for x in &srv6 {
@@ -684,6 +722,9 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                         for (_, x) in &end_xs {
                             push_sub(&mut r6, &x.encode());
                         }
+                        // Last: two LANs differ by their pseudonode, so the
+                        // SIDs of a large LAN go first.
+                        push_sub(&mut r6, &link_id_subs(c, None, false, true));
                         items.push(Item::MtIs(r6));
                     }
                     // RFC 8667 section 2.2.2: one LAN-Adj-SID per neighbor.
@@ -698,6 +739,7 @@ pub fn build(info: &OwnInfo, level: IsisLevel) -> BTreeMap<LspId, Content> {
                             push_sub(&mut reach, &x.encode());
                         }
                     }
+                    push_sub(&mut reach, &link_id_subs(c, None, true, !info.mt_ipv6));
                     items.push(Item::Is(reach));
                 }
             }
@@ -829,6 +871,8 @@ mod tests {
                     system_id: SystemId([0, 0, 0, 0, 0, 2]),
                     nh4: None,
                     nh6: None,
+                    global6: None,
+                    remote_id: None,
                     mt_ipv6: true,
                     adj_sid: [None, None],
                 },
@@ -837,6 +881,8 @@ mod tests {
                     system_id: SystemId([0, 0, 0, 0, 0, 2]),
                     nh4: None,
                     nh6: None,
+                    global6: None,
+                    remote_id: None,
                     mt_ipv6: true,
                     adj_sid: [None, None],
                 },
@@ -894,6 +940,51 @@ mod tests {
         assert!(tlvs
             .iter()
             .any(|t| matches!(t, Tlv::Hostname(h) if h == "r1")));
+    }
+
+    /// #2061: two links between the same routers must differ in the LSP.
+    #[test]
+    fn a_link_carries_its_addresses_or_its_identifiers() {
+        let subs = |i: &OwnInfo, mt: bool| -> Vec<Vec<(u8, Vec<u8>)>> {
+            let lsps = build(i, IsisLevel::L2);
+            let reach = lsps.values().flat_map(|(_, t)| t).find_map(|t| match t {
+                Tlv::ExtendedIsReach(r) if !mt => Some(r),
+                Tlv::MtIsReach(MT_IPV6, r) if mt => Some(r),
+                _ => None,
+            });
+            let all = reach.unwrap().iter();
+            all.map(|r| {
+                packet::sub_tlvs(&r.sub_tlvs)
+                    .map(|(t, v)| (t, v.to_vec()))
+                    .collect()
+            })
+            .collect()
+        };
+        let v6 = |s: &str| s.parse::<Ipv6Addr>().unwrap().octets().to_vec();
+        let mut i = info(circuit(IsisNetworkType::PointToPoint, false));
+        // No neighbor address known: the identifiers, 0 for an unknown one.
+        assert_eq!(subs(&i, false), [[(4, vec![0, 0, 0, 2, 0, 0, 0, 0])]]);
+        let a = &mut i.circuits[0].adjacencies[1];
+        a.remote_id = Some(9);
+        assert_eq!(subs(&i, false), [[(4, vec![0, 0, 0, 2, 0, 0, 0, 9])]]);
+        // Addresses: the one of ours in the neighbor's subnet.
+        let c = &mut i.circuits[0];
+        c.prefixes.insert(0, "192.0.2.1/32".parse().unwrap());
+        c.adjacencies[1].nh4 = Some("10.0.0.2".parse().unwrap());
+        c.adjacencies[1].global6 = Some("2001:db8::2".parse().unwrap());
+        let v4s = [(6, vec![10, 0, 0, 1]), (8, vec![10, 0, 0, 2])];
+        let v6s = [(12, v6("2001:db8::1")), (13, v6("2001:db8::2"))];
+        assert_eq!(subs(&i, false), [[&v4s[..], &v6s[..]].concat()]);
+        // With MT 2 each topology carries its own family.
+        i.mt_ipv6 = true;
+        assert_eq!(subs(&i, false), [v4s]);
+        assert_eq!(subs(&i, true), [v6s]);
+        // A LAN: only our side.
+        i.mt_ipv6 = false;
+        i.circuits[0].network = IsisNetworkType::Broadcast;
+        i.circuits[0].prefixes.remove(0);
+        let lan = [(6, vec![10, 0, 0, 1]), (12, v6("2001:db8::1"))];
+        assert_eq!(subs(&i, false), [lan]);
     }
 
     #[test]

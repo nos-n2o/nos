@@ -1473,6 +1473,18 @@ InterfaceL3Urpf,
     BgpInstanceRpkiCacheTlsServerName,
     /// `BgpPeerGroup.aspa_reject_invalid`
     BgpPeerGroupAspaRejectInvalid,
+    /// `BgpInstance.link_state_sources`
+    BgpInstanceLinkStateSource,
+    /// `BgpLinkStateSource.protocol`
+    BgpInstanceLinkStateSourceProtocol,
+    /// `BgpLinkStateSource.igp_instance`
+    BgpInstanceLinkStateSourceInstance,
+    /// `BgpLinkStateSource.instance_id`
+    BgpInstanceLinkStateSourceInstanceId,
+    /// `BgpInstance.link_state_as`
+    BgpInstanceLinkStateAs,
+    /// `BgpPeerGroup.link_state_receive`
+    BgpPeerGroupLinkStateReceive,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

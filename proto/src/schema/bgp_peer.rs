@@ -105,6 +105,8 @@ mod tests {
             listen_limit: None,
             listen_idle: None,
             interface_peers: Vec::new(),
+            link_state_sources: Vec::new(),
+            link_state_as: None,
         }
     }
 
@@ -152,6 +154,7 @@ mod tests {
             orf_receive: false,
             orf_send: None,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             add_path: None,
             add_path_send_count: None,
             role: None,

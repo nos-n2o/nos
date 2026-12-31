@@ -9,7 +9,7 @@ use crate::rpki::RpkiDelta;
 use tokio::sync::oneshot;
 
 impl SessionManager {
-    /// Starts (or, for a `soft-in` waiter, joins) a pass for `slot`. A policy
+    /// Starts (or, for a `soft-in` waiter, joins) a full pass for `slot`. A policy
     /// change or flag enable `supersede`s a running one.
     pub(super) fn start_reeval(
         self: &Arc<Self>,
@@ -17,7 +17,7 @@ impl SessionManager {
         supersede: bool,
         waiter: Option<oneshot::Sender<ReevalResult>>,
     ) {
-        let Some(generation) = slot.reeval_begin(supersede, waiter) else {
+        let Some(generation) = slot.reeval_begin(supersede, false, waiter) else {
             return;
         };
         let this = self.clone();
@@ -28,7 +28,7 @@ impl SessionManager {
     /// full pass runs, a new full one replaces it: the part it already did
     /// saw the old data.
     pub(super) fn start_revalidation(self: &Arc<Self>, slot: Arc<PeerSlot>, delta: RpkiDelta) {
-        let Some(generation) = slot.reeval_begin(false, None) else {
+        let Some(generation) = slot.reeval_begin(false, true, None) else {
             return self.start_reeval(slot, true, None);
         };
         let this = self.clone();

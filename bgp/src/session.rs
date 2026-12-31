@@ -150,6 +150,8 @@ pub struct ResolvedPeer {
     pub announce_rpki_state: bool,
     /// The peer-group's `color_steering` (see `BgpRib::set_peer_color_steering`).
     pub color_steering: bool,
+    /// The peer-group's `link_state_receive` (see `BgpRib::set_peer_link_state_receive`).
+    pub link_state_receive: bool,
     /// The peer-group's `aspa_reject_invalid` (see `BgpRib::set_peer_aspa_reject`).
     pub aspa_reject_invalid: bool,
     /// The peer-group's `soft_reconfiguration_inbound` (see `BgpRib::set_peer_soft_reconfig`).
@@ -467,6 +469,12 @@ struct Listeners {
     range_auth: HashMap<IpNet, ResolvedAuth>,
 }
 
+/// The key snapshot of a `show bgp link-state` walk and the kind it is of.
+pub type LinkStateSnapshot = (
+    Option<nos_proto::LinkStateKind>,
+    Snapshot<nos_proto::LinkStateCursor>,
+);
+
 /// A connection's `show bgp vpnv4|vpnv6` snapshot and the `(family, rd)` it
 /// was built for.
 pub type VpnSnapshot = (
@@ -513,6 +521,8 @@ pub struct SessionManager {
     dynamic: std::sync::Mutex<Dynamic>,
     /// What `unnumbered` learned about the links of unnumbered peers (#1742).
     discovery: watch::Sender<crate::unnumbered::Discovery>,
+    /// The `link-state-source`s `link_state_client` follows (#2061).
+    link_state: watch::Sender<Vec<crate::link_state_client::Source>>,
     /// Wakes `reconcile::run` when `nos-ribd` pushed from a commit it has not
     /// reconciled (#2025).
     pub catch_up: tokio::sync::Notify,
@@ -597,6 +607,7 @@ impl SessionManager {
             listen: std::sync::Mutex::default(),
             dynamic: std::sync::Mutex::default(),
             discovery: watch::channel(crate::unnumbered::Discovery::default()).0,
+            link_state: watch::channel(Vec::new()).0,
             catch_up: tokio::sync::Notify::new(),
         })
     }
@@ -1123,6 +1134,63 @@ impl SessionManager {
         )
     }
 
+    /// The `link-state-source`s to follow.
+    pub fn link_state_config(&self) -> watch::Receiver<Vec<crate::link_state_client::Source>> {
+        self.link_state.subscribe()
+    }
+
+    /// Applies the configured `link-state-source`s; the RIB first, so a task
+    /// of a source that goes finds nothing to write to.
+    pub async fn set_link_state_sources(&self, sources: Vec<crate::link_state_client::Source>) {
+        if *self.link_state.borrow() == sources {
+            return;
+        }
+        self.bgp_rib.lock().await.set_link_state_sources(&sources);
+        self.link_state.send_replace(sources);
+    }
+
+    /// See `BgpRib::link_state_feed`.
+    pub async fn link_state_feed(
+        &self,
+        source: &crate::link_state_client::Source,
+        update: crate::rib::FeedUpdate,
+    ) {
+        self.bgp_rib.lock().await.link_state_feed(source, update);
+    }
+
+    /// One page of BGP-LS paths of `kind` after `after`, and every source,
+    /// for `BgpRequest::GetLinkStatePage`.
+    pub async fn link_state_page(
+        &self,
+        snapshot: &mut LinkStateSnapshot,
+        kind: Option<nos_proto::LinkStateKind>,
+        after: Option<&nos_proto::LinkStateCursor>,
+        limit: u32,
+        budget: usize,
+    ) -> nos_proto::BgpEvent {
+        if snapshot.0 != kind {
+            *snapshot = (kind, Snapshot::default());
+        }
+        let rib = self.bgp_rib.lock().await;
+        let (routes, next) = crate::page::page(
+            &mut snapshot.1,
+            &crate::page::Ask {
+                after,
+                limit: crate::page::clamp_limit(limit, nos_proto::BGP_PAGE_MAX),
+                budget,
+                now: std::time::Instant::now(),
+            },
+            || rib.link_state_keys(kind),
+            |k| rib.link_state_at(k),
+            nos_proto::page::wire_len,
+        );
+        nos_proto::BgpEvent::LinkStatePage {
+            routes,
+            sources: rib.link_state_sources(),
+            next,
+        }
+    }
+
     /// Labeled unicast (#1819): the prefixes waiting for a label of ours.
     /// Drained quietly: `labeled_client` wakes on the RIB generation, so a
     /// bump here would wake it again forever.
@@ -1277,6 +1345,11 @@ impl SessionManager {
         &self,
     ) -> Result<(String, crate::rib::UnicastDrained), Option<String>> {
         self.bgp_rib.lock().await.quiet().unicast_drain()
+    }
+
+    /// See `BgpRib::sr_policies`.
+    pub async fn sr_policies(&self, sent: Option<u64>) -> Option<(u64, Vec<nos_proto::BgpSrPath>)> {
+        self.bgp_rib.lock().await.sr_policies(sent)
     }
 
     /// Delivers an operator-triggered `FsmCommand` to `peer`'s live session,
@@ -2880,12 +2953,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn vpn_summaries_render_rd_labels_and_rts_and_filter_by_family_and_rd() {
-        let m = SessionManager::new("r1".into());
-        let peer: IpAddr = "10.0.0.1".parse().unwrap();
-        let rd = |n| [0, 0, 0xfd, 0xe9, 0, 0, 0, n];
-        let attrs = crate::message::PathAttributes {
+    fn attributes() -> crate::message::PathAttributes {
+        crate::message::PathAttributes {
             origin: crate::message::Origin::Igp,
             as_path: vec![65001].into(),
             next_hop: std::net::Ipv4Addr::UNSPECIFIED,
@@ -2904,7 +2973,61 @@ mod tests {
             ipv6_extended_communities: vec![],
             pmsi: None,
             pmsi_raw: None,
+        }
+    }
+
+    /// #2062: the reply of `soft-in` counts every prefix, also when a pass over
+    /// the few prefixes of an RPKI change runs.
+    #[tokio::test]
+    async fn a_soft_in_does_not_join_a_partial_pass() {
+        let m = Arc::new(SessionManager::new("r1".into()));
+        let addr: IpAddr = "10.0.0.1".parse().unwrap();
+        let slot = PeerSlot::new(ResolvedPeer {
+            soft_reconfiguration_inbound: true,
+            ..peer("10.0.0.1")
+        });
+        m.peers.write().await.insert(addr, slot.clone());
+        let [ours, theirs] = [1, 2].map(std::net::Ipv4Addr::from);
+        slot.on_open(Role::Active, ours, theirs, Arc::default(), false)
+            .await;
+        slot.mark_established(Role::Active, false, Arc::default())
+            .await;
+        let mut rib = m.bgp_rib.lock().await;
+        rib.set_peer_soft_reconfig(addr, true);
+        let update = crate::message::UpdateMessage {
+            nlri: vec![
+                "10.1.0.0/24".parse().unwrap(),
+                "10.2.0.0/24".parse().unwrap(),
+            ],
+            attributes: Some(crate::message::PathAttributes {
+                next_hop: "10.0.0.1".parse().unwrap(),
+                ..attributes()
+            }),
+            ..Default::default()
         };
+        let id = "10.0.0.1".parse().unwrap();
+        rib.handle_update(addr, false, id, &update, &nos_rpl::ACCEPT_ALL);
+        // Both passes wait for the RIB: the partial one is still at its start.
+        m.start_revalidation(
+            slot,
+            rpki::RpkiDelta {
+                vrps: rpki::Changed::These(vec!["10.1.0.0/24".parse().unwrap()]),
+                ..Default::default()
+            },
+        );
+        let (families, ()) = tokio::join!(m.soft_in_local(addr), async {
+            tokio::task::yield_now().await;
+            drop(rib);
+        });
+        assert_eq!(families.unwrap().unwrap()[0].retained, 2);
+    }
+
+    #[tokio::test]
+    async fn vpn_summaries_render_rd_labels_and_rts_and_filter_by_family_and_rd() {
+        let m = SessionManager::new("r1".into());
+        let peer: IpAddr = "10.0.0.1".parse().unwrap();
+        let rd = |n| [0, 0, 0xfd, 0xe9, 0, 0, 0, n];
+        let attrs = attributes();
         let update = crate::message::UpdateMessage {
             withdrawn_routes: vec![],
             withdrawn_path_ids: vec![],
@@ -2912,6 +3035,7 @@ mod tests {
             nlri_path_ids: vec![],
             attributes: Some(attrs),
             mp_reach: vec![crate::message::MpReachNlri {
+                opaque: Vec::new(),
                 labeled: Vec::new(),
                 afi: 1,
                 safi: crate::message::SAFI_VPN,
@@ -3067,6 +3191,7 @@ mod tests {
             ..Default::default()
         };
         let mp = |afi, safi| crate::message::MpReachNlri {
+            opaque: Vec::new(),
             labeled: Vec::new(),
             afi,
             safi,
@@ -3197,6 +3322,7 @@ mod tests {
             soft_reconfiguration_inbound: false,
             color_steering: false,
             aspa_reject_invalid: false,
+            link_state_receive: false,
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,
@@ -3828,6 +3954,9 @@ mod tests {
         let mut rx = a.clone();
         rx.orf_receive = true;
         assert!(reapply(&a, &rx).0);
+        let mut link_state = a.clone();
+        link_state.link_state_receive = true;
+        assert!(reapply(&a, &link_state).0, "the help says so");
     }
 
     #[test]

@@ -976,9 +976,15 @@ fn remote_lfas(
 /// The routers of the area reachable in algorithm 0, `root` included: the
 /// originators whose FAD counts.
 pub fn reachable_routers(root: Ipv4Addr, lsas: &[Arc<Lsa>]) -> HashSet<Ipv4Addr> {
+    reachable_routers_in(root, lsas, &Context::default())
+}
+
+/// [`reachable_routers`], over the backbone's virtual links too when `ctx`
+/// says so.
+pub fn reachable_routers_in(root: Ipv4Addr, lsas: &[Arc<Lsa>], ctx: &Context) -> HashSet<Ipv4Addr> {
     let live = live_lsas(lsas);
     let (routers, networks, hosts) = routers_and_networks(&live);
-    run_dijkstra(root, &routers, &networks, &hosts, &Context::default())
+    run_dijkstra(root, &routers, &networks, &hosts, ctx)
         .0
         .into_keys()
         .filter_map(|v| match v {

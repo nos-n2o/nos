@@ -27,7 +27,8 @@ use tracing::{debug, info, warn};
 use crate::evpn::EvpnNlri;
 use crate::message::{BgpCodec, BgpMessage, UpdateMessage};
 use crate::rib::{
-    EvpnRoute, FlowspecKey, FlowspecRoute, RibRoute, SharedRib, VpnCopy, VpnFlowCopy, VpnRoute,
+    EvpnRoute, FlowspecKey, FlowspecRoute, OpaqueKey, RibRoute, SharedRib, VpnCopy, VpnFlowCopy,
+    VpnRoute,
 };
 use ipnet::IpNet;
 use nos_proto::{BmpFrameCounts, BmpMonitor, BmpMonitorOut, BmpStationState, BmpStationStatus};
@@ -846,6 +847,14 @@ impl Hub {
                 Some(r) => monitor::vpn_to_update(c, r, ap),
                 None => monitor::vpn_withdraw_to_update(c, ap),
             }
+        });
+    }
+
+    /// The post-policy stream for a route of an opaque family (BGP-LS).
+    pub fn opaque_post(&self, peer: IpAddr, k: &OpaqueKey, route: Option<&RibRoute>) {
+        self.emit(peer, true, |_| match route {
+            Some(r) => monitor::opaque_to_update(k, r),
+            None => monitor::opaque_withdraw_to_update(k),
         });
     }
 

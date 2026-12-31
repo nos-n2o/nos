@@ -63,6 +63,7 @@ fn safi2_batches_neither_learn_nor_withdraw_unicast() {
     );
     let mut u = ebgp_update(vec![], vec![65001], "192.0.2.1");
     u.mp_reach = vec![message::MpReachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: 2,
@@ -76,6 +77,7 @@ fn safi2_batches_neither_learn_nor_withdraw_unicast() {
         rtc: vec![],
     }];
     u.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: 1,
         safi: 2,
@@ -104,6 +106,7 @@ fn evpn_dropped_unless_negotiated() {
     assert_eq!(rib.evpn_push_snapshot().len(), 1, "control");
     let mut u = ebgp_update(vec![], vec![65001], "192.0.2.1");
     u.mp_unreach = vec![message::MpUnreachNlri {
+        opaque: Vec::new(),
         labeled: Vec::new(),
         afi: message::AFI_L2VPN,
         safi: message::SAFI_EVPN,

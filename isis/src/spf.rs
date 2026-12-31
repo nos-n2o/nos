@@ -117,10 +117,10 @@ pub struct SpfResult {
 
 /// One prefix entry of an LSP.
 #[derive(Debug, Clone)]
-struct Pfx {
-    prefix: IpNet,
-    metric: u32,
-    up_down: bool,
+pub(crate) struct Pfx {
+    pub(crate) prefix: IpNet,
+    pub(crate) metric: u32,
+    pub(crate) up_down: bool,
     external: bool,
     /// Its Prefix-SIDs, at most one per algorithm counts.
     sids: Vec<PrefixSid>,
@@ -144,9 +144,9 @@ impl Pfx {
 
 /// One IS neighbor entry of an LSP.
 #[derive(Debug, Clone)]
-struct Nbr {
-    to: LanId,
-    metric: u32,
+pub(crate) struct Nbr {
+    pub(crate) to: LanId,
+    pub(crate) metric: u32,
     /// What the flexible algorithms read of the link.
     attrs: LinkAttrs,
 }
@@ -167,8 +167,8 @@ impl Nbr {
     reason = "the LSP bits of MT 0 and MT 2"
 )]
 pub struct Node {
-    neighbors: Vec<Nbr>,
-    prefixes: Vec<Pfx>,
+    pub(crate) neighbors: Vec<Nbr>,
+    pub(crate) prefixes: Vec<Pfx>,
     overload: bool,
     att: bool,
     areas: Vec<Vec<u8>>,
@@ -212,7 +212,7 @@ fn prefix_len_of_mask(mask: [u8; 4]) -> Option<u8> {
 
 /// Reads the narrow TLVs the decoder keeps as `Unknown`: 2 (IS neighbors),
 /// 128 and 130 (IP reachability), ISO 10589 table 6 and RFC 1195 section 5.1.
-fn narrow(tlv_ty: u8, data: &[u8], node: &mut Node) {
+pub(crate) fn narrow(tlv_ty: u8, data: &[u8], node: &mut Node) {
     match tlv_ty {
         2 => {
             for e in data.get(1..).unwrap_or(&[]).as_chunks::<11>().0 {
@@ -1237,6 +1237,8 @@ mod tests {
                         system_id: sid(*n),
                         nh4: Some(Ipv4Addr::new(10, 0, u8::try_from(ifindex).unwrap(), *host)),
                         nh6: Some(format!("fe80::{host}").parse().unwrap()),
+                        global6: None,
+                        remote_id: None,
                         mt_ipv6: true,
                         adj_sid: [None, None],
                     })

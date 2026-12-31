@@ -160,6 +160,7 @@ impl BgpRib {
                 .flat_map(|(k, m)| m.values().map(move |a| (k, a)))
                 .map(|(k, a)| OutboundUpdate::AnnounceVpnFlowspec((k.1).0, a.clone())),
         );
+        snap.post.extend(self.sent_opaque(peer, None));
         snap
     }
 
@@ -203,7 +204,8 @@ impl BgpRib {
             + self
                 .vpn_flow_adj_rib_out
                 .get(&peer)
-                .map_or(0, |t| t.values().map(HashMap::len).sum());
+                .map_or(0, |t| t.values().map(HashMap::len).sum())
+            + self.opaque.out.get(&peer).map_or(0, HashMap::len);
         OutCounts {
             pre: pre.map_or(0, HashSet::len) as u64,
             pre_v4,

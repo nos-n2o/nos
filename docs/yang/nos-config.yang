@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-29 {
+  revision 2026-12-30 {
     description "Generated.";
   }
 
@@ -372,6 +372,51 @@ module nos-config {
             description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
           }
         }
+        container link_state {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
+        container ipv4_sr_policy {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
+        container ipv6_sr_policy {
+          description "Limit how many prefixes a peer-group's peers may send, per address family.";
+          leaf limit {
+            type uint32;
+            description "Set the most prefixes a peer may send in this address family.";
+          }
+          leaf warning_only {
+            type boolean;
+            description "Only log when the maximum-prefix limit is exceeded.";
+          }
+          leaf restart_interval {
+            type uint16;
+            description "Retry a peer held down by its maximum-prefix limit after this many seconds.";
+          }
+        }
       }
       leaf announce_rpki_state {
         type boolean;
@@ -527,6 +572,10 @@ module nos-config {
       leaf aspa_reject_invalid {
         type boolean;
         description "Never use the routes of these peers that are ASPA Invalid.";
+      }
+      leaf link_state_receive {
+        type boolean;
+        description "Store the BGP-LS objects these peers send.";
       }
     }
     list peers {
@@ -775,6 +824,33 @@ module nos-config {
         type string;
         description "Peer-group applied to an interface peer.";
       }
+    }
+    list link_state_sources {
+      key "name";
+      description "Export the topology of an IGP instance as BGP-LS (RFC 9552).";
+      leaf name {
+        type string;
+      }
+      leaf protocol {
+        type enumeration {
+          enum "Isis";
+          enum "Ospf";
+          enum "Ospfv3";
+        }
+        description "Set the protocol of the exported IGP instance.";
+      }
+      leaf igp_instance {
+        type string;
+        description "Set the name of the exported IGP instance.";
+      }
+      leaf instance_id {
+        type uint64;
+        description "Set the BGP-LS identifier of the IGP domain.";
+      }
+    }
+    leaf link_state_as {
+      type uint32;
+      description "Set the AS number in the BGP-LS node descriptors.";
     }
   }
   list routing_tables {

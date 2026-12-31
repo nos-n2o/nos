@@ -39,6 +39,7 @@ fn allowed(role: Role, req: &OspfRequest) -> bool {
             matches!(role, Role::User | Role::Restd)
         }
         OspfRequest::RedistributeRoutes(_) => role == Role::Ribd,
+        OspfRequest::SubscribeTopology => role == Role::Bgpd,
     }
 }
 
@@ -121,6 +122,12 @@ async fn handle_connection(
                     break;
                 }
             }
+            OspfRequest::SubscribeTopology => {
+                let feed = &links.topology;
+                return feed
+                    .serve(&mut reader, &mut writer, OspfEvent::Topology)
+                    .await;
+            }
             OspfRequest::RedistributeRoutes(update) => {
                 // Only the closing `Full` is applied: it clears the raw set,
                 // so half a snapshot would withdraw the rest.
@@ -150,6 +157,8 @@ mod authz_tests {
         let feed = OspfRequest::RedistributeRoutes(nos_proto::RedistributeUpdate::Full(vec![]));
         for role in Role::ALL {
             assert_eq!(allowed(role, &feed), role == Role::Ribd, "{role:?} feed");
+            let topology = OspfRequest::SubscribeTopology;
+            assert_eq!(allowed(role, &topology), role == Role::Bgpd, "{role:?}");
             for q in [
                 OspfRequest::GetNeighbors,
                 OspfRequest::GetInterfaces,
