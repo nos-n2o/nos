@@ -197,6 +197,7 @@ pub async fn dhcp_client(w: &mut World) -> anyhow::Result<()> {
     refused(w).await?;
     restarts(w).await?;
     removal(w).await?;
+    becomes_static(w).await?;
     tagged_both_families(w).await?;
     silence(w).await?;
     w.unlink_veths().await;
@@ -459,6 +460,60 @@ async fn removal(w: &World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The leased address is configured as a static one, the client stays.
+async fn becomes_static(w: &World) -> anyhow::Result<()> {
+    let a = w.a()?;
+    log("a leased address that becomes static has no end in the kernel, the client declines it");
+    let cur = a.events.cursor();
+    let wan = DhcpClientProfile {
+        name: "wan".into(),
+        ipv4: true,
+        ..DhcpClientProfile::default()
+    };
+    attach(a, 0, Some(wan)).await?;
+    let want = [("interface", "eth1"), ("address", "10.77.4.52/24")];
+    a.events
+        .next(cur, "the lease", 60, ms("dhcp-client-bound", &want))
+        .await?;
+    let show = "-4 addr show dev eth1";
+    kernel_until(w, show, "the address with an end", |o| {
+        o.contains("10.77.4.52/24") && !o.contains("valid_lft forever")
+    })
+    .await?;
+    // A client that reads the commit first takes the lease back: the address
+    // is then new, and proves nothing. So it reads the commit last.
+    w.dock
+        .signal_process("router-a", "nos-dhcpcd", "-STOP")
+        .await?;
+    a.edit(|c| {
+        let i = c.interfaces.iter_mut().find(|i| i.name == "eth1");
+        let subs = &mut i.context("eth1")?.subinterfaces;
+        let s = subs.iter_mut().find(|s| s.tag == 0).context("the tag")?;
+        s.addresses.push(nos_proto::InterfaceAddress {
+            address: "10.77.4.52/24".parse()?,
+            label: None,
+        });
+        Ok(())
+    })
+    .await?;
+    kernel_until(w, show, "the address without an end", |o| {
+        o.contains("10.77.4.52/24") && o.contains("valid_lft forever")
+    })
+    .await?;
+    w.dock
+        .signal_process("router-a", "nos-dhcpcd", "-CONT")
+        .await?;
+    stub_saw(
+        w,
+        "v4 broadcast decline ciaddr=0.0.0.0 requested=10.77.4.52",
+    )
+    .await?;
+    attach(a, 0, None).await?;
+    kernel_until(w, show, "no address", |o| !o.contains("10.77.4."))
+        .await
+        .map(drop)
+}
+
 #[allow(clippy::many_single_char_names, reason = "a and b are the routers")]
 async fn tagged_both_families(w: &World) -> anyhow::Result<()> {
     let (a, b) = (w.a()?, w.b()?);
@@ -568,7 +623,7 @@ async fn tagged_both_families(w: &World) -> anyhow::Result<()> {
     let why = refused.err().map_or_default(|e| format!("{e:#}"));
     anyhow::ensure!(why.contains("accept-ra"), "the commit went through: {why}");
 
-    log("a NOS static ::/0 replaces the RA route (same kernel metric)");
+    log("a NOS static ::/0 wins over the RA route (same kernel metric)");
     a.edit(|c| {
         let i = c.interfaces.iter_mut().find(|i| i.name == "eth1");
         let subs = &mut i.context("eth1")?.subinterfaces;
@@ -583,8 +638,10 @@ async fn tagged_both_families(w: &World) -> anyhow::Result<()> {
     a.wait_connected("fd00:77:6::/64").await?;
     a.provision(&["--static-route", "::/0", "--static-gateway", STATIC6])
         .await?;
-    kernel_until(w, &v6, "the static default only", |o| {
-        o.contains(STATIC6) && !o.contains("proto ra")
+    // It replaces the RA route; the next RA adds that again, after it.
+    let get = format!("-6 route get {FAR6} vrf {RLFA_VRF}");
+    kernel_until(w, &get, "the static default is used", |o| {
+        o.contains(&format!("via {STATIC6}"))
     })
     .await?;
     a.provision(&["--remove-static-route", "::/0"]).await?;

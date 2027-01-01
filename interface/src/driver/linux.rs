@@ -28,14 +28,14 @@ use tracing::{debug, info, trace, warn};
 use nos_tc::{Action, ActionKind, Filter, FlowerKeys, Hook, Kind, Protocol, Request, Verdict};
 
 use super::links::{self, Delta, LinkHub};
-use super::ownership::{plan_addresses, ADDR_PROTO, LINK_ALIAS};
+use super::ownership::{plan_addresses, settled, ADDR_PROTO, LINK_ALIAS};
 use super::MdbSnapshot;
 use super::{
     bridge_port, bridge_registry, bridge_vlan, port_aggregate_registry, rib_client,
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
     BridgePortRef, DriverError, InterfaceDriver, LinkWatch, Lookup, DEFAULT_MTU,
 };
-use crate::dhcp::{is_leased, stale, DhcpLeases};
+use crate::dhcp::{stale, DhcpLeases};
 use crate::state::{
     BroadcastDomainState, InterfaceState, PortAggregateState, StpPorts, SubinterfaceState,
 };
@@ -976,9 +976,10 @@ impl LinuxInterfaceDriver {
         let leases = dhcp.map_or_default(|d| d.kernel(desired));
         // A leased address of the process before, until `nos-dhcpcd` speaks.
         let keep_leased = dhcp.is_some_and(DhcpLeases::unknown);
-        let desired: Vec<IpNet> = desired
+        let configured: Vec<IpNet> = desired.iter().map(|a| a.address).collect();
+        let desired: Vec<IpNet> = configured
             .iter()
-            .map(|a| a.address)
+            .copied()
             .chain(leases.iter().map(|l| l.0))
             .collect();
         let desired = &desired[..];
@@ -1013,8 +1014,10 @@ impl LinuxInterfaceDriver {
         let marked: Vec<(IpNet, bool)> = observed
             .iter()
             .map(|(net, msg)| {
-                let kept = keep_leased && is_leased(lifetimes(msg).1);
-                (*net, (all_owned || is_nos_address(msg)) && !kept)
+                let ours = all_owned || is_nos_address(msg);
+                let valid = lifetimes(msg).1;
+                let configured = configured.contains(net);
+                (*net, settled(ours, valid, configured, keep_leased))
             })
             .collect();
         let plan = plan_addresses(&marked, desired);

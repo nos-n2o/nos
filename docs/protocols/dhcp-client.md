@@ -46,6 +46,7 @@ Zero-touch provisioning is another client. It runs only at factory default, so t
 - DHCPv4 routes are in the table of the subinterface as source `dhcp`, distance 254: every other source wins. Set another distance per table (`set routing-table rt1 distance dhcp 200`) or per profile.
 - Option 121 (classless routes) gives the routes. Option 3 (router) is used only when option 121 is absent.
 - DHCP routes are not redistributed.
+- You can make the leased address a static one (same address in `addresses`): the kernel address loses its lifetime and stays after the lease. A client that is still there declines the address and asks for another.
 - A lease that is not renewed ends with its lifetime: the address and the routes go.
 - When the client or its profile is removed from the configuration, the lease is given back to the server (RELEASE) and the address and the routes go at once.
 
@@ -54,7 +55,7 @@ Zero-touch provisioning is another client. It runs only at factory default, so t
 DHCPv6 gives an address but no route. The default route comes from the Router Advertisements of the link, and the kernel handles it. Know this:
 
 - `show route` does not list it, it cannot be redistributed, and distance 254 does not apply to it.
-- It has the kernel metric 1024, like a NOS route. A NOS `::/0` in the same table (static, BGP, OSPF) replaces it. When the NOS route goes, the next Router Advertisement brings it back.
+- It has the kernel metric 1024, like a NOS route. A NOS `::/0` in the same table (static, BGP, OSPF) replaces it. The next Router Advertisement adds it again after the NOS route: `ip -6 route` then lists both, and the kernel uses the NOS route. When the NOS route goes, the one of the Router Advertisement is used.
 - The address is a `/128`. On-link prefixes come from the Router Advertisements too.
 
 ## Restarts
