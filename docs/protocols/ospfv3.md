@@ -273,7 +273,7 @@ set ospfv3 instance o1 segment-routing prefix-sid 2001:db8::1/128 index 1
 commit
 ```
 
-- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`.
+- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`. Do not run segment routing on a link to a directly connected eBGP peer that gets labels from this router (labeled unicast or VPN routes): NOS drops every label there that it did not give to that peer ([option B](bgp.md#connect-two-ases-option-b)).
 - `segment-routing enabled` originates a Router Information LSA (RFC 7770, area scope) with the SR-Algorithm (0) and SID/Label Range TLVs. The SRGB is `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and clear of every `vpn label`. Use the same SRGB on every router.
 - `prefix-sid <address>/128 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) puts a Prefix-SID sub-TLV on that prefix's entry of the router's E-Intra-Area-Prefix LSA. The prefix must be one the router advertises, normally a loopback. The index is below the SRGB range and unique.
 - **Other areas and other protocols.** An ABR copies the Prefix-SID of a summarized prefix into its E-Inter-Area-Prefix LSA with NP set and E clear (RFC 8666 §8), so routers in another area get a label too. An ASBR adds a configured Prefix-SID to the E-AS-External LSA of a redistributed `/128`.

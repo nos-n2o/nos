@@ -3,6 +3,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use fs2::FileExt as _;
+use nos_proto::LabelKey;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, error, info, trace, warn};
 
@@ -22,15 +23,17 @@ struct Registry {
     /// Per-VRF VPN label (#580), allocated like the table ids, never freed.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     labels: HashMap<String, u32>,
-    /// Per BGP instance, the label of each labeled-unicast prefix it
-    /// re-advertises (#1819), never freed.
+    /// Per BGP instance, the label of each labeled-unicast prefix (#1819,
+    /// never freed) and VPN next hop (#2072) it re-advertises, by `key_text`.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     bgp_labels: HashMap<String, std::collections::BTreeMap<String, u32>>,
+    /// Where the search of the next `bgp_labels` one starts.
+    #[serde(default)]
+    bgp_label_next: u32,
 }
 
-/// First label of the BGP labeled-unicast range (#1819): clear of the VPN
-/// labels (from `LABEL_BASE`) and of the default SRGB (16000-23999).
-// ponytail: a fixed start; an explicit `vpn.label` above it could clash.
+/// First label of the BGP range (#1819, #2072): clear of the VRF labels
+/// (from `LABEL_BASE`) and of the default SRGB (16000-23999).
 pub const BGP_LABEL_BASE: u32 = 100_000;
 
 /// Returns the persisted kernel table id for `table_name`, allocating
@@ -129,14 +132,31 @@ pub fn ensure_label<S: std::hash::BuildHasher>(
     })
 }
 
-/// The persisted label of each of `prefixes` for BGP `instance`, allocating
-/// the smallest free one from `BGP_LABEL_BASE` for a new prefix (#1819),
-/// under the registry lock. Never freed: a prefix that comes back gets its
-/// label again.
-pub fn ensure_bgp_labels(
+/// The registry's spelling of a label key: the prefix (as before #2072), or
+/// `nh <next hop> <label>/<label>..`.
+fn key_text(k: &LabelKey) -> String {
+    match k {
+        LabelKey::Prefix(p) => p.to_string(),
+        LabelKey::NextHop(nh, labels) => {
+            let labels: Vec<String> = labels.iter().map(u32::to_string).collect();
+            format!("{NEXT_HOP_KEY}{nh} {}", labels.join("/"))
+        }
+    }
+}
+
+/// What starts the key of a VPN next hop's label.
+const NEXT_HOP_KEY: &str = "nh ";
+
+/// The persisted label of each of `keys` for BGP `instance` (#1819, #2072),
+/// under the registry lock. A new key takes the next free label after the
+/// last one given, round the range from `BGP_LABEL_BASE`: a released label is
+/// not given again at once, a neighbour may still send to it. A label in
+/// `reserved` is never given, and one that became reserved is replaced.
+pub fn ensure_bgp_labels<S: std::hash::BuildHasher>(
     path: &Path,
     instance: &str,
-    prefixes: &[ipnet::IpNet],
+    keys: &[LabelKey],
+    reserved: &std::collections::HashSet<u32, S>,
 ) -> io::Result<Vec<u32>> {
     locked(path, instance, |reg| {
         let mut used: std::collections::HashSet<u32> = reg
@@ -144,32 +164,58 @@ pub fn ensure_bgp_labels(
             .values()
             .flat_map(|m| m.values().copied())
             .chain(reg.labels.values().copied())
+            .chain(reserved.iter().copied())
             .collect();
         let mut changed = false;
-        let mut out = Vec::with_capacity(prefixes.len());
+        let mut out = Vec::with_capacity(keys.len());
         let mine = reg.bgp_labels.entry(instance.to_string()).or_default();
-        let mut next = BGP_LABEL_BASE;
-        for p in prefixes {
-            if let Some(&l) = mine.get(&p.to_string()) {
+        for k in keys {
+            let text = key_text(k);
+            if let Some(&l) = mine.get(&text).filter(|l| !reserved.contains(l)) {
                 out.push(l);
                 continue;
             }
-            while used.contains(&next) {
-                next += 1;
-            }
-            if next > MAX_LABEL {
-                return Err(io::Error::other("bgp label range exhausted"));
-            }
-            used.insert(next);
-            mine.insert(p.to_string(), next);
-            info!(instance = %instance, prefix = %p, label = next, "bgp label allocated");
-            out.push(next);
+            let start = reg.bgp_label_next.max(BGP_LABEL_BASE);
+            let label = (start..=MAX_LABEL)
+                .chain(BGP_LABEL_BASE..start)
+                .find(|l| !used.contains(l))
+                .ok_or_else(|| io::Error::other("bgp label range exhausted"))?;
+            used.insert(label);
+            info!(instance = %instance, key = %text, label, "bgp label allocated");
+            mine.insert(text, label);
+            reg.bgp_label_next = label + 1;
+            out.push(label);
             changed = true;
         }
         if changed {
             save(path, reg)?;
         }
         Ok(out)
+    })
+}
+
+/// Releases every VPN next hop label of BGP `instance` that is not in `keep`
+/// (#2072); a prefix's label stays for good.
+pub fn release_bgp_labels<S: std::hash::BuildHasher>(
+    path: &Path,
+    instance: &str,
+    keep: &std::collections::HashSet<u32, S>,
+) -> io::Result<()> {
+    let goes = |k: &str, l: &u32| k.starts_with(NEXT_HOP_KEY) && !keep.contains(l);
+    // Without the lock first: nearly every push releases nothing.
+    let idle = |reg: &Registry| {
+        reg.bgp_labels
+            .get(instance)
+            .is_none_or(|m| !m.iter().any(|(k, l)| goes(k, l)))
+    };
+    if idle(&load(path)?) {
+        return Ok(());
+    }
+    locked(path, instance, |reg| {
+        if let Some(mine) = reg.bgp_labels.get_mut(instance) {
+            mine.retain(|k, l| !goes(k, l));
+        }
+        save(path, reg)
     })
 }
 
@@ -228,18 +274,63 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bgp_labels_are_stable_per_prefix_and_clear_of_vpn_labels() {
+    fn bgp_labels_are_stable_per_key_and_clear_of_reserved_ones() {
+        use std::collections::HashSet;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("table-ids.yaml");
-        let vpn = ensure_label(&path, "rt1", &std::collections::HashSet::new()).unwrap();
-        let p = |s: &str| s.parse::<ipnet::IpNet>().unwrap();
-        let a = ensure_bgp_labels(&path, "r1", &[p("10.0.0.0/8"), p("2001:db8::/32")]).unwrap();
+        let vpn = ensure_label(&path, "rt1", &HashSet::new()).unwrap();
+        let p = |s: &str| LabelKey::Prefix(s.parse().unwrap());
+        let get = |i: &str, k: &[LabelKey], r: &[u32]| {
+            ensure_bgp_labels(&path, i, k, &r.iter().copied().collect::<HashSet<_>>()).unwrap()
+        };
+        let a = get("r1", &[p("10.0.0.0/8"), p("2001:db8::/32")], &[]);
         assert_eq!(a, [BGP_LABEL_BASE, BGP_LABEL_BASE + 1]);
         assert!(!a.contains(&vpn));
-        let b = ensure_bgp_labels(&path, "r1", &[p("2001:db8::/32"), p("10.9.0.0/16")]).unwrap();
+        let b = get("r1", &[p("2001:db8::/32"), p("10.9.0.0/16")], &[]);
         assert_eq!(b, [BGP_LABEL_BASE + 1, BGP_LABEL_BASE + 2]);
-        let c = ensure_bgp_labels(&path, "r2", &[p("10.0.0.0/8")]).unwrap();
-        assert_eq!(c, [BGP_LABEL_BASE + 3], "another instance, another label");
+        // An explicit label or an SRGB is stepped over, for another instance too.
+        let c = get("r2", &[p("10.0.0.0/8")], &[BGP_LABEL_BASE + 3]);
+        assert_eq!(c, [BGP_LABEL_BASE + 4], "another instance, another label");
+        // One that became explicit is replaced.
+        assert_eq!(
+            get("r2", &[p("10.0.0.0/8")], &[BGP_LABEL_BASE + 4]),
+            [BGP_LABEL_BASE + 5]
+        );
+    }
+
+    #[test]
+    fn a_released_next_hop_label_comes_back_last() {
+        use std::collections::HashSet;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("table-ids.yaml");
+        let none = HashSet::<u32>::new();
+        let nh = |n: u8, l: &[u32]| LabelKey::NextHop([10, 0, 0, n].into(), l.to_vec());
+        let prefix = LabelKey::Prefix("10.9.0.0/16".parse().unwrap());
+        let first = ensure_bgp_labels(
+            &path,
+            "r1",
+            &[nh(1, &[1000]), nh(1, &[1000, 7]), prefix.clone()],
+            &none,
+        )
+        .unwrap();
+        assert_eq!(first, [100_000, 100_001, 100_002], "the stack is the key");
+        release_bgp_labels(&path, "r1", &HashSet::from([100_001])).unwrap();
+        release_bgp_labels(&path, "gone", &none).unwrap();
+        // 100000 is free but not given at once; the prefix kept its label.
+        let next = ensure_bgp_labels(
+            &path,
+            "r1",
+            &[nh(2, &[1000]), nh(1, &[1000, 7]), prefix],
+            &none,
+        )
+        .unwrap();
+        assert_eq!(next, [100_003, 100_001, 100_002]);
+        // Round the end of the range, over the labels in use.
+        let all: HashSet<u32> = (100_004..=MAX_LABEL).collect();
+        let k = [nh(3, &[1])];
+        assert_eq!(ensure_bgp_labels(&path, "r1", &k, &all).unwrap(), [100_000]);
+        let k = [nh(4, &[1])];
+        assert!(ensure_bgp_labels(&path, "r1", &k, &all).is_err());
     }
 
     /// #415: a file written by the old `serde_yaml` 0.9 still loads under `serde_norway`.

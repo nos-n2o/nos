@@ -2373,6 +2373,20 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
              objects with `maximum-prefix link-state`. A change restarts the sessions of the \
              peer-group.",
         ),
+        Topic::BgpPeerGroupVpnNextHopSelf => (
+            "Send VPN routes to these peers with this router as the next hop.",
+            "Off by default: the received next hop and label go out unchanged. On, this router \
+             gives each (next hop, label) a label of its own and swaps it (RFC 4364 option B, or \
+             next-hop-self on a reflector). Needs the vpnv4 or vpnv6 family. A route with an SRv6 \
+             SID is not sent. A change restarts the sessions of the peer-group.",
+        ),
+        Topic::BgpPeerGroupSiteOfOrigin => (
+            "Set the Site of Origin of the site these peers are at.",
+            "Written asn:nn or a.b.c.d:nn (RFC 4364 section 7). Attached to every route the peers \
+             send, in place of the one of the routing table; a route that carries it is never sent \
+             to them. Use one peer-group for each CE site. A change restarts the sessions of the \
+             peer-group.",
+        ),
         Topic::BgpInstanceAggregate => (
             "Originate an aggregate route covering more specific BGP routes.",
             concat!(

@@ -55,7 +55,8 @@ fn covered_tagged_host_route_is_a_discard_with_no_export() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         ))
     );
     let stored = &rib.loc_rib[&prefix(HOST)];

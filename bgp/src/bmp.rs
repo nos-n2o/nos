@@ -27,8 +27,8 @@ use tracing::{debug, info, warn};
 use crate::evpn::EvpnNlri;
 use crate::message::{BgpCodec, BgpMessage, UpdateMessage};
 use crate::rib::{
-    EvpnRoute, FlowspecKey, FlowspecRoute, OpaqueKey, RibRoute, SharedRib, VpnCopy, VpnFlowCopy,
-    VpnRoute,
+    EvpnRoute, FlowspecKey, FlowspecRoute, LabeledPath, OpaqueKey, RibRoute, SharedRib, VpnCopy,
+    VpnFlowCopy, VpnRoute,
 };
 use ipnet::IpNet;
 use nos_proto::{BmpFrameCounts, BmpMonitor, BmpMonitorOut, BmpStationState, BmpStationStatus};
@@ -847,6 +847,14 @@ impl Hub {
                 Some(r) => monitor::vpn_to_update(c, r, ap),
                 None => monitor::vpn_withdraw_to_update(c, ap),
             }
+        });
+    }
+
+    /// The post-policy stream for the labeled-unicast path of `prefix`.
+    pub fn labeled_post(&self, peer: IpAddr, prefix: IpNet, path: Option<&LabeledPath>) {
+        self.emit(peer, true, |_| match path {
+            Some(p) => monitor::labeled_to_update(prefix, p.label, &p.route),
+            None => monitor::labeled_withdraw_to_update(prefix),
         });
     }
 

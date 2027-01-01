@@ -205,7 +205,8 @@ lab-1(rd3)> set routing-table rt1 redistribute ospfv3 policy v6-only
 
 **Other sources and route tags.** A rule can also read from `ospf` or `bgp` (`from ospf`, `from bgp`) and carry a `tag`. `from ospf to bgp` (#1560) and `from bgp to ospf`/`ospfv3` (#1561) work.
 
-- Allowed pairs: `ospf` to `bgp`, `bgp` to `ospf`, `bgp` to `ospfv3`.
+- Allowed pairs: `ospf` to `bgp`, `bgp` to `ospf`, `bgp` to `ospfv3`, `vpn` to `bgp`.
+- `from vpn` (to `bgp` only) sends the routes that the table's `vpn` imported to the CEs, with the path attributes they came with: see [Connect a CE to two PEs](bgp.md#connect-a-ce-to-two-pes-over-bgp). It needs `vpn` on the table.
 - Refused: `ospf` to `ospf`, `ospf` to `ospfv3` (it mixes v2 and v3), `bgp` to `bgp`.
 - `from ospf` needs an `ospf-instance` or `ospfv3-instance` on the table. `from bgp` needs a `bgp-instance`.
 - `tag` is 1 to 4294967295 (0 means no tag). A rule on an `ospf` or `bgp` source without a `tag` uses the default 1313821440 (`0x4E4F5300`, ASCII "NOS"). Do not change the default: tags must be the same across the network.
@@ -373,7 +374,7 @@ NOS programs the MPLS routes itself; the host must provide the rest.
 
 - Load the kernel modules `mpls_router` and `mpls_iptunnel` on the host. Without `mpls_router`, `nos-ribd` logs `MPLS is not available` and the table exports nothing (`mpls label not programmed, vpn export withheld`).
 - `net.mpls.platform_labels` must be above the largest label in use (allocated labels start at 1000). NOS raises it when it can, but never lowers it.
-- `net.mpls.conf.<interface>.input=1` on every interface facing another PE (the `mpls input` setting, see [Interfaces](interfaces.md#accept-mpls-packets-on-a-link)) (the interfaces of the `vpn bgp-instance`'s table). NOS sets it when it can and warns once per interface when it cannot. Never set it on a CE-facing interface: a CE could then inject labelled packets into any VRF.
+- `net.mpls.conf.<interface>.input=1` on every interface facing another PE (the interfaces of the `vpn bgp-instance`'s table): the `mpls input` setting, see [Interfaces](interfaces.md#accept-mpls-packets-on-a-link). Never set it on a CE-facing interface: a CE could then inject labelled packets into any VRF.
 - `net.ipv4.ip_forward=1` (and `net.ipv6.conf.all.forwarding=1` for IPv6 customers). NOS does not set it.
 - Docker's defaults do not let a container write these settings. `docker-compose.yml` makes `/proc/sys/net` writable in the router container (`security_opt`: `systempaths=unconfined` and `apparmor=unconfined`); `docker run` can do it with narrower read-only paths. See the [security warning](system.md#security-warning).
 - Set what NOS does not set (`net.ipv4.ip_forward`, `net.ipv6.conf.all.forwarding`) with `--sysctl` (or `sysctls:` in compose). In a container without those two `security_opt` entries, set the `net.mpls` settings the same way.

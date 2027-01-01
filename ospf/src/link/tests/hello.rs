@@ -414,6 +414,7 @@ async fn stub_area_gets_a_default_and_ranges_summarize() {
         .await;
     b.apply_redistribute_update(RedistributeUpdate::Full(vec![
         nos_proto::RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: "198.51.100.0/24".parse().unwrap(),
             gateway: "10.9.9.9".parse().unwrap(),

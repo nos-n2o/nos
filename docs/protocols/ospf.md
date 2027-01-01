@@ -635,7 +635,7 @@ set ospf instance o1 segment-routing prefix-sid 1.1.1.1/32 index 1
 commit
 ```
 
-- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`.
+- Set `mpls input` on each link a label arrives on ([Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link)). The host needs the kernel module `mpls_router`. Do not run segment routing on a link to a directly connected eBGP peer that gets labels from this router (labeled unicast or VPN routes): NOS drops every label there that it did not give to that peer ([option B](bgp.md#connect-two-ases-option-b)).
 - `segment-routing enabled` puts the SR-Algorithm (0) and the SID/Label Range TLVs in the Router Information LSA. The SRGB is `srgb start` (default 16000) and `srgb range` (default 8000), within labels 16 to 1048574 and clear of every `vpn label`. Use the same SRGB on every router.
 - `prefix-sid <address>/32 index <n>` (optional `no-php`, `explicit-null`, which needs `no-php`) advertises one SID for a host prefix, normally a loopback. The index is below the SRGB range and unique. A neighbour's label for the prefix is its view of our SRGB base plus the index.
 - Adj-SIDs need no configuration: each `Full` adjacency gets a dynamic label (from 24000 up) in an Extended Link LSA, and an ILM entry that pops it.

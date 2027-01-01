@@ -2193,6 +2193,10 @@ fn render_bgp_vpn_lines_raw(routes: &[nos_proto::VpnRouteSummary]) -> String {
                 r.peer,
                 r.route_targets.join(" ")
             );
+            if let Some(l) = r.local_label {
+                line.push_str(" local-label ");
+                line.push_str(&l.to_string());
+            }
             if let Some(soo) = &r.site_of_origin {
                 line.push_str(" soo ");
                 line.push_str(soo);
@@ -4291,6 +4295,7 @@ mod tests {
             "bgp instance r1: no vpnv4 routes"
         );
         let r = |best, labels: Vec<u32>| nos_proto::VpnRouteSummary {
+            local_label: None,
             srv6_sid: None,
             peer: "10.0.0.3".parse().unwrap(),
             rd: "65001:1".into(),
@@ -4311,8 +4316,9 @@ mod tests {
     }
 
     #[test]
-    fn render_bgp_vpn_shows_the_site_of_origin() {
+    fn render_bgp_vpn_shows_the_local_label_and_the_site_of_origin() {
         let r = nos_proto::VpnRouteSummary {
+            local_label: Some(100_002),
             srv6_sid: None,
             peer: "10.0.0.3".parse().unwrap(),
             rd: "65001:1".into(),
@@ -4328,7 +4334,7 @@ mod tests {
         };
         assert!(
             render_bgp_vpn("r1", nos_proto::AddressFamily::Vpnv4Unicast, &[r])
-                .ends_with("[RT:65000:1] soo 65001:77")
+                .ends_with("[RT:65000:1] local-label 100002 soo 65001:77")
         );
     }
 

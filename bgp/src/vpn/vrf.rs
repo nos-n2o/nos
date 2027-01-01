@@ -23,6 +23,9 @@ pub struct Vrf {
     /// The table's Site of Origin (RFC 4364 section 7): a route carrying it
     /// came from this VRF's own CE site and is not imported back.
     pub soo: Option<u64>,
+    /// The table has a `redistribute from vpn` rule: its imports carry their
+    /// path attributes (#2072).
+    pub redistribute: bool,
 }
 
 /// Every VRF of one instance, in config order.
@@ -46,6 +49,10 @@ impl VrfSet {
                         import: rts(&t.vpn.route_targets_import),
                         export: rts(&t.vpn.route_targets_export),
                         soo: t.vpn.site_of_origin.as_deref().and_then(parse_soo),
+                        redistribute: t
+                            .redistribute
+                            .iter()
+                            .any(|r| r.from == nos_proto::RedistributeSource::Vpn),
                     })
                 })
                 .collect(),
@@ -55,6 +62,12 @@ impl VrfSet {
     /// Every VRF's table name.
     pub fn tables(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|v| v.table.as_str())
+    }
+
+    /// Whether `table` passes its imports on (`redistribute from vpn`).
+    #[must_use]
+    pub fn redistributes(&self, table: &str) -> bool {
+        self.0.iter().any(|v| v.table == table && v.redistribute)
     }
 
     /// The tables a route carrying `ext_communities` is imported into: those

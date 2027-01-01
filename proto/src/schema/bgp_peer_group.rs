@@ -916,6 +916,25 @@ pub struct BgpPeerGroup {
     #[garde(skip)]
     #[cli(topic = BgpPeerGroupLinkStateReceive, words = "link-state-receive")]
     pub link_state_receive: bool,
+
+    /// Send VPN routes (VPNv4/VPNv6) to these peers with ourselves as the
+    /// next hop and a label of ours, which we swap to the received one: RFC
+    /// 4364 section 10 option b on an eBGP group, next-hop-self on an iBGP
+    /// one (#2072). Off: a received next hop and label go out unchanged. A
+    /// change restarts the sessions of the peer-group.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupVpnNextHopSelf, words = "vpn-next-hop-self")]
+    pub vpn_next_hop_self: bool,
+
+    /// Site of Origin of the CE site these peers are at (RFC 4364 section
+    /// 7, #2072): attached to every route they send, in place of the one of
+    /// the table, and a route that carries it is never sent to them. A change
+    /// restarts the sessions of the peer-group.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cli(topic = BgpPeerGroupSiteOfOrigin, words = "site-of-origin")]
+    pub site_of_origin: Option<String>,
 }
 
 fn orf_list_valid(name: Option<&String>, ctx: &Config) -> garde::Result {
@@ -1358,6 +1377,25 @@ fn valid_remote_as_and_knobs(group: &BgpPeerGroup, ctx: &Config) -> garde::Resul
     if group.link_state_receive && !group.address_families.contains(&AddressFamily::LinkState) {
         return err("link-state-receive needs the link-state family");
     }
+    if group.vpn_next_hop_self {
+        if !group
+            .address_families
+            .iter()
+            .any(|f| matches!(f, AddressFamily::Vpnv4Unicast | AddressFamily::Vpnv6Unicast))
+        {
+            return err("vpn-next-hop-self needs the vpnv4 or the vpnv6 family");
+        }
+        if group.route_server_client {
+            return err("vpn-next-hop-self and route-server-client are mutually exclusive");
+        }
+    }
+    if group
+        .site_of_origin
+        .as_deref()
+        .is_some_and(|s| crate::evpn_id::parse_rt(s).is_none())
+    {
+        return err("site-of-origin must be asn:nn or a.b.c.d:nn");
+    }
     for (af, name) in [
         (AddressFamily::Ipv4LabeledUnicast, "ipv4-labeled-unicast"),
         (AddressFamily::Ipv6LabeledUnicast, "ipv6-labeled-unicast"),
@@ -1478,6 +1516,8 @@ mod tests {
             orf_send: None,
             aspa_reject_invalid: false,
             link_state_receive: false,
+            vpn_next_hop_self: false,
+            site_of_origin: None,
             add_path: None,
             add_path_send_count: None,
             role: None,

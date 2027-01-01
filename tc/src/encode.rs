@@ -36,6 +36,8 @@ pub enum Protocol {
     Dot1Q,
     /// 802.1ad (S-tag, 0x88a8): the same rules as `Dot1Q`, for S-VLAN ids.
     Dot1Ad,
+    /// MPLS unicast (0x8847), the only protocol `mpls_label` accepts (#2072).
+    MplsUc,
 }
 
 impl Protocol {
@@ -47,6 +49,7 @@ impl Protocol {
             Self::Ipv6 => ETH_P_IPV6,
             Self::Dot1Q => ETH_P_8021Q,
             Self::Dot1Ad => ETH_P_8021AD,
+            Self::MplsUc => ETH_P_MPLS_UC,
         }
     }
 
@@ -99,6 +102,9 @@ pub struct FlowerKeys {
     pub vlan_id: Option<u16>,
     /// The 802.1Q priority (`0..=7`, #1804); the same rules as `vlan_id`.
     pub vlan_prio: Option<u8>,
+    /// The top label (`< 2^20`); needs `Protocol::MplsUc`, which refuses
+    /// L3/L4 keys (#2072).
+    pub mpls_label: Option<u32>,
     /// The tunnel's outer source (needs tunnel metadata on the device).
     pub enc_src_ip: Option<IpAddr>,
 }
@@ -410,7 +416,13 @@ fn check(f: &Filter) -> io::Result<()> {
         if (k.vlan_id.is_some() || k.vlan_prio.is_some()) && !tagged {
             return Err(invalid("a vlan key needs Protocol::Dot1Q or Dot1Ad"));
         }
-        if tagged
+        if k.mpls_label.is_some_and(|l| l >= 1 << 20) {
+            return Err(invalid("mpls label over 2^20 - 1"));
+        }
+        if k.mpls_label.is_some() && f.protocol != Protocol::MplsUc {
+            return Err(invalid("an mpls key needs Protocol::MplsUc"));
+        }
+        if (tagged || f.protocol == Protocol::MplsUc)
             && (k.ip_proto.is_some()
                 || k.src_ip.is_some()
                 || k.dst_ip.is_some()
@@ -423,7 +435,9 @@ fn check(f: &Filter) -> io::Result<()> {
                 || k.ip_tos.is_some()
                 || k.ip_ttl.is_some())
         {
-            return Err(invalid("a VLAN protocol with an L3/L4 key is not modelled"));
+            return Err(invalid(
+                "a VLAN or MPLS protocol with an L3/L4 key is not modelled",
+            ));
         }
     }
     Ok(())
@@ -735,7 +749,7 @@ fn flower(o: &mut Vec<u8>, k: &FlowerKeys, protocol: Protocol) {
     // this key, not from the filter's protocol (iproute2 sends both too).
     if matches!(
         protocol,
-        Protocol::Ip | Protocol::Ipv6 | Protocol::Dot1Q | Protocol::Dot1Ad
+        Protocol::Ip | Protocol::Ipv6 | Protocol::Dot1Q | Protocol::Dot1Ad | Protocol::MplsUc
     ) {
         let ethertype = protocol.ethertype().to_be_bytes();
         nla(o, TCA_FLOWER_KEY_ETH_TYPE, &ethertype);
@@ -746,6 +760,10 @@ fn flower(o: &mut Vec<u8>, k: &FlowerKeys, protocol: Protocol) {
     }
     if let Some(p) = k.vlan_prio {
         nla(o, TCA_FLOWER_KEY_VLAN_PRIO, &[p]);
+    }
+    if let Some(l) = k.mpls_label {
+        // host order (nla_get_u32 in cls_flower); proven by tests/kernel.rs
+        nla(o, TCA_FLOWER_KEY_MPLS_LABEL, &l.to_ne_bytes());
     }
     if let Some(p) = k.ip_proto {
         nla(o, TCA_FLOWER_KEY_IP_PROTO, &[p]);

@@ -376,6 +376,37 @@ async fn vpn_announce_withdraw_and_policy_rejection() {
     hub.shutdown().await;
 }
 
+/// #2072: labeled unicast reaches the post-policy stream like the others.
+#[tokio::test]
+async fn labeled_unicast_announce_withdraw_and_policy_rejection() {
+    use super::labeled::{reach, unreach};
+    let (mut rib, hub, mut c) = setup().await;
+    let (p1, p2) = ("198.51.100.0/24", "203.0.113.0/24");
+    feed(&mut rib, &reach("192.0.2.7", 3001, p1));
+    let u = route(&mut c).await.1;
+    assert_eq!(
+        (u.mp_reach[0].labeled[0].label, u.mp_reach[0].next_hop),
+        (3001, addr("192.0.2.7"))
+    );
+    // Identical re-announcement: nothing; the next frame is the sentinel.
+    feed(&mut rib, &reach("192.0.2.7", 3001, p1));
+    feed(&mut rib, &reach("192.0.2.7", 3002, p2));
+    assert_eq!(route(&mut c).await.1.mp_reach[0].labeled[0].label, 3002);
+    feed(&mut rib, &unreach(p1));
+    let gone = |u: UpdateMessage| u.mp_unreach[0].labeled[0].prefix;
+    assert_eq!(gone(route(&mut c).await.1), prefix(p1));
+    rib.handle_update(
+        addr(PEER),
+        false,
+        v4("192.0.2.1"),
+        &reach("192.0.2.7", 3002, p2),
+        &nos_rpl::DENY_ALL,
+    );
+    assert_eq!(gone(route(&mut c).await.1), prefix(p2));
+    // The end of the session is announced by Peer Down alone, as for VPN.
+    hub.shutdown().await;
+}
+
 #[test]
 fn the_dump_walks_every_family_post_and_pre_policy() {
     let mut rib = new_rib(65000);
@@ -400,11 +431,15 @@ fn the_dump_walks_every_family_post_and_pre_policy() {
         &mut rib,
         &super::link_state::reach(&[super::link_state::nlri(1)]),
     );
+    feed(
+        &mut rib,
+        &super::labeled::reach("192.0.2.7", 3001, "198.51.100.0/24"),
+    );
     for post in [true, false] {
         let keys = rib.bmp_keys(peer, post);
-        assert_eq!(keys.len(), 5, "post={post}: one key per family");
+        assert_eq!(keys.len(), 6, "post={post}: one key per family");
         let updates = rib.bmp_updates(peer, post, &keys, &HashSet::new());
-        assert_eq!(updates.len(), 5);
+        assert_eq!(updates.len(), 6);
         assert_eq!(
             updates
                 .iter()
@@ -416,6 +451,7 @@ fn the_dump_walks_every_family_post_and_pre_policy() {
                 (Some((1, message::SAFI_FLOWSPEC)), 0),
                 (Some((1, message::SAFI_VPN)), 0),
                 (Some((16388, 71)), 0),
+                (Some((1, message::SAFI_LABELED)), 0),
             ])
         );
     }

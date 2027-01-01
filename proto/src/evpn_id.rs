@@ -101,6 +101,14 @@ pub fn soo_from_rt(rt: u64) -> u64 {
     (rt & !(0xff << 48)) | (0x03 << 48)
 }
 
+/// Whether an extended community is a Site of Origin (types 0 to 2, subtype
+/// 0x03).
+#[must_use]
+pub fn is_soo(c: u64) -> bool {
+    let [ty, sub, ..] = c.to_be_bytes();
+    ty <= 2 && sub == 0x03
+}
+
 /// Parses `asn:nn` / `a.b.c.d:nn` as a Site of Origin (see [`parse_rt`]).
 #[must_use]
 pub fn parse_soo(text: &str) -> Option<u64> {

@@ -312,6 +312,8 @@ fn resolved_peer(addr: &str, shutdown: bool) -> ResolvedPeer {
         color_steering: false,
         aspa_reject_invalid: false,
         link_state_receive: false,
+        vpn_next_hop_self: false,
+        site_of_origin: None,
         local_as: None,
         allowas_in: None,
         remote_as_kind: None,
@@ -381,10 +383,11 @@ async fn restart_check_decides_per_vrf_and_route_count() {
 }
 
 /// #2071: an instance with a labeled peer-group asks for the count without
-/// graceful restart too, and holds its first ILM push only when `nos-ribd`
-/// still has state of a previous process.
+/// graceful restart too, and holds its first full ILM push only when
+/// `nos-ribd` still has state of a previous process; meanwhile the set is
+/// partial, or none while the selection is deferred.
 #[tokio::test]
-async fn restart_check_holds_the_first_ilm_push_only_after_a_restart() {
+async fn restart_check_holds_the_first_full_ilm_push_only_after_a_restart() {
     let labeled = json!([group(
         "g",
         json!({"address_families": ["Ipv4LabeledUnicast"]})
@@ -393,11 +396,11 @@ async fn restart_check_holds_the_first_ilm_push_only_after_a_restart() {
     let gr_on = config(instance(
         json!({"peer_groups": labeled, "graceful_restart": {}}),
     ));
-    for (cfg, count, held, deferring) in [
-        (&gr_off, 0, false, false),
-        (&gr_off, 2, true, false),
-        (&gr_on, 0, false, false),
-        (&gr_on, 2, true, true),
+    for (cfg, count, partial, deferring) in [
+        (&gr_off, 0, Some(false), false),
+        (&gr_off, 2, Some(true), false),
+        (&gr_on, 0, Some(false), false),
+        (&gr_on, 2, None, true),
     ] {
         let e = Env::with(&[Fake::Watchdog, Fake::Ribd("rt1".into())]);
         e.ribd().set_bgp_route_count(count);
@@ -410,7 +413,8 @@ async fn restart_check_holds_the_first_ilm_push_only_after_a_restart() {
         )
         .await;
         assert!(ok);
-        assert_eq!(e.sessions.labeled_ilm().await.is_none(), held, "{count}");
+        let push = e.sessions.mpls_push().await;
+        assert_eq!(push.map(|(p, _)| p.partial), partial, "{count}");
         assert_eq!(
             e.sessions.applied().await.deferral_waiting.is_some(),
             deferring,

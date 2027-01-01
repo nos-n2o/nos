@@ -50,6 +50,7 @@ tools/e2e/src/phases/bfd_echo.rs multi-vpn
 tools/e2e/src/phases/bfd_frr.rs interop
 tools/e2e/src/phases/bgp_orf.rs interop
 tools/e2e/src/phases/bgp_ls.rs isis-ext
+tools/e2e/src/phases/inter_as.rs interop
 tools/e2e/src/phases/frr.rs multi-vpn ospf-area interop multi-evpn isis isis-ext
 tools/e2e/src/phases/ospf_frr.rs interop
 tools/e2e/src/phases/aaa_interop.rs interop

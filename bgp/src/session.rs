@@ -152,6 +152,10 @@ pub struct ResolvedPeer {
     pub color_steering: bool,
     /// The peer-group's `link_state_receive` (see `BgpRib::set_peer_link_state_receive`).
     pub link_state_receive: bool,
+    /// The peer-group's `vpn_next_hop_self` (see `BgpRib::set_peer_vpn_next_hop_self`).
+    pub vpn_next_hop_self: bool,
+    /// The peer-group's `site_of_origin` (see `BgpRib::set_peer_site_of_origin`).
+    pub site_of_origin: Option<u64>,
     /// The peer-group's `aspa_reject_invalid` (see `BgpRib::set_peer_aspa_reject`).
     pub aspa_reject_invalid: bool,
     /// The peer-group's `soft_reconfiguration_inbound` (see `BgpRib::set_peer_soft_reconfig`).
@@ -228,6 +232,14 @@ pub enum PeerKind {
 }
 
 impl ResolvedPeer {
+    /// Whether the peer gets labels of ours over eBGP, so that its link is
+    /// guarded (`BgpRib::set_peer_guard`); with its ifindex when link-local.
+    pub fn guard(&self, kind: PeerKind) -> Option<Option<u32>> {
+        let labels = |f: &AddressFamily| fsm::is_vpn(*f) || crate::rib::is_labeled(*f);
+        (kind == PeerKind::External && self.address_families.iter().any(labels))
+            .then_some(self.scope_id)
+    }
+
     /// What the OPEN's AS must be (`fsm::ExpectedAs`).
     pub fn expected_as(&self) -> fsm::ExpectedAs {
         fsm::ExpectedAs::of(self.remote_as, self.remote_as_kind)
@@ -746,8 +758,10 @@ impl SessionManager {
             let mut bgp_rib = self.bgp_rib.lock().await;
             bgp_rib.set_local_identity(local.asn, local.router_id, local.cluster_id);
             bgp_rib.set_confederation(local.confed_id);
-            // With the table, under one lock: `labeled_client` never sees a
+            // With the table, under one lock: `mpls_client` never sees a
             // table without the peers its first ILM push waits for (#2071).
+            // The VPN routes matter to it only with `vpn-next-hop-self`.
+            let vpn = desired.iter().any(|p| p.vpn_next_hop_self);
             bgp_rib.set_labeled_peers(
                 desired
                     .iter()
@@ -755,15 +769,15 @@ impl SessionManager {
                     .flat_map(|p| {
                         p.address_families
                             .iter()
-                            .filter(|f| {
-                                matches!(
-                                    f,
-                                    AddressFamily::Ipv4LabeledUnicast
-                                        | AddressFamily::Ipv6LabeledUnicast
-                                )
-                            })
+                            .filter(|f| crate::rib::is_labeled(**f) || (vpn && fsm::is_vpn(**f)))
                             .map(|f| (p.remote_address, *f))
                     })
+                    .collect(),
+            );
+            bgp_rib.set_guarded_peers(
+                &desired
+                    .iter()
+                    .filter_map(|p| Some((p.remote_address, p.guard(p.kind(local.asn))?)))
                     .collect(),
             );
             bgp_rib.set_routing_table(routing_table);
@@ -1191,35 +1205,47 @@ impl SessionManager {
         }
     }
 
-    /// Labeled unicast (#1819): the prefixes waiting for a label of ours.
-    /// Drained quietly: `labeled_client` wakes on the RIB generation, so a
-    /// bump here would wake it again forever.
-    pub async fn take_label_requests(&self) -> Vec<IpNet> {
+    /// The keys waiting for a label of ours (`rib::vpn_label`). Quiet, like
+    /// every call of `mpls_client` below: it wakes on the RIB generation, so
+    /// a bump would wake it again forever, and nothing here moves a route
+    /// `nos-ribd` gets.
+    pub async fn take_label_requests(&self) -> Vec<nos_proto::LabelKey> {
         self.bgp_rib.lock().await.quiet().take_label_requests()
     }
 
-    /// Puts back label requests `labeled_client` could not send (quietly,
-    /// as above: the retry tick picks them up).
-    pub async fn request_labels(&self, prefixes: Vec<IpNet>) {
-        if !prefixes.is_empty() {
-            self.bgp_rib.lock().await.quiet().request_labels(prefixes);
-        }
+    /// Puts back label requests that could not be sent (the retry tick picks
+    /// them up).
+    pub async fn request_labels(&self, keys: Vec<nos_proto::LabelKey>) {
+        self.bgp_rib.lock().await.quiet().request_labels(keys);
     }
 
     /// Labels allocated by `nos-ribd`.
-    pub async fn set_local_labels(&self, labels: Vec<(IpNet, u32)>) {
-        if !labels.is_empty() {
-            self.bgp_rib.lock().await.set_local_labels(labels);
-        }
+    pub async fn set_local_labels(&self, labels: Vec<(nos_proto::LabelKey, u32)>) {
+        self.bgp_rib.lock().await.quiet().set_local_labels(labels);
     }
 
-    /// The ILM set of labeled unicast, `None` while the first push is held
-    /// (`IlmHold`, #2071).
-    pub async fn labeled_ilm(&self) -> Option<Vec<nos_proto::IlmRoute>> {
+    /// See `BgpRib::mpls_push`; with whether something waits for it.
+    pub async fn mpls_push(&self) -> Option<(crate::rib::MplsPush, bool)> {
         let mut rib = self.bgp_rib.lock().await;
         let rib = rib.quiet();
-        rib.ilm_ready(std::time::Instant::now())
-            .then(|| rib.labeled_ilm())
+        let push = rib.mpls_push(std::time::Instant::now())?;
+        Some((push, rib.labels_waiting()))
+    }
+
+    /// See `BgpRib::mpls_pushed`.
+    pub async fn mpls_pushed(
+        &self,
+        push: &crate::rib::MplsPush,
+        failed: &[u32],
+        unguarded: &[IpAddr],
+    ) {
+        let mut rib = self.bgp_rib.lock().await;
+        rib.quiet().mpls_pushed(push, failed, unguarded);
+    }
+
+    /// See `BgpRib::set_vpn_attrs`.
+    pub async fn set_vpn_attrs(&self, on: bool) {
+        self.bgp_rib.lock().await.set_vpn_attrs(on);
     }
 
     /// Installs the IGP cost table polled by `igp_client`.
@@ -1572,6 +1598,7 @@ impl SessionManager {
             |c| {
                 let (k, r, best) = rib.vpn_at(c)?;
                 Some(nos_proto::VpnRouteSummary {
+                    local_label: rib.vpn_local_label(r),
                     srv6_sid: crate::vpn::srv6::decode(&r.route.unknown, &r.labels)
                         .ok()
                         .flatten()
@@ -3085,6 +3112,7 @@ mod tests {
         assert_eq!(
             all[0],
             nos_proto::VpnRouteSummary {
+                local_label: None,
                 srv6_sid: None,
                 peer,
                 rd: "65001:1".into(),
@@ -3323,6 +3351,8 @@ mod tests {
             color_steering: false,
             aspa_reject_invalid: false,
             link_state_receive: false,
+            vpn_next_hop_self: false,
+            site_of_origin: None,
             local_as: None,
             allowas_in: None,
             remote_as_kind: None,

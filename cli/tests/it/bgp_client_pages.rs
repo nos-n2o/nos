@@ -138,6 +138,7 @@ async fn vpn_routes_are_walked_with_the_family_and_rd_on_every_page() {
             panic!("{req:?}");
         };
         let route = |s: &str| VpnRouteSummary {
+            local_label: None,
             srv6_sid: None,
             peer: peer(),
             rd: "65001:1".into(),

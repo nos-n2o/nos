@@ -1002,6 +1002,12 @@ impl BgpRib {
             !ov
         });
         let received_ov = received_ov.filter(|_| self.rpki_state_peers.contains(&from));
+        // RFC 4364 section 7: the peer-group's Site of Origin is the site
+        // the route came from, whatever the CE says.
+        if let Some(soo) = self.soo_peers.get(&from) {
+            extended_communities.retain(|&c| !crate::vpn::is_site_of_origin(c));
+            extended_communities.push(*soo);
+        }
         // Vendor `local-as`: the received path gets it as a real hop,
         // so policy and every other peer see `[local-as, peer…]`.
         let mut as_path = attrs.as_path.clone();
@@ -1052,6 +1058,7 @@ impl BgpRib {
             aspa_state: None,
             added_hops,
             tag: None,
+            carried: false,
         };
         // One path per UPDATE, and unicast only: other families share
         // `base_route` and are not evaluated.

@@ -35,6 +35,7 @@ struct Rec {
     /// Each `sync_mpls`: label, underlay, and how many `apply`s preceded it.
     mpls: Mutex<Vec<MplsCall>>,
     fail_mpls: AtomicBool,
+    fail_guards: AtomicBool,
     fail_apply: AtomicBool,
     fail_delta: AtomicBool,
     /// When set, `apply` signals `entered` then waits for `release` (#653).
@@ -156,6 +157,28 @@ impl RibDriver for Rec {
             m.and_then(|m| m.underlay.clone()),
             applies,
         ));
+        if self.fail_mpls.load(Ordering::SeqCst) {
+            return Err(err());
+        }
+        Ok(())
+    }
+    async fn sync_guards(
+        &self,
+        _table: &str,
+        guards: &BTreeMap<GuardLink, std::collections::BTreeSet<u32>>,
+        _add_only: bool,
+    ) -> Result<(), (Vec<GuardLink>, DriverError)> {
+        if self.fail_mpls.load(Ordering::SeqCst) || self.fail_guards.load(Ordering::SeqCst) {
+            return Err((guards.keys().copied().collect(), err()));
+        }
+        Ok(())
+    }
+    async fn sync_ilm(
+        &self,
+        _table: &str,
+        _routes: &[nos_proto::IlmRoute],
+        _failed: &mut Vec<u32>,
+    ) -> Result<(), DriverError> {
         if self.fail_mpls.load(Ordering::SeqCst) {
             return Err(err());
         }
@@ -1368,6 +1391,82 @@ fn configured_sources_follow_the_table() {
     assert!(configured_sources(&cfg, "nope").is_empty());
 }
 
+/// #2072: the hold also waits for the labels of a BGP instance that gives
+/// some, and no BGP label is one the configuration uses.
+#[test]
+fn a_bgp_instance_that_gives_labels_is_waited_for() {
+    use nos_proto::AddressFamily;
+    let mut cfg = base_cfg();
+    cfg.bgp_instances = vec![nos_proto::BgpInstance {
+        name: "b1".into(),
+        peer_groups: vec![nos_proto::BgpPeerGroup::default()],
+        ..nos_proto::BgpInstance::default()
+    }];
+    let waits = |cfg: &Config| configured_sources(cfg, "rt1").contains(&Pending::BgpMpls);
+    assert!(!waits(&cfg));
+    cfg.bgp_instances[0].peer_groups[0].vpn_next_hop_self = true;
+    assert!(!waits(&cfg), "no VPN family");
+    cfg.bgp_instances[0].peer_groups[0].address_families = vec![AddressFamily::Vpnv4Unicast];
+    assert!(waits(&cfg));
+    cfg.bgp_instances[0].peer_groups[0].vpn_next_hop_self = false;
+    cfg.bgp_instances[0].peer_groups[0].address_families = vec![AddressFamily::Ipv4LabeledUnicast];
+    assert!(waits(&cfg));
+
+    cfg.routing_tables[0].vpn.label = Some(100_000);
+    cfg.isis_instances = vec![nos_proto::IsisInstance::default()];
+    cfg.isis_instances[0].segment_routing.srgb_start = Some(200_000);
+    cfg.isis_instances[0].segment_routing.srgb_range = Some(2);
+    assert_eq!(vpn::reserved_labels(&cfg), HashSet::from([100_000]));
+    cfg.isis_instances[0].segment_routing.enabled = true;
+    let want = HashSet::from([100_000, 200_000, 200_001]);
+    assert_eq!(vpn::reserved_labels(&cfg), want);
+}
+
+/// #2072: a guard the kernel refuses is reported, and the table dirty.
+#[tokio::test]
+async fn a_failed_label_guard_is_reported() {
+    let e = Env::ready(base_cfg());
+    e.resync().await;
+    let gate = e.kernel.lock().await;
+    let guard = nos_proto::LabelGuard {
+        peer: "10.0.0.2".parse().unwrap(),
+        interface_id: None,
+        labels: vec![100_000],
+    };
+    let ilm = nos_proto::IlmRoute {
+        label: 100_000,
+        hops: vec![],
+        sid: None,
+    };
+    let _ = e
+        .rib
+        .write()
+        .await
+        .set_bgp_mpls("b1".into(), vec![ilm], vec![], vec![guard], false);
+    let link = GuardLink::Peer("10.0.0.2".parse().unwrap());
+    for (fail, want) in [
+        (true, (vec![100_000], vec![link])),
+        (false, (vec![], vec![])),
+    ] {
+        e.rec.fail_mpls.store(fail, Ordering::SeqCst);
+        let got = sync_ilm("rt1", &e.rib, &e.kernel, &gate, e.rec.as_ref()).await;
+        assert_eq!(got, want);
+        assert_eq!(e.kernel.take_dirty_for_test(), fail);
+    }
+    // The link of the peer is down: reported, but no retry of the table.
+    e.rib
+        .write()
+        .await
+        .connected_down
+        .insert("10.0.0.0/24".parse().unwrap());
+    let (_, open) = {
+        e.rec.fail_guards.store(true, Ordering::SeqCst);
+        sync_ilm("rt1", &e.rib, &e.kernel, &gate, e.rec.as_ref()).await
+    };
+    assert_eq!(open, [link]);
+    assert!(!e.kernel.take_dirty_for_test());
+}
+
 #[tokio::test]
 async fn the_first_resync_holds_until_every_source_pushed() {
     let e = Env::ready(base_cfg());
@@ -1383,6 +1482,9 @@ async fn the_first_resync_holds_until_every_source_pushed() {
     assert!(!e
         .kernel
         .source_done(&gate, &Pending::Source(RouteSource::Bgp)));
+    let igp = |p: &Pending| matches!(p, Pending::Igp(_));
+    assert!(e.kernel.awaits(igp));
+    assert!(!e.kernel.awaits(|p| matches!(p, Pending::Source(_))));
     // A v2 `Full` alone does not release: the v3 instance is awaited too.
     assert!(!e
         .kernel
@@ -1390,6 +1492,7 @@ async fn the_first_resync_holds_until_every_source_pushed() {
     assert!(e
         .kernel
         .source_done(&gate, &Pending::Igp(IgpOwner::new(true, "o3"))));
+    assert!(!e.kernel.awaits(igp));
     e.kernel
         .release_hold("rt1", &e.rib, &gate, e.rec.as_ref(), "test")
         .await;

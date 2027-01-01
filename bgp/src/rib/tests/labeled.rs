@@ -35,7 +35,17 @@ fn reg(rib: &mut BgpRib, peer: &str, ibgp: bool) -> mpsc::Receiver<OutboundUpdat
     rx
 }
 
-fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
+fn key(p: &str) -> nos_proto::LabelKey {
+    nos_proto::LabelKey::Prefix(prefix(p))
+}
+
+/// `nos-ribd` takes the whole set.
+pub(super) fn settle(rib: &mut BgpRib) {
+    let push = rib.mpls_push(std::time::Instant::now()).unwrap();
+    rib.mpls_pushed(&push, &[], &[]);
+}
+
+pub(super) fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
     let mut u = ebgp_update(vec![], vec![65001], "0.0.0.0");
     u.mp_reach = vec![message::MpReachNlri {
         afi: if p.contains(':') { 2 } else { 1 },
@@ -57,7 +67,7 @@ fn reach(next_hop: &str, label: u32, p: &str) -> UpdateMessage {
     u
 }
 
-fn unreach(p: &str) -> UpdateMessage {
+pub(super) fn unreach(p: &str) -> UpdateMessage {
     let mut u = empty_update();
     u.mp_unreach = vec![message::MpUnreachNlri {
         afi: 1,
@@ -105,6 +115,48 @@ fn setup() -> (BgpRib, Vec<mpsc::Receiver<OutboundUpdate>>) {
         reg(&mut rib, IBGP, true),
     ];
     (rib, rx)
+}
+
+/// #2072: a labeled withdrawal that did not fit in the outbox is sent once
+/// there is room, like every other family's.
+#[test]
+fn a_labeled_withdrawal_lost_to_overflow_is_still_sent() {
+    let mut rib = new_rib(65000);
+    let (tx, mut rx) = outbox_channel(addr(IBGP), 2);
+    let _src = reg(&mut rib, SRC, false);
+    rib.peer_established(
+        addr(IBGP),
+        true,
+        Some(addr("10.0.0.254")),
+        afs(),
+        true,
+        None,
+        false,
+        false,
+        HashSet::new(),
+        accept_all_policy(),
+        tx.clone(),
+    );
+    recv_all(&mut rx);
+    let prefixes: Vec<String> = (0..2).map(|i| format!("198.51.{i}.0/24")).collect();
+    for p in &prefixes {
+        feed(&mut rib, SRC, &reach(SRC, 3001, p));
+    }
+    // The queue is full (2) when both are withdrawn: both withdrawals are parked.
+    for p in &prefixes {
+        feed(&mut rib, SRC, &unreach(p));
+    }
+    assert!(tx.pending());
+    assert_eq!(labeled(&mut rx).len(), 2, "the announcements");
+    rib.drain_backlog(addr(IBGP));
+    let gone: HashSet<IpNet> = labeled(&mut rx)
+        .into_iter()
+        .map(|u| match u {
+            OutboundUpdate::WithdrawLabeled(p) => p,
+            u => panic!("{u:?}"),
+        })
+        .collect();
+    assert_eq!(gone, prefixes.iter().map(|p| prefix(p)).collect());
 }
 
 /// #2071: `maximum-prefix` counts the held labeled routes per family.
@@ -180,8 +232,11 @@ fn a_reflected_path_keeps_its_label_and_next_hop_self_needs_ours() {
     );
     // The eBGP observer gets next-hop-self: nothing until a label is ours.
     assert_eq!(labeled(&mut rx[1]), []);
-    assert_eq!(rib.take_label_requests(), vec![prefix(P)]);
-    rib.set_local_labels(vec![(prefix(P), 100_000)]);
+    assert_eq!(rib.take_label_requests(), vec![key(P)]);
+    rib.set_local_labels(vec![(key(P), 100_000)]);
+    // Allocated is not installed (#2072): nothing goes out before the answer.
+    assert_eq!(labeled(&mut rx[1]), []);
+    settle(&mut rib);
     let ebgp = labeled(&mut rx[1]);
     assert!(
         matches!(
@@ -505,6 +560,7 @@ fn no_ilm_is_pushed_while_the_selection_deferral_runs() {
         !rib.ilm_ready(now),
         "a partial set would delete swap entries"
     );
+    assert_eq!(rib.mpls_push(now), None, "nothing is selected yet");
     rib.peer_disconnected(addr(SRC), Disconnect::Hard);
     rib.gr_tick_at(in_secs(400));
     assert!(!rib.deferring());
@@ -571,8 +627,9 @@ fn an_ipv6_labeled_route_is_readvertised_next_hop_self_with_our_ipv4_address() {
     );
     // The eBGP one waits for our label, then gets our IPv4 session address.
     assert_eq!(labeled(&mut rx[1]), []);
-    assert_eq!(rib.take_label_requests(), vec![prefix(P6)]);
-    rib.set_local_labels(vec![(prefix(P6), 100_001)]);
+    assert_eq!(rib.take_label_requests(), vec![key(P6)]);
+    rib.set_local_labels(vec![(key(P6), 100_001)]);
+    settle(&mut rib);
     let ebgp = labeled(&mut rx[1]);
     assert!(
         matches!(

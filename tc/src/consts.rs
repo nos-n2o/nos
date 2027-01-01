@@ -40,6 +40,7 @@ pub const ETH_P_802_2: u16 = 0x0004;
 pub const ETH_P_IP: u16 = 0x0800;
 pub const ETH_P_8021Q: u16 = 0x8100;
 pub const ETH_P_8021AD: u16 = 0x88A8;
+pub const ETH_P_MPLS_UC: u16 = 0x8847;
 pub const ETH_P_IPV6: u16 = 0x86DD;
 
 // include/uapi/linux/pkt_cls.h: actions
@@ -91,6 +92,7 @@ pub const TCA_FLOWER_KEY_ICMPV4_CODE: u16 = 49;
 pub const TCA_FLOWER_KEY_ICMPV4_TYPE: u16 = 51;
 pub const TCA_FLOWER_KEY_ICMPV6_CODE: u16 = 53;
 pub const TCA_FLOWER_KEY_ICMPV6_TYPE: u16 = 55;
+pub const TCA_FLOWER_KEY_MPLS_LABEL: u16 = 70;
 pub const TCA_FLOWER_KEY_TCP_FLAGS: u16 = 71;
 pub const TCA_FLOWER_KEY_TCP_FLAGS_MASK: u16 = 72;
 pub const TCA_FLOWER_KEY_PORT_SRC_MIN: u16 = 87;

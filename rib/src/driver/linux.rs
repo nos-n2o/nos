@@ -12,7 +12,7 @@ use netlink_packet_core::{
 };
 use nos_nexthop::{Gateway, Group, Nexthop, NexthopRecord};
 use nos_proto::evpn_id::{format_mac, vxlan_name};
-use nos_proto::{IlmRoute, IpNet, NextHop};
+use nos_proto::{IlmRoute, IpNet, LabelKey, NextHop};
 use rtnetlink::packet_route::link::{InfoData, InfoVxlan, LinkAttribute, LinkInfo, LinkMessage};
 use rtnetlink::packet_route::neighbour::{
     NeighbourAddress, NeighbourAttribute, NeighbourFlags, NeighbourMessage, NeighbourState,
@@ -32,13 +32,15 @@ use super::mpls::{self, Mpls, Sysctl};
 use super::nexthop_groups::{encap_labels, GroupKey, HopKey, Members, NexthopTable};
 use super::route_channel::RouteChannel;
 use super::srv6;
-use super::{table_registry, DriverError, RibDriver};
+use super::{guard, table_registry, DriverError, GuardLink, RibDriver};
 use crate::evpn::{L3Vni, Mac};
 use crate::rib::{RibEntry, RouteSource, Via};
 
 /// errno(3) `ENODEV` — the kernel's reply to a targeted `RTM_GETLINK`
 /// lookup (`match_name`/`match_index`) for a link that doesn't exist.
 const ENODEV: i32 = 19;
+/// errno(3) `EEXIST`: the `clsact` qdisc another owner created.
+const EEXIST: i32 = 17;
 /// errno(3) `ENOENT`: deleting a neighbour/FDB entry that is already gone.
 const ENOENT: i32 = 2;
 /// errno(3) `ESRCH`: deleting a route that is already gone.
@@ -479,6 +481,8 @@ pub struct LinuxRibDriver {
     srv6_main: Mutex<HashMap<Ipv6Addr, (Ipv6Addr, u32)>>,
     /// Per table id: the ILM entries `sync_ilm` last installed, by label.
     ilm: Mutex<HashMap<u32, BTreeMap<u32, Hops>>>,
+    /// Per table id: the label guards; no entry until the first `sync_guards`.
+    guards: Mutex<HashMap<u32, Guards>>,
     sysctl: Sysctl,
     /// Startup hold (#654): `apply` leaves kernel routes it has no desired
     /// slot for alone (see `RibDriver::keep_stale`).
@@ -514,6 +518,7 @@ impl LinuxRibDriver {
             srv6_unsupported: Mutex::new(HashSet::new()),
             srv6_main: Mutex::new(HashMap::new()),
             ilm: Mutex::new(HashMap::new()),
+            guards: Mutex::new(HashMap::new()),
             sysctl: Sysctl::default(),
             keep_stale: AtomicBool::new(false),
             nexthops: Mutex::new(HashMap::new()),
@@ -1196,26 +1201,7 @@ impl LinuxRibDriver {
 
     /// `egress_of` in an explicit VRF.
     async fn egress_in(&self, underlay: u32, gateway: IpAddr) -> Option<u32> {
-        let mut m = RouteMessage::default();
-        let (family, len, dst) = match gateway {
-            IpAddr::V4(a) => (AddressFamily::Inet, 32, RouteAddress::from(a)),
-            IpAddr::V6(a) => (AddressFamily::Inet6, 128, RouteAddress::from(a)),
-        };
-        m.header.address_family = family;
-        m.header.destination_prefix_length = len;
-        m.attributes = vec![
-            RouteAttribute::Destination(dst),
-            RouteAttribute::Oif(underlay),
-        ];
-        // A destination makes this a lookup, not a dump.
-        let route = self
-            .handle
-            .route()
-            .get(m)
-            .execute()
-            .try_next()
-            .await
-            .ok()??;
+        let route = self.lookup(underlay, gateway, RouteFlags::empty()).await?;
         route
             .attributes
             .iter()
@@ -1224,6 +1210,31 @@ impl LinuxRibDriver {
                 _ => None,
             })
             .filter(|i| *i != underlay)
+    }
+
+    /// The route the kernel takes to `gateway` in VRF `underlay`; with
+    /// `RouteFlags::FibMatch` the FIB entry itself.
+    async fn lookup(
+        &self,
+        underlay: u32,
+        gateway: IpAddr,
+        flags: RouteFlags,
+    ) -> Option<RouteMessage> {
+        let mut m = RouteMessage::default();
+        let (family, len, dst) = match gateway {
+            IpAddr::V4(a) => (AddressFamily::Inet, 32, RouteAddress::from(a)),
+            IpAddr::V6(a) => (AddressFamily::Inet6, 128, RouteAddress::from(a)),
+        };
+        m.header.address_family = family;
+        m.header.destination_prefix_length = len;
+        m.header.flags = flags;
+        m.attributes = vec![
+            RouteAttribute::Destination(dst),
+            RouteAttribute::Oif(underlay),
+        ];
+        // A destination makes this a lookup, not a dump.
+        let mut route = self.handle.route().get(m).execute();
+        route.try_next().await.ok()?
     }
 
     /// Deletes one route directly from `(prefix, gateway, table_id,
@@ -1891,13 +1902,36 @@ impl RibDriver for LinuxRibDriver {
     async fn bgp_labels(
         &self,
         instance: &str,
-        prefixes: &[IpNet],
+        keys: &[LabelKey],
+        reserved: &HashSet<u32>,
     ) -> Result<Vec<u32>, DriverError> {
         Ok(table_registry::ensure_bgp_labels(
             &self.registry_path,
             instance,
-            prefixes,
+            keys,
+            reserved,
         )?)
+    }
+
+    async fn release_bgp_labels(
+        &self,
+        instance: &str,
+        keep: &HashSet<u32>,
+    ) -> Result<(), DriverError> {
+        Ok(table_registry::release_bgp_labels(
+            &self.registry_path,
+            instance,
+            keep,
+        )?)
+    }
+
+    async fn sync_guards(
+        &self,
+        table_name: &str,
+        guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        add_only: bool,
+    ) -> Result<(), (Vec<GuardLink>, DriverError)> {
+        self.converge_guards(table_name, guards, add_only).await
     }
 
     async fn apply(
@@ -2014,7 +2048,11 @@ impl RibDriver for LinuxRibDriver {
         };
         self.sync_srv6(table_name, &[]).await?;
         self.remove_pop_route(table_name, table_id).await?;
-        self.converge_ilm(table_name, &[], false).await?;
+        self.converge_ilm(table_name, &[], false, &mut Vec::new())
+            .await?;
+        self.converge_guards(table_name, &BTreeMap::new(), false)
+            .await
+            .map_err(|(_, e)| e)?;
         self.reconcile_routes(table_id, &HashMap::new(), false)
             .await?;
         let l3 = self.l3.lock().unwrap().remove(&table_id);
@@ -2262,8 +2300,14 @@ impl RibDriver for LinuxRibDriver {
         failed.map_or(Ok(()), Err)
     }
 
-    async fn sync_ilm(&self, table_name: &str, routes: &[IlmRoute]) -> Result<(), DriverError> {
-        self.converge_ilm(table_name, routes, self.keep_stale.load(Ordering::SeqCst))
+    async fn sync_ilm(
+        &self,
+        table_name: &str,
+        routes: &[IlmRoute],
+        failed: &mut Vec<u32>,
+    ) -> Result<(), DriverError> {
+        let keep_stale = self.keep_stale.load(Ordering::SeqCst);
+        self.converge_ilm(table_name, routes, keep_stale, failed)
             .await
     }
 }
@@ -2432,6 +2476,7 @@ impl LinuxRibDriver {
         table_name: &str,
         routes: &[IlmRoute],
         keep_stale: bool,
+        failed: &mut Vec<u32>,
     ) -> Result<(), DriverError> {
         routes.iter().try_for_each(mpls::check_ilm)?;
         let table_id = if routes.is_empty() {
@@ -2456,13 +2501,20 @@ impl LinuxRibDriver {
         }
 
         // Resolve every hop's egress; an entry with none resolvable waits.
+        // One lookup per gateway: thousands of labels share a few (#2072).
+        let mut egress: HashMap<IpAddr, Option<u32>> = HashMap::new();
         let mut want: BTreeMap<u32, Hops> = BTreeMap::new();
         for r in routes {
             let mut hops = Vec::new();
             for h in &r.hops {
                 let dev = match h.interface_id {
                     Some(d) => Some(d),
-                    None => self.egress_in(vrf, h.gateway).await,
+                    None if egress.contains_key(&h.gateway) => egress[&h.gateway],
+                    None => {
+                        let d = self.egress_in(vrf, h.gateway).await;
+                        egress.insert(h.gateway, d);
+                        d
+                    }
                 };
                 match dev {
                     Some(d) => hops.push(NextHop {
@@ -2475,6 +2527,7 @@ impl LinuxRibDriver {
                 }
             }
             if hops.is_empty() && !r.hops.is_empty() {
+                failed.push(r.label);
                 continue;
             }
             want.insert(r.label, hops);
@@ -2540,6 +2593,7 @@ impl LinuxRibDriver {
                 }
                 Err(e) => {
                     warn!(table = %table_name, label, error = %e, "failed to install mpls ilm route");
+                    failed.push(label);
                     first_err.get_or_insert(e.into());
                 }
             }
@@ -2548,17 +2602,106 @@ impl LinuxRibDriver {
         first_err.map_or(Ok(()), Err)
     }
 
+    /// The links enslaved to VRF `vrf`.
+    async fn members(&self, vrf: u32) -> Result<Vec<u32>, DriverError> {
+        let mut out = Vec::new();
+        let mut links = self.handle.link().get().execute();
+        while let Some(link) = links.try_next().await? {
+            if master_of(&link) == Some(vrf) {
+                out.push(link.header.index);
+            }
+        }
+        Ok(out)
+    }
+
+    /// `sync_guards`. The first call for a table reads back what a crashed
+    /// predecessor left on every link of the VRF (#2072); afterwards the
+    /// record is ours alone. A peer that is not directly connected now (its
+    /// link is down) keeps the link it had; without a record of it every
+    /// guard a predecessor left stays where it is.
+    async fn converge_guards(
+        &self,
+        table_name: &str,
+        guards: &BTreeMap<GuardLink, BTreeSet<u32>>,
+        add_only: bool,
+    ) -> Result<(), (Vec<GuardLink>, DriverError)> {
+        let all = |e: DriverError| (guards.keys().copied().collect::<Vec<_>>(), e);
+        let Some(table_id) = table_registry::lookup_table_id(&self.registry_path, table_name)
+        else {
+            return Ok(());
+        };
+        let vrf = match self.find_link(&table_registry::vrf_ifname(table_id)).await {
+            Ok(Some(l)) => l.header.index,
+            Ok(None) if guards.is_empty() => return Ok(()),
+            Ok(None) => return Err(all(DriverError::Other("no vrf device yet".into()))),
+            Err(e) => return Err(all(e)),
+        };
+        let known = self.guards.lock().unwrap().get(&table_id).cloned();
+        let mut state = if let Some(s) = known {
+            s
+        } else {
+            let links = self.members(vrf).await.map_err(all)?;
+            Guards {
+                links: tokio::task::spawn_blocking(move || read_guards(&links))
+                    .await
+                    .map_err(|e| all(DriverError::Other(e.to_string())))?,
+                ..Guards::default()
+            }
+        };
+        let mut want: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+        let mut at: HashMap<GuardLink, u32> = HashMap::new();
+        let mut missing: Vec<GuardLink> = Vec::new();
+        for (g, labels) in guards {
+            let ifindex = match g {
+                GuardLink::Ifindex(i) => Some(*i),
+                GuardLink::Peer(p) => self
+                    .lookup(vrf, *p, RouteFlags::FibMatch)
+                    .await
+                    .and_then(|r| guard::connected_link(&r))
+                    .or_else(|| state.at.get(g).copied()),
+            };
+            match ifindex {
+                Some(i) => {
+                    at.insert(*g, i);
+                    want.entry(i).or_default().extend(labels);
+                }
+                None => missing.push(*g),
+            }
+        }
+        state.at = at;
+        if add_only || !missing.is_empty() {
+            guard::keep(&state.links, &mut want, add_only);
+        }
+        let (links, failed) = {
+            let have = std::mem::take(&mut state.links);
+            tokio::task::spawn_blocking(move || write_guards(&have, &want))
+                .await
+                .map_err(|e| all(DriverError::Other(e.to_string())))?
+        };
+        state.links = links;
+        let mut first_err = (!missing.is_empty())
+            .then(|| DriverError::Other("no link toward a guarded peer".into()));
+        for (ifindex, e) in failed {
+            warn!(table = %table_name, ifindex, error = %e, evt = "mpls-label-guard-failed", "mpls label guard not in place");
+            missing.extend(
+                state
+                    .at
+                    .iter()
+                    .filter(|(_, i)| **i == ifindex)
+                    .map(|(g, _)| *g),
+            );
+            first_err = Some(e.into());
+        }
+        self.guards.lock().unwrap().insert(table_id, state);
+        first_err.map_or(Ok(()), |e| Err((missing, e)))
+    }
+
     /// The labels of ours in the kernel for VRF `vrf`: protocol
     /// `ILM_PROTOCOL`, leaving over the VRF or one of its member links
     /// (`AF_MPLS` is per netns, shared by every table).
     async fn present_ilm(&self, vrf: u32) -> Result<BTreeSet<u32>, DriverError> {
-        let mut owned = HashSet::from([vrf]);
-        let mut links = self.handle.link().get().execute();
-        while let Some(link) = links.try_next().await? {
-            if master_of(&link) == Some(vrf) {
-                owned.insert(link.header.index);
-            }
-        }
+        let mut owned: HashSet<u32> = self.members(vrf).await?.into_iter().collect();
+        owned.insert(vrf);
         let mut present = BTreeSet::new();
         let mut dump = self
             .handle
@@ -2574,6 +2717,88 @@ impl LinuxRibDriver {
         }
         Ok(present)
     }
+}
+
+/// One table's label guards (#2072): the filters per link, and the link each
+/// guard was last put on.
+#[derive(Debug, Clone, Default)]
+struct Guards {
+    links: BTreeMap<u32, guard::Installed>,
+    at: HashMap<GuardLink, u32>,
+}
+
+/// The guards a predecessor left on `links`. Blocking.
+fn read_guards(links: &[u32]) -> BTreeMap<u32, guard::Installed> {
+    links
+        .iter()
+        .filter_map(|i| {
+            let rows = nos_tc::dump(*i, nos_tc::Hook::Ingress, 0).ok()?;
+            let have = guard::installed(&rows);
+            (have != guard::Installed::default()).then_some((*i, have))
+        })
+        .collect()
+}
+
+/// Brings the filters from `have` to `want`; returns what is there now and
+/// the links that failed. A failed link is read back, so the next call starts
+/// from the truth. Blocking.
+fn write_guards(
+    have: &BTreeMap<u32, guard::Installed>,
+    want: &HashMap<u32, BTreeSet<u32>>,
+) -> (BTreeMap<u32, guard::Installed>, Vec<(u32, std::io::Error)>) {
+    let send = |r: &nos_tc::Request, tolerate: &[i32]| nos_tc::send(r, tolerate);
+    let mut now = BTreeMap::new();
+    let mut failed = Vec::new();
+    for (i, old) in have {
+        if want.contains_key(i) {
+            continue;
+        }
+        // The link may be gone too.
+        for r in guard::clear(*i, old) {
+            if let Err(e) = send(&r, &[ENOENT, ENODEV, EINVAL]) {
+                warn!(ifindex = i, error = %e, "failed to remove an mpls label guard");
+                now.insert(*i, old.clone());
+            }
+        }
+    }
+    for (i, labels) in want {
+        let old = have.get(i).cloned().unwrap_or_default();
+        let run = || -> std::io::Result<()> {
+            if !old.drop {
+                send(&nos_tc::Request::Clsact { ifindex: *i }, &[EEXIST])?;
+            }
+            guard::converge(*i, &old, labels)
+                .iter()
+                .try_for_each(|r| match r {
+                    nos_tc::Request::DelFilter { .. } => send(r, &[ENOENT]),
+                    _ => send(r, &[]),
+                })
+        };
+        match run() {
+            Ok(()) => {
+                if !old.drop {
+                    info!(
+                        ifindex = i,
+                        labels = labels.len(),
+                        evt = "mpls-label-guard-installed",
+                        "only the labels given to the neighbour pass on this link"
+                    );
+                }
+                now.insert(
+                    *i,
+                    guard::Installed {
+                        pass: labels.clone(),
+                        drop: true,
+                    },
+                );
+            }
+            Err(e) => {
+                now.extend(read_guards(&[*i]));
+                failed.push((*i, e));
+            }
+        }
+    }
+    (now, failed)
 }
 
 /// errno(3) `EINVAL`: the kernel refuses this nexthop combination.

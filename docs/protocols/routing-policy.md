@@ -474,6 +474,16 @@ accept
 
 On export, the same script language edits what a PE sends: `this.bgp.extended_communities.add(rt(65000:2))` before `accept`. The Site of Origin the VRF attaches is visible there too (`soo(65001:77)`). See [L3VPN](bgp.md#l3vpn-vpnv4vpnv6).
 
+At the border to another AS, permit only the Route Targets that both sides agreed on, and translate the ones that differ. Use one policy for each direction ([option B](bgp.md#connect-two-ases-option-b)):
+
+```
+if this.bgp.extended_communities.contains(rt(65002:1)):
+    this.bgp.extended_communities.remove(rt(65002:1))
+    this.bgp.extended_communities.add(rt(65001:1))
+    accept
+reject
+```
+
 ### Filter by BGP role and OTC
 
 - Drop everything learned from a customer: `if this.bgp.remote_role == role.customer:` then `reject`. The neighbour is your customer when its peer-group is configured `role customer`.

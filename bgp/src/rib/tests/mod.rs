@@ -54,6 +54,8 @@ mod unicast_feed;
 mod unknown_attr;
 mod unnegotiated;
 mod vpn;
+mod vpn_attrs;
+mod vpn_label;
 
 fn prefix(s: &str) -> IpNet {
     s.parse().unwrap()
@@ -192,6 +194,7 @@ fn full_update(routes: Vec<(&str, &str)>) -> RedistributeUpdate {
         routes
             .into_iter()
             .map(|(p, gw)| nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: prefix(p),
                 gateway: addr(gw),

@@ -13,6 +13,7 @@ use super::adj_in::{
 };
 use super::flowspec_out::import_flow;
 use super::vpn_out::{copies, get_copy, vpn_family, VpnTable};
+use super::LabeledPath;
 use super::{
     apply_policy, family_index, info, ov_state, warn, Arc, BgpRib, CompiledPolicy, EvpnNlri,
     EvpnRoute, FlowspecKey, FlowspecRoute, HashMap, HashSet, IpAddr, IpNet, PolicyPeer, RibRoute,
@@ -42,6 +43,9 @@ pub(super) struct Retained {
     pub(super) flow: HashMap<IpAddr, HashMap<FlowspecKey, FlowspecRoute>>,
     /// VPN paths as received (the policy rewrites the held copy).
     pub(super) vpn: HashMap<IpAddr, VpnTable>,
+    /// Labeled-unicast paths as received: the pre-policy BMP dump only, a
+    /// re-evaluation does not read them (`begin_pass`).
+    pub(super) labeled: HashMap<IpAddr, HashMap<IpNet, LabeledPath>>,
     /// VPN Flowspec rules as received (#1085).
     pub(super) vpn_flow: HashMap<IpAddr, HashMap<VpnFlowCopy, FlowspecRoute>>,
 }
@@ -94,6 +98,21 @@ impl Retained {
             .then(|| self.vpn.entry(peer).or_default())
     }
 
+    pub(super) fn labeled_slot(
+        &mut self,
+        peer: IpAddr,
+    ) -> Option<&mut HashMap<IpNet, LabeledPath>> {
+        self.enabled
+            .contains(&peer)
+            .then(|| self.labeled.entry(peer).or_default())
+    }
+
+    pub(super) fn take_labeled(&mut self, peer: IpAddr, prefix: IpNet) {
+        if let Some(t) = self.labeled.get_mut(&peer) {
+            t.remove(&prefix);
+        }
+    }
+
     pub(super) fn take_evpn(&mut self, peer: IpAddr, k: &EvpnNlri) {
         if let Some(t) = self.evpn.get_mut(&peer) {
             t.remove(k);
@@ -141,6 +160,7 @@ impl Retained {
         self.flow.remove(&peer);
         self.vpn.remove(&peer);
         self.vpn_flow.remove(&peer);
+        self.labeled.remove(&peer);
         self.enabled.remove(&peer);
         self.awaiting_eorr.retain(|(p, _)| *p != peer);
     }
@@ -311,6 +331,7 @@ impl BgpRib {
             + n(self.retained.flow.get(&peer).map(HashMap::len))
             + n(self.retained.vpn.get(&peer).map(|t| copies(t).count()))
             + n(self.retained.vpn_flow.get(&peer).map(HashMap::len))
+            + n(self.retained.labeled.get(&peer).map(HashMap::len))
     }
 
     /// Prefixes received from `peer` before import policy, `[ipv4, ipv6,
@@ -457,8 +478,8 @@ impl BgpRib {
             .into_iter()
             .flat_map(|o| o.negotiated_afs.iter())
             .filter(|f| {
-                // ponytail: soft-reconfiguration inbound keeps no pre-policy
-                // copy of SAFI 4 routes; the upgrade is a `Retained.labeled` map.
+                // ponytail: soft-reconfiguration inbound does not re-evaluate
+                // SAFI 4 routes; the upgrade is a pass over `Retained.labeled`.
                 !matches!(
                     **f,
                     AddressFamily::RtConstraint

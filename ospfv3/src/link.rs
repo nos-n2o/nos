@@ -6212,6 +6212,7 @@ pub(crate) mod tests {
         m.originate_all(id(1)).await;
         m.apply_redistribute_update(RedistributeUpdate::Full(vec![
             nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: "2001:db8:ffff::/48".parse::<Ipv6Net>().unwrap().into(),
                 gateway: "fe80::9".parse().unwrap(),
@@ -7341,6 +7342,7 @@ pub(crate) mod tests {
             }
         };
         let route = |tag| RedistributedRoute {
+            attrs: None,
             prefix: prefix.into(),
             gateway: Ipv6Addr::UNSPECIFIED.into(),
             tag,
@@ -7643,6 +7645,7 @@ pub(crate) mod tests {
         manager
             .apply_redistribute_update(RedistributeUpdate::Full(vec![
                 nos_proto::RedistributedRoute {
+                    attrs: None,
                     tag: None,
                     prefix: IpNet::V6("2001:db8:e::/48".parse().unwrap()),
                     gateway: "2001:db8::99".parse().unwrap(),
@@ -9096,12 +9099,14 @@ pub(crate) mod tests {
         .await;
         c.apply_redistribute_update(RedistributeUpdate::Full(vec![
             nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: IpNet::V6(external),
                 gateway: "2001:db8:2::99".parse().unwrap(),
             },
             // OSPFv3 routes IPv6 only.
             nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: "192.0.2.0/24".parse().unwrap(),
                 gateway: "10.0.0.1".parse().unwrap(),
@@ -9455,6 +9460,7 @@ pub(crate) mod tests {
                 routes
                     .into_iter()
                     .map(|p| nos_proto::RedistributedRoute {
+                        attrs: None,
                         tag: None,
                         prefix: IpNet::V6(p),
                         gateway: "2001:db8:2::99".parse().unwrap(),
@@ -9555,6 +9561,7 @@ pub(crate) mod tests {
         let external: Ipv6Net = "2001:db8:e::/48".parse().unwrap();
         let default = Ipv6Net::default();
         let ext_update = RedistributeUpdate::Full(vec![nos_proto::RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: IpNet::V6(external),
             gateway: "2001:db8:1::99".parse().unwrap(),
@@ -9651,6 +9658,7 @@ pub(crate) mod tests {
         .await;
         a.apply_redistribute_update(RedistributeUpdate::Full(vec![
             nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: IpNet::V6(external),
                 gateway: "2001:db8:1::99".parse().unwrap(),

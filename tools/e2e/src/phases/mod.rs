@@ -21,6 +21,7 @@ mod evpn_reflector;
 mod evpn_srl;
 mod frr;
 mod gnmi;
+mod inter_as;
 mod isis_ext_frr;
 mod isis_flex_frr;
 mod isis_frr;
@@ -273,6 +274,8 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "pim-ssm" => multicast_pim::pim_ssm(w).await,
         "pim-sm" => multicast_pim::pim_sm(w).await,
         "pim-bsr" => multicast_pim::pim_bsr(w).await,
+        "inter-as-frr" => inter_as::inter_as_frr(w).await,
+        "vpn-ce-bgp" => inter_as::vpn_ce_bgp(w).await,
         "bgp-ls" => bgp_ls::bgp_ls(w).await,
         "bgp-ls-reflect" => bgp_ls::bgp_ls_reflect(w).await,
         "isis-mt-frr" => isis_ext_frr::isis_mt_frr(w).await,
@@ -745,6 +748,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "aaa-freeradius",
             "aaa-tacplus",
             "ntp-chrony",
+            "inter-as-frr",
+            "vpn-ce-bgp",
         ],
         // IS-IS against FRR (#1965): a LAN circuit, then a point-to-point one
         // (`isis-frr-holdtimer` reuses its FRR and veth).
@@ -1046,6 +1051,8 @@ pub const ALL: &[&str] = &[
     "aaa-freeradius",
     "aaa-tacplus",
     "ntp-chrony",
+    "inter-as-frr",
+    "vpn-ce-bgp",
     "isis-frr-lan",
     "isis-frr-p2p",
     "isis-frr-holdtimer",

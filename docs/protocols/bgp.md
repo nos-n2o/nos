@@ -415,7 +415,8 @@ Configure a PE:
 
 What is exported:
 
-- Every best route of the table: connected, static, OSPF and routes from CEs over the table's own BGP instance. Not exported: routes imported from VPN (no loops between PEs) and EVPN routes. New best routes from the table's own BGP or OSPF go out at the next resync of the table, within 10s.
+- Every best route of the table: connected, static, OSPF and routes from CEs over the table's own BGP instance. Not exported: routes imported from VPN (no loops between PEs) and EVPN routes. A new best route from the table's own BGP goes out at once, one from OSPF at the next resync of the table, within 10s.
+- A route that a CE sent over BGP keeps its AS path, origin, MED and communities; its Route Targets are removed (a CE must not choose the VRFs its route enters).
 - Each carries the RD, the export Route Targets, the Site of Origin if set, and the VRF's label. The next hop is the session's own address toward iBGP and eBGP peers alike; a VPNv6 route over an IPv4 session carries it IPv4-mapped (RFC 4659 section 3.2.1).
 - A lost route is withdrawn; removing `vpn` (or its `bgp-instance`) withdraws all of them.
 
@@ -429,12 +430,14 @@ What is imported:
 Site of Origin (RFC 4364 section 7):
 
 - `set routing-table red vpn site-of-origin 65001:77` marks the table's CE site: the value is attached to every route the table exports, and a received route that already carries it is not imported into this table, so a route never returns to the site it came from. Another table's SoO does not block, which keeps multi-site and hub-and-spoke designs possible.
-- One SoO per table, enforced at VRF import only. A VRF-scoped BGP instance advertises only its own paths and redistributed statics today, so the import is the one place a route could loop back to a CE.
+- The value of a table counts at VRF import only. When a table has CEs at several sites, or a site has two PEs, set `site-of-origin` on the peer-group of the CE: see [Connect a CE to two PEs](#connect-a-ce-to-two-pes-over-bgp).
 - A skipped route is logged: `vpn route skipped by site of origin table=red rd=65001:4 prefix=10.30.0.0/24 soo=65001:77`. `show bgp vpnv4` ends such a line with `soo <value>`; REST has `site_of_origin`.
+
+To send the imported routes to a CE over BGP, see [Connect a CE to two PEs](#connect-a-ce-to-two-pes-over-bgp).
 
 Look at it:
 
-- `show bgp vpnv4` (or `vpnv6`): one line per received path with `>` on the best one, RD, prefix, label, next hop, peer and Route Targets; `show bgp vpnv4 rd 65001:1` keeps one RD. Over REST: `GET /v1/bgp/vpnv4`, `GET /v1/bgp/vpnv4?rd=65001:1` (an invalid RD is `400`).
+- `show bgp vpnv4` (or `vpnv6`): one line per received path with `>` on the best one, RD, prefix, label, next hop, peer and Route Targets; `local-label <n>` is the label this router gave the route (`vpn-next-hop-self`); `show bgp vpnv4 rd 65001:1` keeps one RD. Over REST: `GET /v1/bgp/vpnv4`, `GET /v1/bgp/vpnv4?rd=65001:1` (an invalid RD is `400`).
 - `show route red`: an imported route shows `via <gateway> pe <pe> rd <rd> label <n> [vpn]`. Over REST: `GET /v1/routes/red`, a candidate with `"source":"Vpn"` and, one entry per gateway, `mpls_labels` (each a label stack) and `vpn` (`pe_next_hop`, `rd`).
 - On the host: `ip -f mpls route` and `ip route show vrf <vrf device>` (and `ip -6 route show vrf <vrf device>`).
 
@@ -442,7 +445,7 @@ Use it as a route reflector:
 
 - Every path is held whatever its Route Targets (they only decide VRF import), so a reflector needs no VRF and no label.
 - Different RDs never compete: `10.0.0.0/24` under `65001:1` and under `65001:2` are two routes, each reflected.
-- Reflection follows the unicast rules (iBGP split horizon, route-reflector clients, eBGP prepend). The label, RD and next hop go out unchanged, even toward eBGP or with `next-hop self`: a new next hop would need a label of its own.
+- Reflection follows the unicast rules (iBGP split horizon, route-reflector clients, eBGP prepend). The label, RD and next hop go out unchanged, even toward eBGP or with `next-hop self`. Set `vpn-next-hop-self` to send this router as next hop, with a label of its own: see [Connect two ASes](#connect-two-ases-option-b).
 - `maximum-prefix vpnv4|vpnv6` limits each family. Graceful restart and route refresh (including enhanced refresh) cover both families.
 
 Steer routes with policy:
@@ -479,9 +482,102 @@ Constrain VPN distribution with RT-Constraint (RFC 4684):
 
 Limits:
 
-- One VPN label per route (no label stacks, so no LDP or segment-routing transport).
-- No inter-AS options (RFC 4364 section 10), no carrier's carrier, no per-prefix labels, one Site of Origin per table (not per CE).
+- A PE gives one VPN label per VRF, not one per prefix. No LDP.
+- No carrier's carrier (#2074).
+- `redistribute from vpn` goes to BGP only. OSPF as PE-CE protocol does not get the imported routes (it needs the loop protection of RFC 4577).
 - Load-balancing a VPN route over several PEs: see [Multipath](#multipath).
+
+### Connect two ASes, option B
+
+Option B (RFC 4364 section 10 b): the border routers exchange VPN routes over eBGP. Each border router puts itself as next hop and swaps the VPN label. The ASes need no route to each other's PEs.
+
+The example is border router c of AS 65001. Its neighbour in AS 65002 is 192.0.2.2 on `eth1`, and its own PEs use the peer-group `pes` of instance `r1`.
+
+1. Accept MPLS on the links: `set interface eth1 mpls input`, and the same on each core link.
+2. Write a policy that permits only the Route Targets that both ASes agreed on. An unset policy denies everything.
+
+   ```
+   if this.bgp.extended_communities.contains(rt(65000:1)):
+       accept
+   reject
+   ```
+
+3. Configure the eBGP group and set the option on the iBGP group too, so that the PEs get c as next hop:
+
+   ```
+   edit bgp instance r1
+   set peer-group border remote-as 65002
+   set peer-group border address-family vpnv4
+   set peer-group border vpn-next-hop-self
+   set peer-group border import-policy agreed-rts
+   set peer-group border export-policy agreed-rts
+   set peer-group border maximum-prefix vpnv4 limit 10000
+   set peer 192.0.2.2 peer-group border
+   set peer-group pes vpn-next-hop-self
+   ```
+
+4. Commit, then check `show bgp vpnv4`: each route that c sends has a `local-label`. In the container, `ip -f mpls route` lists the swap entry of that label.
+
+Over REST: `PUT …/bgp-instance/r1/peer-group/border/vpn-next-hop-self` with body `true`.
+
+How it behaves:
+
+- One label for each pair of received next hop and received label, from 100000 up. Labels stay the same over a restart of `nos-bgpd` or `nos-ribd`.
+- A route goes out only after the kernel has its swap entry. When the next hop is not reachable, the next best path is used, else the route is withdrawn.
+- A label that no route uses any more stays valid for 60 s, because the neighbour can still send to it.
+- To use other Route Targets on each side, change them in the import or export policy ([example](routing-policy.md#steer-vpn-imports-with-route-targets)).
+- On a route reflector, `vpn-next-hop-self` puts the reflector in the forwarding path. Without the option the reflector stays out of it.
+- A route with an SRv6 SID is not sent with this option, because the SID belongs to the other PE (event `vpn-route-withheld-srv6-next-hop-self`). A route whose VPN label is implicit null is not sent either.
+- After a restart, NOS adds the MPLS entries of the routes it gets at once and removes nothing. The old entries, and the labels that a peer may use, stay until each configured labeled or VPN peer has sent its routes: at most 30 s for a peer with no session, and at most 120 s in all. Only then NOS removes the entries that are not used any more.
+
+Accepted labels on the link to the other AS:
+
+- NOS accepts from a directly connected eBGP peer only the labels it gave to that peer (RFC 4364 section 10 b). It drops every other MPLS packet on that link. This needs no configuration and you cannot switch it off. It applies to labeled unicast too.
+- The filter stays when a daemon crashes or the link goes down. It goes when you remove the peer or its last labeled or VPN family, and when NOS stops in order (a stop of the router, the removal of the routing table). After that the link accepts any label again if `mpls input` stays on: remove `mpls input` too if the neighbour is not trusted.
+- If the filter cannot be installed, no label is sent to the peer.
+- **The link drops segment-routing labels too. Do not run a segment-routing IGP on a link to an eBGP peer that gets labels.**
+- iBGP, confederation and multihop peers have no such filter. Set `mpls input` only on links that you trust.
+- To see the filters in the container: `tc -s filter show dev eth1 ingress` (preference 98 permits, 99 drops).
+
+### Connect two ASes, option C
+
+Option C (RFC 4364 section 10 c): the PEs, or the route reflectors, of the two ASes exchange VPN routes directly over multihop eBGP. The border routers carry no VPN route; they only give a label for the loopback of each PE, with [labeled unicast](#labeled-unicast-rfc-8277). A packet carries three labels.
+
+1. On each PE, announce its own loopback in labeled unicast to the border router: enable `ipv4-labeled-unicast` on the iBGP group and [redistribute the connected routes](routing-tables.md#redistribute-static-routes-into-bgp-ospf-or-ospfv3) with a policy that permits the loopback only.
+2. On each border router, enable `ipv4-labeled-unicast` toward the PEs (with `next-hop self`) and toward the other AS. Permit only the PE loopbacks in the policies.
+3. Between the PEs, configure an eBGP group with the family `vpnv4` and `source-address` set to the loopback. Do not set `max-hops`: it would refuse a peer that is some hops away.
+4. Between route reflectors do the same. A reflector sends the received next hop and label unchanged. Do not set `vpn-next-hop-self` there.
+5. Check on a PE: `show route red` lists the route with three labels.
+
+- The PE resolves a VPN next hop through the IGP, or through a labeled unicast route whose own next hop is in the IGP. An ordinary BGP route without a label does not count.
+- Announce the loopback from the PE itself. When a border router takes it from the IGP and sends it in labeled unicast, the label is implicit null: that is correct for IP traffic, but it loses the VPN label below it.
+- Do not redistribute the remote loopbacks into your IGP: they would have no label there.
+- A route with an SRv6 SID crosses unchanged. The other AS needs an IPv6 route to the locator; an ordinary BGP route is enough.
+- Three labels are 12 bytes: see [MTU](interfaces.md#accept-mpls-packets-on-a-link).
+
+### Connect a CE to two PEs over BGP
+
+A PE sends the routes of the other sites to a CE over BGP, and does not send a site its own routes (RFC 4364 sections 7 and 8). Do this on both PEs. The CE is 10.1.0.2, AS 65010, in the routing table `red` with the instance `red-bgp`.
+
+```
+edit bgp instance red-bgp
+set peer-group site1 remote-as 65010
+set peer-group site1 address-family ipv4
+set peer-group site1 import-policy accept-all
+set peer-group site1 export-policy accept-all
+set peer-group site1 site-of-origin 65000:77
+set peer 10.1.0.2 peer-group site1
+top
+set routing-table red redistribute bgp from vpn
+```
+
+- `redistribute bgp from vpn` sends the imported VPN routes to the CEs of the table, with the AS path, origin and communities of the remote site. It takes the one rule that a table has for `bgp`.
+- `site-of-origin` is attached to each route from the CE, in place of the value of the table. A route with this value is never sent to the peers of the group (event `advertisement-suppressed-by-site-of-origin`). Other CEs of the table get it.
+- Use one peer-group, with its own value, for each site. Use the same value on every PE of that site.
+- You need `site-of-origin` when all sites have the same AS number: `as-override` or `allowas-in` then stop the AS-path check that would find the loop.
+- The route of the local CE wins over the same route from the VPN: it counts as learned over iBGP.
+- LOCAL_PREF does not cross the VPN. Neither do unknown attributes.
+- `nos-provision` has `--vpn-next-hop-self` and `--site-of-origin <value>`.
 
 ### Flowspec (RFC 8955, RFC 8956)
 
@@ -1031,14 +1127,14 @@ Labeled unicast carries an MPLS label with each IPv4 or IPv6 route (SAFI 4), for
 - What this router sends:
   - its own routes (redistributed, connected) with implicit null (label 3);
   - a received route with the next hop unchanged (iBGP default) with the received label;
-  - a received route with next-hop-self (eBGP default, or `next-hop self`) with a label of its own. `nos-ribd` allocates it (from 100000, one per prefix, kept across restarts) and installs an MPLS entry that swaps it to the received label (pops it for label 3). The route is sent only once the label is known.
+  - a received route with next-hop-self (eBGP default, or `next-hop self`) with a label of its own. `nos-ribd` allocates it (from 100000, one per prefix, kept across restarts) and installs an MPLS entry that swaps it to the received label (pops it for label 3). The route is sent only once the MPLS entry is in the kernel.
 - One label per route: a route with a label stack is malformed (the Multiple Labels capability is not supported).
 - A next hop that is not adjacent (a remote loopback) is installed via the IGP neighbour toward it, with the cover's labels (segment routing) and then the received label. Over a cover without labels (a static route, a plain OSPF route) only the received label is pushed: this works only when the IGP neighbour is the router that owns the label; a transit router drops the traffic. `nos-ribd` logs `labeled next hop resolved through a cover without labels` once per next hop.
-- A restart of `nos-bgpd` keeps the MPLS swap entries, graceful restart or not: when `nos-ribd` still holds BGP routes or MPLS entries of the previous process, the first MPLS push waits for the End-of-RIB of every configured labeled peer and family, at most 120 s. A first start does not wait. NOS sends End-of-RIB for the labeled families on every session (RFC 4724 section 2).
+- A restart of `nos-bgpd` keeps the MPLS swap entries, graceful restart or not: when `nos-ribd` still holds BGP routes or MPLS entries of the previous process, it adds or updates entries at once, with the same labels, and removes none. It removes the unused ones after the End-of-RIB of every configured labeled peer and family (30 s for a peer without a session), at most 120 s after the restart. Our own routes and our own End-of-RIB of these families do not wait for that. A first start does not wait. NOS sends End-of-RIB for the labeled families on every session (RFC 4724 section 2).
 - `maximum-prefix` (`ipv4-labeled`, `ipv6-labeled`) counts the labeled routes held from the peer, and a malformed UPDATE (RFC 7606 treat-as-withdraw) withdraws its labeled routes too.
 - `show bgp ipv4 labeled-unicast` / `show bgp ipv6 labeled-unicast` (REST `GET /v1/bgp/ipv4-labeled-unicast`, `/v1/bgp/ipv6-labeled-unicast`): one line per received path with its label, next hop, peer and the best-path mark.
-- Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `labeled unicast: labels allocated`, `labeled unicast: ilm set pushed`.
-- Set `mpls input` only on links to trusted routers: see [Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link).
+- Log lines: `labeled route learned`, `labeled route withdrawn`, `labeled route advertised`, `bgp labels allocated`, `bgp labels: ilm set pushed`.
+- From a directly connected eBGP peer, NOS accepts only the labels it gave to that peer, and drops every other MPLS packet on the link, segment-routing labels too: do not run a segment-routing IGP on that link. See [option B](#connect-two-ases-option-b). On other links, set `mpls input` only toward trusted routers: [Accept MPLS packets on a link](interfaces.md#accept-mpls-packets-on-a-link).
 - Graceful restart (RFC 4724, RFC 9494, #2063): the labeled families are listed in our capability like the others. When the peer lists a labeled family too, its labeled routes of that family stay as stale across a session end, with their label, so the kernel push and the MPLS swap entry stay. A re-announcement or a withdrawal clears the mark; End-of-RIB, the restart timer, a Hard Reset or an RFC 7313 end marker purge the rest. Long-lived stale (`LLGR_STALE`, `NO_LLGR`) works as for unicast. While a restarting `nos-bgpd` defers route selection it pushes no MPLS entries; when the deferral ends it pushes the whole set. Not supported: soft reconfiguration inbound and ADD-PATH for the labeled families.
 - IPv6 over an IPv4 session (6PE, RFC 4798, RFC 8277, #2063): an IPv6 labeled route carries an IPv4-mapped next hop on an IPv4 session. It is installed as `encap mpls <labels>` over the IPv4-mapped gateway, and the MPLS data plane runs over the IPv4 IGP (the kernel resolves the IPv4 neighbour). Re-advertised next-hop-self, it carries our IPv4 session address and a label of ours. A mapped next hop on an IPv6 session is invalid. Only an unlabelled IPv6 route over an IPv4 next hop stays uninstalled (#623).
 
@@ -1158,7 +1254,7 @@ RT-Constraint routes are not exported (post-policy and dump).
 - Route Monitoring: `set bmp-station col1 monitor post-policy|pre-policy|both` (default `both`). A change restarts that station and re-sends everything. Which peers: all peers of the instance.
   - Post-policy (L flag set): the Adj-RIB-In as the import policy left it. A re-announcement identical to the stored route sends nothing; a route the policy rejects never appears.
   - Pre-policy (L flag clear): each UPDATE exactly as the peer sent it (re-encoded, every family including RT-Constraint), so rejected and looped routes show up.
-  - On connect, per peer and stream: the stored routes, one UPDATE per path, then an End-of-RIB per negotiated family (IPv4/IPv6 unicast, L2VPN EVPN, IPv4/IPv6 Flowspec, VPNv4/VPNv6). The pre-policy dump comes from the retained routes of `soft-reconfiguration inbound` (for EVPN the held routes plus the rejected ones); without that flag on the peer-group it is skipped (the router logs `bmp pre-policy dump skipped`, the pre-policy End-of-RIB is still sent) and the collector only learns pre-policy changes from then on. Enable the flag for a complete pre-policy table.
+  - On connect, per peer and stream: the stored routes, one UPDATE per path, then an End-of-RIB per negotiated family (IPv4/IPv6 unicast, L2VPN EVPN, IPv4/IPv6 Flowspec, VPNv4/VPNv6, IPv4/IPv6 labeled unicast). The pre-policy dump comes from the retained routes of `soft-reconfiguration inbound` (for EVPN the held routes plus the rejected ones); without that flag on the peer-group it is skipped (the router logs `bmp pre-policy dump skipped`, the pre-policy End-of-RIB is still sent) and the collector only learns pre-policy changes from then on. Enable the flag for a complete pre-policy table.
   - EVPN, Flowspec and VPN routes are rebuilt from the stored route. EVPN keeps neither `ORIGIN` nor `AS_PATH`, so its PDU says IGP with an empty path; the VPN codec writes the first label of a stack only.
   - A peer's own End-of-RIB is forwarded on both streams, so a session that comes up after the collector connected gets its markers.
   - PDUs are re-encoded with 4-byte `AS_PATH` (A flag always 0, no `AS4_PATH`); unknown attributes and the RFC 8097 community are not reproduced. A withdraw carries the L flag of the stream it belongs to.
@@ -1650,6 +1746,8 @@ Created with `edit bgp instance <i> peer-group <g>` (or `edit peer-group <g>` in
 | shutdown | `… shutdown [<message>]` / `set shutdown [<message>]`; `delete shutdown` | `…/shutdown`, `{"message":"…"}` or `{"message":null}` or `null` | message up to 255 bytes; default: not shut | message ≤ 255 bytes | Closes and keeps closed every session of the group | `show bgp summary` (`Status` `AdminShutdown`) |
 | maximum-prefix | `… maximum-prefix ipv4\|ipv6\|l2vpn-evpn\|ipv4-flowspec\|ipv6-flowspec\|vpnv4\|vpnv6\|link-state\|ipv4-sr-policy\|ipv6-sr-policy limit <n> [warning-only] [restart-interval <s>]` / `set maximum-prefix …`; `delete maximum-prefix <family>` | `…/maximum-prefix/<family>`, `{"limit":1000,"warning_only":false,"restart_interval":0}` or `null` | limit 0 (uncapped) to 4294967295; default: no limit; restart-interval 0 (stay down) | the family must be in address-family | Closes the session with Cease subcode 1 when a peer sends more prefixes | `show bgp summary` (`Status` `MaxPrefix`, `PfxRcd`) |
 | link-state-receive | `… link-state-receive` / `set link-state-receive`; `delete link-state-receive` | `…/link-state-receive`, boolean | default `false` | needs the `link-state` family | Stores the BGP-LS objects that these peers send; a change restarts the sessions of the peer-group | `show bgp link-state` |
+| vpn-next-hop-self | `… vpn-next-hop-self` / `set vpn-next-hop-self`; `delete vpn-next-hop-self` | `…/vpn-next-hop-self`, boolean | default `false` | needs the `vpnv4` or `vpnv6` family; not with route-server-client | Sends VPN routes with this router as next hop and a label of its own, see [option B](#connect-two-ases-option-b); a change restarts the sessions of the peer-group | `show bgp vpnv4` (`local-label`) |
+| site-of-origin | `… site-of-origin <soo>` / `set site-of-origin <soo>`; `delete site-of-origin` | `…/site-of-origin`, `"65000:77"` or `null` | `asn:nn` or `a.b.c.d:nn`; default: none | well-formed | Marks the routes of a CE site and never sends them back to it, see [Connect a CE to two PEs](#connect-a-ce-to-two-pes-over-bgp); a change restarts the sessions of the peer-group | `show bgp vpnv4` (`soo`) |
 
 `show config` and `show this` end each peer-group line with its `import-policy` and `export-policy` (`default (deny-all)` when unset). Over REST, `GET …/peer-group/<g>/import-policy`.
 

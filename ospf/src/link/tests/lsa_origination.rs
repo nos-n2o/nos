@@ -793,6 +793,7 @@ async fn redistribute_stamp_becomes_the_external_route_tag() {
         e.external_route_tag
     };
     let route = |tag| RedistributedRoute {
+        attrs: None,
         prefix: prefix.into(),
         gateway: Ipv4Addr::UNSPECIFIED.into(),
         tag,
@@ -2731,6 +2732,7 @@ async fn instance_summary_reports_role_areas_and_spf() {
     manager
         .apply_redistribute_update(RedistributeUpdate::Full(vec![
             nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: "198.51.100.0/24".parse::<Ipv4Net>().unwrap().into(),
                 gateway: "10.9.9.9".parse().unwrap(),

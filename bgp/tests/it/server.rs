@@ -211,6 +211,7 @@ async fn routes_are_paged_over_a_connection_and_the_old_query_is_an_error() {
     use nos_proto::{BgpRouteCursor, RedistributedRoute};
     let (_tmp, path, _server) = start();
     let route = |n: u8| RedistributedRoute {
+        attrs: None,
         tag: None,
         prefix: format!("10.{n}.0.0/16").parse().unwrap(),
         gateway: "192.0.2.1".parse().unwrap(),
@@ -409,6 +410,7 @@ async fn redistribution_past_max_frame_is_staged_until_the_closing_full() {
     let v6 = |i: u32| std::net::Ipv6Addr::from((0x2001_0db8_u128 << 96) | (u128::from(i) << 16));
     let all: Vec<RedistributedRoute> = (0..N)
         .map(|i| RedistributedRoute {
+            attrs: None,
             tag: None,
             prefix: nos_proto::IpNet::new(v6(i).into(), 112).unwrap(),
             gateway: v6(N + 1).into(),
@@ -478,6 +480,7 @@ async fn vpn_export_past_max_frame_is_staged_until_the_closing_full() {
     };
     let all: Vec<VpnPrefix> = (0..N)
         .map(|i| VpnPrefix {
+            attrs: None,
             srv6: None,
             rd: [0, 0, 0xfd, 0xe8, 0, 0, 0, 1],
             prefix: nos_proto::IpNet::new([10, i, 0, 0].into(), 24).unwrap(),

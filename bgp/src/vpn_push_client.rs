@@ -178,6 +178,7 @@ fn query_of(p: &VpnImportPath) -> NextHopQuery {
         colors: p.colors.clone(),
         srv6_sid: p.srv6,
         next_hop: (p.srv6.is_some() && !p.colors.is_empty()).then_some(p.pe),
+        vpn: true,
     }
 }
 
@@ -216,6 +217,8 @@ async fn run(
             let pes: Vec<NextHopQuery> = mirror.pes.keys().cloned().collect();
             if let Some(r) = resolve(&watchdog_socket, underlay, pes).await {
                 dirty.extend(mirror.resolve(r));
+            } else {
+                unconnected = true; // asked again soon: `nos-ribd` restarts
             }
             let mut updates = mirror.rebuild(&dirty);
             conns.retain(|t, c| mirror.sent.contains_key(t) && !c.reader.closed());
@@ -422,6 +425,7 @@ fn build_route(
             .any(|p| (p.hop.gateway, &p.hop.labels) == (b.gateway, &b.labels))
     };
     Some(VpnRoute {
+        attrs: imp.attrs.clone(),
         prefix,
         backup: backups.into_iter().find(|b| !used(b)),
         // Every PE that resolves is behind a policy that drops.
@@ -546,6 +550,14 @@ mod tests {
     use crate::rib::{VpnImportPath, VpnImports};
     use nos_proto::RouteSourceKind;
 
+    /// The query of a plain PE next hop.
+    fn pe(s: &str) -> NextHopQuery {
+        NextHopQuery {
+            vpn: true,
+            ..ip(s).into()
+        }
+    }
+
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
     }
@@ -579,7 +591,7 @@ mod tests {
         gold.colors = vec![color];
         let q = NextHopQuery {
             colors: vec![color],
-            ..ip("192.0.2.1").into()
+            ..pe("192.0.2.1")
         };
         let mut steered = answer(vec![
             hop("10.0.0.3", 5, &[16103, 16104]),
@@ -588,12 +600,9 @@ mod tests {
         steered.backup = Some(hop("10.0.0.1", 3, &[16004]));
         steered.sr_policy = Some("GOLD".into());
         let plain = answer(vec![hop("10.0.0.2", 4, &[16005])]);
-        let mut r: Resolved = [
-            (q.clone(), steered),
-            (ip("192.0.2.2").into(), plain.clone()),
-        ]
-        .into();
+        let mut r: Resolved = [(q.clone(), steered), (pe("192.0.2.2"), plain.clone())].into();
         let imp = VpnImport {
+            attrs: None,
             paths: vec![gold, path("192.0.2.2", 200)],
         };
         let p: IpNet = "10.1.0.0/24".parse().unwrap();
@@ -622,7 +631,7 @@ mod tests {
         r.insert(q, dropped.clone());
         let route = build_route("red", p, &imp, &r).unwrap();
         assert_eq!((route.paths.len(), route.discard), (1, false));
-        r.insert(ip("192.0.2.2").into(), dropped);
+        r.insert(pe("192.0.2.2"), dropped);
         let route = build_route("red", p, &imp, &r).unwrap();
         assert!(route.paths.is_empty() && route.discard);
     }
@@ -642,7 +651,10 @@ mod tests {
         srv6.colors.clear();
         let segments = nos_proto::srv6_labels(&["fc00:0:2:3:e064::".parse().unwrap()]);
         let r: Resolved = [(q, answer(vec![hop("fe80::1", 3, &segments)]))].into();
-        let imp = VpnImport { paths: vec![srv6] };
+        let imp = VpnImport {
+            attrs: None,
+            paths: vec![srv6],
+        };
         let route = build_route("red", "10.1.0.0/24".parse().unwrap(), &imp, &r).unwrap();
         assert_eq!(route.paths[0].hop.labels, segments);
     }
@@ -653,7 +665,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(8);
         let mut f = Following(rx);
         let mut pes: HashMap<NextHopQuery, HashSet<IpNet>> =
-            [(ip("192.0.2.1").into(), HashSet::new())].into();
+            [(pe("192.0.2.1"), HashSet::new())].into();
         let wait = Duration::from_secs(5);
         let net = |s: &str| vec![s.parse::<IpNet>().unwrap()];
         tx.send(net("10.0.0.0/24")).await.unwrap();
@@ -685,17 +697,18 @@ mod tests {
     fn multi(paths: Vec<VpnImportPath>) -> VpnImports {
         [(
             "red".to_string(),
-            [("10.1.0.0/24".parse().unwrap(), VpnImport { paths })].into(),
+            [(
+                "10.1.0.0/24".parse().unwrap(),
+                VpnImport { attrs: None, paths },
+            )]
+            .into(),
         )]
         .into()
     }
 
     fn resolved2() -> Resolved {
         let mut r = resolved("10.0.0.1");
-        r.insert(
-            ip("192.0.2.2").into(),
-            answer(vec![hop("10.0.0.2", 4, &[])]),
-        );
+        r.insert(pe("192.0.2.2"), answer(vec![hop("10.0.0.2", 4, &[])]));
         r
     }
 
@@ -731,6 +744,7 @@ mod tests {
 
     fn imports(label: u32) -> VpnImports {
         let imp = |pe: &str| VpnImport {
+            attrs: None,
             paths: vec![path(pe, label)],
         };
         [
@@ -748,7 +762,7 @@ mod tests {
     }
 
     fn resolved(gw: &str) -> Resolved {
-        [(ip("192.0.2.1").into(), answer(vec![hop(gw, 3, &[])]))].into()
+        [(pe("192.0.2.1"), answer(vec![hop(gw, 3, &[])]))].into()
     }
 
     #[test]
@@ -852,6 +866,7 @@ mod tests {
     async fn a_snapshot_over_the_frame_budget_goes_as_parts_then_a_full() {
         let routes: Vec<VpnRoute> = (0..20_000u32)
             .map(|i| VpnRoute {
+                attrs: None,
                 backup: None,
                 discard: false,
                 sr_policy: vec![],
@@ -890,10 +905,7 @@ mod tests {
             resolve(tmp.path(), None, vec![]).await,
             Some(Resolved::new())
         );
-        assert_eq!(
-            resolve(tmp.path(), None, vec![ip("192.0.2.1").into()]).await,
-            None
-        );
+        assert_eq!(resolve(tmp.path(), None, vec![pe("192.0.2.1")]).await, None);
     }
 
     /// Against a fake underlay `nos-ribd` (it resolves nothing) and a fake
@@ -907,12 +919,7 @@ mod tests {
         let underlay = FakeRibd::new(&tmp.path().join("rt1.sock"), "rt1");
         watchdog.set(ServiceRef::RibTable("rt1".into()), underlay.path().into());
         assert_eq!(
-            resolve(
-                watchdog.path(),
-                Some("rt1".into()),
-                vec![ip("192.0.2.1").into()]
-            )
-            .await,
+            resolve(watchdog.path(), Some("rt1".into()), vec![pe("192.0.2.1")]).await,
             Some(Resolved::new())
         );
 
@@ -926,6 +933,7 @@ mod tests {
             import: vec![],
             export: vec![],
             soo: None,
+            redistribute: false,
         };
         sessions.set_vpn_vrfs(crate::vpn::VrfSet(vec![vrf])).await;
         let (tx, rx) = watch::channel(false);

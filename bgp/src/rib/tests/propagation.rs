@@ -869,7 +869,8 @@ fn push_snapshot_includes_peer_learned_route_with_next_hop() {
             None,
             Vec::new(),
             Vec::new(),
-            Vec::new()
+            Vec::new(),
+            None
         ))
     );
 }

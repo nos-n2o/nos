@@ -636,6 +636,24 @@ pub enum BgpPeerGroupOp {
         /// `true` stores the BGP-LS objects the peers send.
         enabled: bool,
     },
+    /// `vpn_next_hop_self` (#2072) on/off.
+    SetVpnNextHopSelf {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `true` sends VPN routes with our next hop and label.
+        enabled: bool,
+    },
+    /// Sets the Site of Origin of the peers' CE site; `None` clears it (#2072).
+    SetSiteOfOrigin {
+        /// Name of the BGP instance owning the target.
+        instance: String,
+        /// Name of the BGP peer group this op targets.
+        name: String,
+        /// `asn:nn` or `a.b.c.d:nn`, or `None` to clear it.
+        site_of_origin: Option<String>,
+    },
 }
 
 impl BgpPeerGroupOp {
@@ -738,7 +756,9 @@ impl BgpPeerGroupOp {
             | BgpPeerGroupOp::SetEvpnExportPolicy { .. }
             | BgpPeerGroupOp::ClearEvpnExportPolicy { .. }
             | BgpPeerGroupOp::SetEnforceFirstAs { .. }
-            | BgpPeerGroupOp::ClearEnforceFirstAs { .. } => self.apply_part3(config),
+            | BgpPeerGroupOp::ClearEnforceFirstAs { .. }
+            | BgpPeerGroupOp::SetVpnNextHopSelf { .. }
+            | BgpPeerGroupOp::SetSiteOfOrigin { .. } => self.apply_part3(config),
             BgpPeerGroupOp::SetAspaRejectInvalid {
                 instance,
                 name,
@@ -843,6 +863,8 @@ impl BgpPeerGroupOp {
                         orf_send: None,
                         aspa_reject_invalid: false,
                         link_state_receive: false,
+                        vpn_next_hop_self: false,
+                        site_of_origin: None,
                         add_path: None,
                         add_path_send_count: None,
                         role: None,
@@ -1150,6 +1172,24 @@ impl BgpPeerGroupOp {
     #[allow(clippy::too_many_lines, reason = "one arm per op")]
     fn apply_part3(&self, config: &mut Config) -> Result<(), OpError> {
         match self {
+            BgpPeerGroupOp::SetVpnNextHopSelf {
+                instance,
+                name,
+                enabled,
+            } => {
+                find_group_mut(config, instance, name)?.vpn_next_hop_self = *enabled;
+                Ok(())
+            }
+            BgpPeerGroupOp::SetSiteOfOrigin {
+                instance,
+                name,
+                site_of_origin,
+            } => {
+                find_group_mut(config, instance, name)?
+                    .site_of_origin
+                    .clone_from(site_of_origin);
+                Ok(())
+            }
             BgpPeerGroupOp::SetMd5Auth {
                 instance,
                 name,
@@ -1442,6 +1482,8 @@ mod tests {
             orf_send: None,
             aspa_reject_invalid: false,
             link_state_receive: false,
+            vpn_next_hop_self: false,
+            site_of_origin: None,
             add_path: None,
             add_path_send_count: None,
             role: None,
@@ -1530,6 +1572,29 @@ mod tests {
             let g = &cfg.bgp_instances[0].peer_groups[0];
             assert_eq!(g.aspa_reject_invalid, enabled);
             assert_eq!(g.link_state_receive, enabled);
+        }
+    }
+
+    #[test]
+    fn set_vpn_next_hop_self_and_site_of_origin() {
+        let mut cfg = config_with(vec![instance("r1", vec![group("pg1", 65001)])]);
+        for (enabled, soo) in [(true, Some("65001:7".to_string())), (false, None)] {
+            BgpPeerGroupOp::SetVpnNextHopSelf {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                enabled,
+            }
+            .apply(&mut cfg)
+            .unwrap();
+            BgpPeerGroupOp::SetSiteOfOrigin {
+                instance: "r1".into(),
+                name: "pg1".into(),
+                site_of_origin: soo.clone(),
+            }
+            .apply(&mut cfg)
+            .unwrap();
+            let g = &cfg.bgp_instances[0].peer_groups[0];
+            assert_eq!((g.vpn_next_hop_self, &g.site_of_origin), (enabled, &soo));
         }
     }
 

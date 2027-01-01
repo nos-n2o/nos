@@ -30,6 +30,8 @@ type Held<'a> = (IpAddr, u32, &'a VpnRoute);
 pub struct VpnImport {
     /// Never empty, sorted by (PE, labels).
     pub paths: Vec<VpnImportPath>,
+    /// The best path's attributes, for a VRF with `redistribute from vpn`.
+    pub attrs: Option<Box<nos_proto::VpnAttrs>>,
 }
 
 /// One next hop of an imported route.
@@ -83,7 +85,7 @@ impl BgpRib {
     /// This instance's (underlay) routing table, where PE next hops resolve,
     /// and what each VRF imports; `None` while deferring (graceful restart:
     /// the VRFs keep what they hold). A path whose PE is unfeasible
-    /// (`next_hop_feasible`) is no candidate.
+    /// (`vpn_path_feasible`) is no candidate.
     pub fn vpn_import_snapshot(&self) -> (Option<String>, Option<VpnImports>) {
         if self.deferring() {
             return (None, None);
@@ -109,9 +111,7 @@ impl BgpRib {
             .vpn_adj_rib_in
             .copies_of(prefix)
             .map(|(p, c, r)| (&c.0, (p, c.1, r)))
-            .filter(|(_, (_, _, r))| {
-                r.route.next_hop.is_some() && self.next_hop_feasible(r.route.next_hop)
-            })
+            .filter(|(_, (_, _, r))| self.vpn_path_feasible(r))
             .collect();
         let paths = held
             .iter()
@@ -119,7 +119,8 @@ impl BgpRib {
         let mut out = HashMap::new();
         for (table, routes) in self.vpn_vrfs.import_by_table(paths) {
             let cands = routes.into_iter().map(|(k, h)| (k, *h)).collect();
-            if let Some(best) = self.best_import(cands) {
+            let attrs = self.vpn_vrfs.redistributes(table);
+            if let Some(best) = self.best_import(cands, attrs) {
                 out.insert(table.to_string(), best);
             }
         }
@@ -180,7 +181,11 @@ impl BgpRib {
     /// (the input comes from `HashMap` iteration, #1133). Only an identical
     /// (PE, labels) pair is collapsed: one PE under two RDs with different
     /// labels stays two next hops.
-    fn best_import(&self, mut cands: Vec<(&VpnKey<IpNet>, Held<'_>)>) -> Option<VpnImport> {
+    fn best_import(
+        &self,
+        mut cands: Vec<(&VpnKey<IpNet>, Held<'_>)>,
+        attrs: bool,
+    ) -> Option<VpnImport> {
         let srv6 = |r: &VpnRoute| crate::vpn::srv6::decode(&r.route.unknown, &r.labels);
         // RFC 9252 section 4: an SRv6 path without a usable SID is not eligible.
         cands.retain(|(_, (_, _, r))| srv6(r).is_ok());
@@ -217,6 +222,7 @@ impl BgpRib {
             }
         }
         paths.sort_by(|a, b| (a.pe, &a.labels, a.srv6).cmp(&(b.pe, &b.labels, b.srv6)));
-        Some(VpnImport { paths })
+        let attrs = attrs.then(|| Box::new(super::decision::attrs_of(best)));
+        Some(VpnImport { paths, attrs })
     }
 }

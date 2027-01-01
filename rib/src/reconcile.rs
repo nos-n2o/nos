@@ -1,5 +1,5 @@
 use crate::driver::srv6;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::bfd_client;
 use crate::bgp_client;
-use crate::driver::{Mpls, RibDriver};
+use crate::driver::{GuardLink, Mpls, RibDriver};
 use crate::evpn::{self, L3Vni};
 use crate::evpn_client::EvpnTarget;
 use crate::interface_client;
@@ -112,6 +112,8 @@ pub enum Pending {
     Source(RouteSource),
     /// One OSPF daemon instance.
     Igp(IgpOwner),
+    /// The labels of the BGP instance (`PushBgpMpls`, #2072).
+    BgpMpls,
 }
 
 /// The OSPF and IS-IS instances the running config assigns to `table`.
@@ -135,6 +137,14 @@ fn configured_igp_owners(cfg: &Config, table: &str) -> HashSet<IgpOwner> {
     s
 }
 
+/// Whether the BGP instance of `t` gives labels of its own to a peer, so it
+/// pushes them (`PushBgpMpls`) after every start.
+fn gives_labels(cfg: &Config, t: &nos_proto::RoutingTable) -> bool {
+    cfg.bgp_instances
+        .iter()
+        .any(|i| t.bgp_instance.as_ref() == Some(&i.name) && i.gives_labels())
+}
+
 /// The producers the running config says feed `table`.
 fn configured_sources(cfg: &Config, table: &str) -> HashSet<Pending> {
     let mut s: HashSet<Pending> = configured_igp_owners(cfg, table)
@@ -150,6 +160,9 @@ fn configured_sources(cfg: &Config, table: &str) -> HashSet<Pending> {
         set(t.bgp_instance.is_some(), RouteSource::Bgp);
         set(t.evpn.bgp_instance.is_some(), RouteSource::Evpn);
         set(t.vpn.bgp_instance.is_some(), RouteSource::Vpn);
+        if gives_labels(cfg, t) {
+            s.insert(Pending::BgpMpls);
+        }
     }
     s
 }
@@ -270,11 +283,22 @@ impl KernelGate {
     }
 
     /// A startup hold runs, or may still be armed.
-    fn holding(&self) -> bool {
+    pub(crate) fn holding(&self) -> bool {
         matches!(
             &*self.hold.lock().unwrap(),
             HoldState::Undecided { .. } | HoldState::Holding(_)
         )
+    }
+
+    /// Whether the startup hold still waits for a producer that `wanted`
+    /// picks (any, before the first resync names them): the table lacks its
+    /// routes, so an answer from it would call live next hops lost.
+    pub(crate) fn awaits(&self, wanted: impl Fn(&Pending) -> bool) -> bool {
+        match &*self.hold.lock().unwrap() {
+            HoldState::Undecided { .. } => true,
+            HoldState::Holding(h) => h.pending.iter().any(wanted),
+            HoldState::Unarmed | HoldState::Done => false,
+        }
     }
 
     /// When the running startup hold ends, if one runs.
@@ -575,6 +599,9 @@ async fn resync(
                 let _ = guard.set_sr_bgp(Vec::new());
             }
             guard.sr_hold = kernel.holding();
+            guard.bgp_reserved = vpn::reserved_labels(&cfg);
+            guard.vpn_redistribute =
+                bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Vpn);
             guard.set_sr_config(
                 &cfg.routing_tables
                     .iter()
@@ -587,6 +614,7 @@ async fn resync(
             redistributable.extend(guard.connected_routes().into_iter().map(|e| (e.prefix, e)));
             let ospf = guard.ospf_routes();
             let bgp = guard.bgp_routes();
+            let vpn_routes = guard.vpn_redistributable();
             drop(guard);
 
             if let Err(e) = driver.sync_tunnel(table, remote_lfa(&cfg, table)).await {
@@ -616,7 +644,8 @@ async fn resync(
             }
             drop(gate);
             // OSPF pushes wake `run` through `KernelGate::mark_igp_pushed` (#1768).
-            let mut target = compute_redistribute_target(&cfg, table, &redistributable, &ospf);
+            let mut target =
+                compute_redistribute_target(&cfg, table, &redistributable, &ospf, vpn_routes);
             target.version = version;
             if bgp_rule(&cfg, table).is_some_and(|r| r.from == RedistributeSource::Ospf) {
                 let old = redistribute_tx.borrow();
@@ -714,7 +743,10 @@ pub(crate) async fn sr_changed(
     driver: &dyn RibDriver,
     ilm: bool,
 ) {
-    let changed = rib.write().await.take_sr_change();
+    let (changed, ilm) = {
+        let mut g = rib.write().await;
+        (g.take_sr_change(), g.take_ilm_moved() || ilm)
+    };
     let moved = changed.is_some();
     for c in changed.unwrap_or_default() {
         if let Some(label) = c.clash {
@@ -728,7 +760,7 @@ pub(crate) async fn sr_changed(
         });
     }
     if moved || ilm {
-        sync_ilm(table, rib, kernel, gate, driver).await;
+        let _ = sync_ilm(table, rib, kernel, gate, driver).await;
     }
     if moved {
         // `nos-bgpd` resolves its VPN next hops again.
@@ -738,25 +770,51 @@ pub(crate) async fn sr_changed(
 
 /// Converges the kernel's ILM entries to the table's merged set (#1165). The
 /// caller holds the gate; a failure marks the gate dirty, so the whole table
-/// (ILM included) is re-applied.
+/// (ILM included) is re-applied. The label guards (#2072) come first: a label
+/// is never usable before its guard is there. Returns the labels without a
+/// kernel entry and the guards not in place.
 pub(crate) async fn sync_ilm(
     table: &str,
     rib: &RwLock<Rib>,
     kernel: &KernelGate,
     _gate: &GateGuard<'_>,
     driver: &dyn RibDriver,
-) {
-    let (routes, clashes) = {
-        let g = rib.read().await;
-        (g.ilm_routes(), g.ilm_clashes())
+) -> (Vec<u32>, Vec<GuardLink>) {
+    let (routes, clashes, guards, add_only, down) = {
+        let mut g = rib.write().await;
+        // Under the startup hold a predecessor's guards stay until the push.
+        let guards = g
+            .label_guards()
+            .or_else(|| (!kernel.holding()).then(BTreeMap::new));
+        let links = guards.iter().flat_map(BTreeMap::keys).copied();
+        let down: HashSet<GuardLink> = links.filter(|l| g.guard_link_down(l)).collect();
+        let add_only = g.guards_add_only();
+        (g.ilm_routes(), g.ilm_clashes(), guards, add_only, down)
     };
+    let mut open = Vec::new();
+    if let Some(guards) = guards
+        && let Err((links, e)) = driver.sync_guards(table, &guards, add_only).await
+    {
+        if links.iter().all(|l| down.contains(l)) {
+            debug!(table = %table, error = %e, "mpls label guards wait for their link");
+        } else {
+            error!(table = %table, error = %e, "failed to apply mpls label guards");
+            kernel.mark_dirty();
+        }
+        open = links;
+    }
     for label in clashes {
         warn!(table = %table, label, "mpls label claimed by more than one source, first wins");
     }
-    if let Err(e) = driver.sync_ilm(table, &routes).await {
+    let mut failed = Vec::new();
+    if let Err(e) = driver.sync_ilm(table, &routes, &mut failed).await {
         error!(table = %table, error = %e, "failed to apply mpls ilm routes");
         kernel.mark_dirty();
+        if failed.is_empty() {
+            failed = routes.iter().map(|r| r.label).collect();
+        }
     }
+    (failed, open)
 }
 
 /// A dirty-triggered full apply (from a fresh snapshot). `true` when it
@@ -965,7 +1023,7 @@ async fn vpn_export(
             if programmed {
                 VpnTarget {
                     bgp_instance: Some(v.bgp_instance.clone()),
-                    routes: vpn::originated(&guard.best_routes(), &v),
+                    routes: vpn::originated(&guard.best_routes(), &guard.bgp_attrs, &v),
                 }
             } else {
                 VpnTarget::default()
@@ -1145,7 +1203,7 @@ fn redistributable_source(from: RedistributeSource) -> Option<RouteSource> {
     match from {
         RedistributeSource::Static => Some(RouteSource::Static),
         RedistributeSource::Connected => Some(RouteSource::Connected),
-        RedistributeSource::Ospf | RedistributeSource::Bgp => None,
+        RedistributeSource::Ospf | RedistributeSource::Bgp | RedistributeSource::Vpn => None,
     }
 }
 
@@ -1165,7 +1223,7 @@ fn bgp_rule<'a>(cfg: &'a Config, table: &str) -> Option<&'a nos_proto::Redistrib
         .redistribute
         .iter()
         .find(|r| r.to == RedistributeTarget::Bgp)
-        .filter(|r| r.from == RedistributeSource::Ospf || redistributable_source(r.from).is_some())
+        .filter(|r| r.from != RedistributeSource::Bgp)
 }
 
 /// Every tag a rule of `table` stamps, plus the default: a candidate carrying
@@ -1238,6 +1296,7 @@ fn compute_redistribute_target(
     table_name: &str,
     routes: &HashMap<IpNet, RibEntry>,
     ospf: &[RibEntry],
+    vpn: Vec<RedistributedRoute>,
 ) -> bgp_client::RedistributeTarget {
     let Some(table) = cfg.routing_tables.iter().find(|t| t.name == table_name) else {
         return bgp_client::RedistributeTarget::default();
@@ -1257,6 +1316,7 @@ fn compute_redistribute_target(
             {
                 if let Some(hop) = entry.next_hops.first() {
                     by_prefix.entry(entry.prefix).or_insert(RedistributedRoute {
+                        attrs: None,
                         tag,
                         prefix: entry.prefix,
                         gateway: hop.gateway,
@@ -1265,12 +1325,20 @@ fn compute_redistribute_target(
             }
             by_prefix.into_values().collect()
         }
+        // Every VPN candidate with the CE's attributes (#2072), winner or
+        // not: `nos-bgpd` compares it with its own routes, so the outcome
+        // does not hang on which one came first.
+        Some(rule) if rule.from == RedistributeSource::Vpn => vpn
+            .into_iter()
+            .map(|r| RedistributedRoute { tag: rule.tag, ..r })
+            .collect(),
         Some(rule) => {
             let from = redistributable_source(rule.from).expect("bgp_rule filtered");
             routes
                 .values()
                 .filter(|entry| redistributes(entry, from))
                 .map(|entry| RedistributedRoute {
+                    attrs: None,
                     tag: rule.tag,
                     prefix: entry.prefix,
                     gateway: entry.next_hops[0].gateway,
@@ -1348,6 +1416,7 @@ fn compute_redistribute_targets_ospf(
                     {
                         if let Some(hop) = e.next_hops.first() {
                             by_prefix.entry(e.prefix).or_insert(RedistributedRoute {
+                                attrs: None,
                                 tag,
                                 prefix: e.prefix,
                                 gateway: hop.gateway,
@@ -1363,6 +1432,7 @@ fn compute_redistribute_targets_ospf(
                         .filter(|entry| redistributes(entry, from))
                         .filter(|entry| !v3 || matches!(entry.prefix, IpNet::V6(_)))
                         .map(|entry| RedistributedRoute {
+                            attrs: None,
                             tag: r.tag,
                             prefix: entry.prefix,
                             gateway: entry.next_hops[0].gateway,
@@ -1489,6 +1559,30 @@ mod tests {
             mtu: None,
             speed_mbps: None,
         }
+    }
+
+    /// #2072: `from vpn` offers the VPN candidates as given, with the tag.
+    #[test]
+    fn from_vpn_takes_the_offered_routes() {
+        let cfg = cfg_with_table(RoutingTable {
+            name: "rt1".into(),
+            bgp_instance: Some("ce".into()),
+            redistribute: vec![Redistribute {
+                from: RedistributeSource::Vpn,
+                to: RedistributeTarget::Bgp,
+                tag: Some(9),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let r = RedistributedRoute {
+            prefix: "10.1.0.0/24".parse().unwrap(),
+            gateway: "10.0.0.2".parse().unwrap(),
+            tag: None,
+            attrs: Some(Box::default()),
+        };
+        let t = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &[], vec![r.clone()]);
+        assert_eq!(t.routes, [RedistributedRoute { tag: Some(9), ..r }]);
     }
 
     #[test]
@@ -1701,7 +1795,7 @@ mod tests {
     #[test]
     fn table_not_found_publishes_idle_target() {
         let cfg = Config::default();
-        let target = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &[], vec![]);
         assert_eq!(target, bgp_client::RedistributeTarget::default());
     }
 
@@ -1732,7 +1826,7 @@ mod tests {
         let entry = static_entry("10.0.0.0/24", "10.0.0.1");
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(target.bgp_instance.as_deref(), Some("bgp1"));
         assert_eq!(target.routes, [] as [nos_proto::RedistributedRoute; 0]);
     }
@@ -1772,7 +1866,7 @@ mod tests {
         let entry = static_entry("10.0.0.0/24", "10.0.0.1");
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(target.bgp_instance.as_deref(), Some("bgp1"));
         assert_eq!(target.routes.len(), 1);
         assert_eq!(target.routes[0].prefix, "10.0.0.0/24".parse().unwrap());
@@ -1834,7 +1928,7 @@ mod tests {
             },
         );
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(target.routes, [] as [nos_proto::RedistributedRoute; 0]);
     }
 
@@ -1887,10 +1981,11 @@ mod tests {
         };
         routes.insert(entry.prefix, entry);
 
-        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(
             target.routes,
             vec![nos_proto::RedistributedRoute {
+                attrs: None,
                 tag: None,
                 prefix: "2001:db8::/32".parse().unwrap(),
                 gateway: "2001:db8::1".parse().unwrap(),
@@ -1919,7 +2014,7 @@ mod tests {
         hole.next_hops.clear();
         let live = static_entry("10.8.0.0/24", "10.0.0.1");
         let routes = HashMap::from([(hole.prefix, hole), (live.prefix, live)]);
-        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let target = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(target.routes.len(), 1);
         assert_eq!(target.routes[0].prefix.to_string(), "10.8.0.0/24");
     }
@@ -2056,7 +2151,7 @@ mod tests {
             routes.insert(e.prefix, e);
         }
         assert_eq!(
-            compute_redistribute_target(&cfg, "rt1", &routes, &[])
+            compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![])
                 .routes
                 .len(),
             2
@@ -2159,7 +2254,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            prefixes(compute_redistribute_target(&cfg, "rt1", &routes, &[]).routes),
+            prefixes(compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]).routes),
             ["1.1.1.1/32", "10.0.0.0/24", "2001:db8::1/128"]
         );
         let ospf = compute_redistribute_target_ospf(&cfg, "rt1", &routes, RedistributeTarget::Ospf);
@@ -2193,13 +2288,19 @@ mod tests {
         let st = static_entry("10.1.0.0/24", "10.0.0.1");
         routes.insert(st.prefix, st);
         let ospf = [ospf_entry("10.1.0.0/24"), ospf_entry("2001:db8::/64")];
-        let t = compute_redistribute_target(&cfg, "rt1", &routes, &ospf);
+        let t = compute_redistribute_target(&cfg, "rt1", &routes, &ospf, vec![]);
         assert_eq!(t.routes.len(), 2);
         assert!(t.routes.iter().all(|r| r.tag == Some(0x4E4F_5300)));
-        let t = compute_redistribute_target(&cfg_with_table(rt(Some(7))), "rt1", &routes, &ospf);
+        let t = compute_redistribute_target(
+            &cfg_with_table(rt(Some(7))),
+            "rt1",
+            &routes,
+            &ospf,
+            vec![],
+        );
         assert!(t.routes.iter().all(|r| r.tag == Some(7)));
         // No OSPF routes: nothing; the static is not forwarded by an ospf rule.
-        let none = compute_redistribute_target(&cfg, "rt1", &routes, &[]);
+        let none = compute_redistribute_target(&cfg, "rt1", &routes, &[], vec![]);
         assert_eq!(none.routes, [] as [RedistributedRoute; 0]);
     }
 
@@ -2299,7 +2400,7 @@ mod tests {
             entry_from("10.3.0.0/24", RouteSource::Ospf, Some(5)),
         ];
         let cfg = cfg_with_table(table_with(vec![rule(S::Ospf, T::Bgp, Some(5))]));
-        let t = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &ospf);
+        let t = compute_redistribute_target(&cfg, "rt1", &HashMap::new(), &ospf, vec![]);
         let got: Vec<_> = t.routes.iter().map(|r| r.prefix.to_string()).collect();
         assert_eq!(got, ["10.1.0.0/24"]);
         let skipped = skipped_candidates(&cfg, "rt1", &ospf, &[]);

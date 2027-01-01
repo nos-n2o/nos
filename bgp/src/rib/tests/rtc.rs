@@ -223,14 +223,18 @@ fn a_new_session_gets_membership_before_the_dump_and_an_end_of_rib() {
     let mut rx = reg(&mut rib, EBGP, false, false, rtc_afs());
     let all = recv_all(&mut rx);
     // Our membership (one RT), then the RTC End-of-RIB; the VPN route is
-    // held (no membership from this peer yet), so nothing follows.
+    // held (no membership from this peer yet), so only the End-of-RIB of its
+    // family follows (#2072).
     assert!(matches!(&all[0], OutboundUpdate::AnnounceRtc(a)
         if a.key == key(65000, RT2, 96) && a.route.next_hop == addr("10.0.0.254")));
     assert_eq!(
         all[1],
         OutboundUpdate::EndOfRib(AddressFamily::RtConstraint)
     );
-    assert_eq!(all.len(), 2, "{all:?}");
+    assert_eq!(
+        all[2..],
+        [OutboundUpdate::EndOfRib(AddressFamily::Vpnv4Unicast)]
+    );
 }
 
 #[test]

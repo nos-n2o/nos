@@ -146,10 +146,10 @@ fn instances_stack_in_name_order_up_to_the_cap() {
     e.push_flowspec(set("b1", &["eth0"], vec![rule(17)]));
     // b1 now comes first: both priorities change hands.
     assert_eq!(take(&mut e), [put(4, 10, 0), put(4, 10, 0), put(4, 11, 0)]);
-    let many: Vec<FlowRule> = (0..90).map(rule).collect();
+    let many: Vec<FlowRule> = (0..88).map(rule).collect();
     e.push_flowspec(set("b2", &["eth0"], many));
     let shown = e.show_flowspec();
-    assert_eq!(shown.len(), 91);
+    assert_eq!(shown.len(), 89);
     let capped: Vec<_> = shown
         .iter()
         .filter(|s| s.unsupported.is_some())
@@ -161,8 +161,8 @@ fn instances_stack_in_name_order_up_to_the_cap() {
             )
         })
         .collect();
-    assert_eq!(capped, [("b2", "proto =89", Some("rule cap"))]);
-    assert_eq!(e.driver().flowspec[&4].len(), 90);
+    assert_eq!(capped, [("b2", "proto =87", Some("rule cap"))]);
+    assert_eq!(e.driver().flowspec[&4].len(), 88);
 }
 
 #[test]
