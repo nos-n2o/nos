@@ -160,6 +160,8 @@ pub struct ConfigDiff {
     pub timezone: Option<FieldDiff>,
     /// Field-level, like `ntp`: `Config.sflow` (#1800). Appended.
     pub sflow: Vec<FieldDiff>,
+    /// DHCP client profile changes (#2068). Appended.
+    pub dhcp_client_profiles: Vec<SectionDiff>,
 }
 
 impl ConfigDiff {
@@ -209,6 +211,7 @@ impl ConfigDiff {
             && self.anycast_gateway_mac.is_none()
             && self.timezone.is_none()
             && self.sflow.is_empty()
+            && self.dhcp_client_profiles.is_empty()
     }
 
     /// A copy of this diff keeping only the sections/fields covered by
@@ -441,6 +444,11 @@ impl ConfigDiff {
             } else {
                 Vec::new()
             },
+            dhcp_client_profiles: if scopes.contains(&DiffScope::DhcpClientProfiles) {
+                self.dhcp_client_profiles.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -539,6 +547,8 @@ pub enum DiffScope {
     StampSessions,
     /// STAMP reflectors. Appended.
     StampReflectors,
+    /// DHCP client profiles (#2068). Appended.
+    DhcpClientProfiles,
 }
 
 /// The `FieldDiff` label `nos-watchdogd` keys on to decide whether a routing
@@ -639,7 +649,7 @@ mod tests {
             subsections: Vec::new(),
         };
         assert!(ConfigDiff::default().is_empty());
-        let setters: [Set; 44] = [
+        let setters: [Set; 45] = [
             |d, f, _| d.hostname = Some(f),
             |d, _, s| d.bgp_instances.push(s),
             |d, _, s| d.routing_tables.push(s),
@@ -684,6 +694,7 @@ mod tests {
             |d, f, _| d.anycast_gateway_mac = Some(f),
             |d, f, _| d.timezone = Some(f),
             |d, f, _| d.sflow.push(f),
+            |d, _, s| d.dhcp_client_profiles.push(s),
         ];
         for (i, set) in setters.iter().enumerate() {
             let mut d = ConfigDiff::default();

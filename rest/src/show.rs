@@ -25,6 +25,7 @@ use nos_proto::{
     ServiceRef, SrPolicies, StormStatus, StpEvent, StpInstance, StpMst, StpPortCounters,
     StpRequest, StpSummary, VersionInfo, BGP_PAGE_MAX, ROUTES_PAGE_MAX,
 };
+use nos_proto::{DhcpClientEvent, DhcpClientRequest, DhcpClientStatus};
 use nos_proto::{
     MacsecEvent, MacsecRequest, MacsecStatus, NeighbourFamily, NeighbourTable, QosEvent,
     QosRequest, QosStatus, SflowEvent, SflowRequest, SflowStatus, StampEvent, StampReflectorStatus,
@@ -189,6 +190,14 @@ pub async fn stamp_reflector(
 #[utoipa::path(get, path = "/v1/dhcp-relay", tag = "show", summary = "DHCP relay counters per link and family: relayed packets and drops by reason", responses((status = 200, body = RelayStatus), (status = 503, body = ErrorBody, description = "nos-relayd is not running")))]
 pub async fn dhcp_relay(State(d): State<Daemons>) -> ApiResult<Json<RelayStatus>> {
     let RelayEvent::Status(s) = d.service(ServiceRef::Relay, RelayRequest::Status).await?;
+    Ok(Json(s))
+}
+
+#[utoipa::path(get, path = "/v1/dhcp-client", tag = "show", summary = "DHCP clients: state, leased address, timers and counters per subinterface and family", responses((status = 200, body = DhcpClientStatus), (status = 503, body = ErrorBody, description = "nos-dhcpcd is not running")))]
+pub async fn dhcp_client(State(d): State<Daemons>) -> ApiResult<Json<DhcpClientStatus>> {
+    let DhcpClientEvent::Status(s) = d
+        .service(ServiceRef::DhcpClient, DhcpClientRequest::Status)
+        .await?;
     Ok(Json(s))
 }
 

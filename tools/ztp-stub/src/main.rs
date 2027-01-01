@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use base64::Engine;
 use clap::Parser;
-use nos_ztp::dhcp::{self, MsgType, Reply};
+use nos_dhcp::v4::{self, Reply};
+use nos_dhcp::{MsgType, CLIENT_PORT, MAX_PACKET, SERVER_PORT};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -103,7 +104,7 @@ async fn serve_all(a: &Args, ports: [u16; 4]) -> anyhow::Result<()> {
         UdpSocket::bind(("0.0.0.0", ports[0])).await?,
         reply,
         !a.no_echo,
-        (dhcp::CLIENT_PORT, dhcp::SERVER_PORT),
+        (CLIENT_PORT, SERVER_PORT),
     ));
     let dns = tokio::spawn(serve_dns(
         UdpSocket::bind(SocketAddr::from((a.ip, ports[1]))).await?,
@@ -167,10 +168,10 @@ async fn serve_dhcp(
     ports: (u16, u16),
 ) -> anyhow::Result<()> {
     sock.set_broadcast(true)?;
-    let mut buf = [0u8; dhcp::MAX_PACKET];
+    let mut buf = [0u8; MAX_PACKET];
     loop {
         let (n, _) = sock.recv_from(&mut buf).await?;
-        let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+        let Some((xid, mac, kind)) = v4::parse_request(&buf[..n]) else {
             continue;
         };
         let (answer, name) = match kind {
@@ -179,7 +180,7 @@ async fn serve_dhcp(
             _ => continue,
         };
         let giaddr = Ipv4Addr::new(buf[24], buf[25], buf[26], buf[27]);
-        let mut out = dhcp::encode_reply(answer, xid, mac, &reply);
+        let mut out = v4::encode_reply(answer, xid, mac, &reply);
         if giaddr.is_unspecified() {
             println!("dhcp {name} to {mac:02x?}");
             sock.send_to(&out, (Ipv4Addr::BROADCAST, ports.0)).await?;
@@ -306,8 +307,8 @@ struct Net {
 impl Default for Net {
     fn default() -> Self {
         Self {
-            port: dhcp::CLIENT_PORT,
-            to: SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT)),
+            port: CLIENT_PORT,
+            to: SocketAddr::from((Ipv4Addr::BROADCAST, SERVER_PORT)),
             device: true,
         }
     }
@@ -348,7 +349,7 @@ async fn client(args: &[String], net: &Net) -> anyhow::Result<()> {
         b.finish()
     };
     let to = net.to;
-    let mut buf = [0u8; dhcp::MAX_PACKET];
+    let mut buf = [0u8; MAX_PACKET];
     sock.send_to(&send(MsgType::Discover, &[]), to).await?;
     let offer = wait_reply(&sock, &mut buf, 2).await?;
     println!("client offer yiaddr={} opt82={}", offer.0, offer.1);
@@ -454,7 +455,7 @@ mod tests {
                     .send_to(&request(kind, Ipv4Addr::LOCALHOST, true), addr)
                     .await
                     .unwrap();
-                let mut buf = [0u8; dhcp::MAX_PACKET];
+                let mut buf = [0u8; MAX_PACKET];
                 let n =
                     tokio::time::timeout(std::time::Duration::from_secs(3), relay.recv(&mut buf))
                         .await
@@ -608,10 +609,10 @@ mod tests {
         let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let to = sock.local_addr().unwrap();
         tokio::spawn(async move {
-            let mut buf = [0u8; dhcp::MAX_PACKET];
+            let mut buf = [0u8; MAX_PACKET];
             loop {
                 let (n, from) = sock.recv_from(&mut buf).await.unwrap();
-                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                let Some((xid, mac, kind)) = v4::parse_request(&buf[..n]) else {
                     continue;
                 };
                 let answer = match kind {
@@ -619,7 +620,7 @@ mod tests {
                     MsgType::Request => MsgType::Ack,
                     _ => continue,
                 };
-                let out = dhcp::encode_reply(answer, xid, mac, &reply());
+                let out = v4::encode_reply(answer, xid, mac, &reply());
                 sock.send_to(&out, from).await.unwrap();
             }
         });

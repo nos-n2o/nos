@@ -1348,6 +1348,11 @@ pub struct Args {
     #[arg(long = "distance-isis")]
     pub distance_isis: Option<u8>,
 
+    /// Administrative distance of `dhcp` routes in `--routing-table`
+    /// (`RoutingTableOp::SetDistance`).
+    #[arg(long = "distance-dhcp")]
+    pub distance_dhcp: Option<u8>,
+
     /// L3VPN: the routing table (ensured) `--vpn-*` apply to.
     #[arg(long, default_value = "vrf-red")]
     pub vpn_table: String,
@@ -2027,6 +2032,53 @@ pub struct Args {
     /// Detaches the DHCP relay profile from this interface.
     #[arg(long)]
     pub clear_dhcp_relay: Option<String>,
+
+    /// Creates or replaces the DHCP client profile of this name (#2068) from
+    /// the other `--dhcp-client-*` flags of the run.
+    #[arg(long)]
+    pub dhcp_client_profile: Option<String>,
+
+    /// Turns the v4 client on for `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_ipv4: bool,
+
+    /// Turns the v6 client on for `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_ipv6: bool,
+
+    /// `distance` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_distance: Option<u8>,
+
+    /// `hostname` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_hostname: Option<String>,
+
+    /// `client-id` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_id: Option<String>,
+
+    /// `release-on-shutdown` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_release_on_shutdown: bool,
+
+    /// `request-dns` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_request_dns: bool,
+
+    /// `request-ntp` of `--dhcp-client-profile`.
+    #[arg(long)]
+    pub dhcp_client_request_ntp: bool,
+
+    /// Attaches `--dhcp-client-profile` to this subinterface
+    /// (`<interface>[.<tag>]`, tag 0 without one).
+    #[arg(long, requires = "dhcp_client_profile")]
+    pub dhcp_client_interface: Option<String>,
+
+    /// Detaches the DHCP client profile from this subinterface
+    /// (`<interface>[.<tag>]`).
+    #[arg(long)]
+    pub clear_dhcp_client: Option<String>,
 
     /// Ensures this remote syslog collector (`LoggingOp::EnsureSyslog`); every
     /// other `--syslog-*` flag of the invocation applies to it. One per run.
@@ -2915,6 +2967,7 @@ fn distance_ops(args: &Args) -> Vec<ConfigOp> {
         evpn: args.distance_evpn,
         vpn: args.distance_vpn,
         isis: args.distance_isis,
+        dhcp: args.distance_dhcp,
     };
     if distance == nos_proto::RoutingTableDistance::default() {
         return Vec::new();
@@ -5968,6 +6021,41 @@ pub fn build_ops(args: &Args) -> anyhow::Result<Vec<ConfigOp>> {
     if let Some(interface) = &args.clear_dhcp_relay {
         ops.push(ConfigOp::ClearDhcpRelay {
             interface: interface.clone(),
+        });
+    }
+    if let Some(name) = &args.dhcp_client_profile {
+        ops.push(ConfigOp::SetDhcpClientProfile(
+            nos_proto::schema::DhcpClientProfile {
+                name: name.clone(),
+                ipv4: args.dhcp_client_ipv4,
+                ipv6: args.dhcp_client_ipv6,
+                distance: args.dhcp_client_distance,
+                hostname: args.dhcp_client_hostname.clone(),
+                client_id: args.dhcp_client_id.clone(),
+                release_on_shutdown: args.dhcp_client_release_on_shutdown,
+                request_dns: args.dhcp_client_request_dns,
+                request_ntp: args.dhcp_client_request_ntp,
+            },
+        ));
+    }
+    let attach = args.dhcp_client_interface.as_ref();
+    for (at, profile) in [
+        (attach, args.dhcp_client_profile.as_ref()),
+        (args.clear_dhcp_client.as_ref(), None),
+    ] {
+        let Some(at) = at else { continue };
+        let (interface, tag) = match at.rsplit_once('.') {
+            Some((i, t)) => (
+                i,
+                t.parse()
+                    .map_err(|e| anyhow::anyhow!("dhcp client subinterface '{at}': {e}"))?,
+            ),
+            None => (at.as_str(), 0),
+        };
+        ops.push(ConfigOp::SetDhcpClient {
+            interface: interface.to_string(),
+            tag,
+            profile: profile.cloned(),
         });
     }
     for s in &args.dns_servers {
@@ -11877,6 +11965,53 @@ mod tests {
             "x"
         ])
         .contains("TAG"));
+    }
+
+    #[test]
+    fn dhcp_client_flags_become_ops() {
+        let args = parse(&[
+            "--dhcp-client-profile",
+            "p",
+            "--dhcp-client-ipv4",
+            "--dhcp-client-distance",
+            "9",
+            "--dhcp-client-interface",
+            "eth1.100",
+            "--clear-dhcp-client",
+            "eth2",
+            "--distance-dhcp",
+            "200",
+        ]);
+        let mut cfg = nos_proto::Config::default();
+        let sub = |tag| nos_proto::Subinterface {
+            tag,
+            dhcp_client: Some("old".into()),
+            ..Default::default()
+        };
+        for (name, tag) in [("eth1", 100), ("eth2", 0)] {
+            cfg.interfaces.push(nos_proto::Interface {
+                name: name.into(),
+                subinterfaces: vec![sub(tag)],
+                ..Default::default()
+            });
+        }
+        let ops = build_ops(&args).unwrap();
+        for op in ops.iter().filter(|o| o.kind().contains("DhcpClient")) {
+            op.apply(&mut cfg).unwrap();
+            op.apply(&mut cfg).unwrap();
+        }
+        assert_eq!(cfg.dhcp_client_profiles.len(), 1);
+        let p = &cfg.dhcp_client_profiles[0];
+        assert!(p.ipv4 && !p.ipv6 && p.distance == Some(9));
+        let at = |i: usize| cfg.interfaces[i].subinterfaces[0].dhcp_client.as_deref();
+        assert_eq!((at(0), at(1)), (Some("p"), None));
+        let gone = ConfigOp::SetDhcpClient {
+            interface: "eth9".into(),
+            tag: 0,
+            profile: None,
+        };
+        assert!(gone.apply(&mut cfg).is_err());
+        assert!(build_ops(&parse(&["--clear-dhcp-client", "eth1.x"])).is_err());
     }
 
     #[test]

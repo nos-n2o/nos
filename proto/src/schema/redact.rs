@@ -91,7 +91,8 @@ fn visible(role: Role) -> Visible {
         | Role::Probed
         | Role::Mrouted
         | Role::Sflowd
-        | Role::Qosd => none,
+        | Role::Qosd
+        | Role::Dhcpcd => none,
         // The CAK of each macsec-profile (#1847).
         Role::Macsecd => Visible {
             macsec: true,
@@ -473,7 +474,8 @@ mod tests {
                 | Role::Probed
                 | Role::Mrouted
                 | Role::Sflowd
-                | Role::Qosd => vec![],
+                | Role::Qosd
+                | Role::Dhcpcd => vec![],
                 Role::Macsecd => vec!["SECRET-macsec"],
                 Role::Stampd => vec!["SECRET-stamp-sender", "SECRET-stamp-reflector"],
                 Role::Isisd => vec!["SECRET-isis-area", "SECRET-isis-hello", "SECRET-bfd"],

@@ -312,6 +312,7 @@ fn lab() -> Lab {
         ("macsec", "macsecd", ""),
         ("stamp", "stampd", ""),
         ("relay", "relayd", ""),
+        ("dhcp-client", "dhcpcd", ""),
         ("probe", "probed", ""),
     ] {
         let path = sock(service);
@@ -457,6 +458,16 @@ fn lab() -> Lab {
                     links: vec![],
                 })]
             }),
+            "dhcp-client" => serve(role, name, &path, |_: nos_proto::DhcpClientRequest| {
+                vec![nos_proto::DhcpClientEvent::Status(
+                    nos_proto::DhcpClientStatus {
+                        clients: vec![nos_proto::DhcpClientLinkStatus {
+                            interface: "eth1.0".into(),
+                            ..Default::default()
+                        }],
+                    },
+                )]
+            }),
             "probe" => serve(role, name, &path, |_: nos_proto::ProbeRequest| {
                 vec![
                     nos_proto::ProbeEvent::Started {
@@ -593,6 +604,7 @@ fn lab() -> Lab {
                 ServiceRef::Macsec => "macsec",
                 ServiceRef::Stamp => "stamp",
                 ServiceRef::Relay => "relay",
+                ServiceRef::DhcpClient => "dhcp-client",
                 ServiceRef::Probe => "probe",
                 ServiceRef::Stp => "stp",
                 ServiceRef::Bfd => "bfd",
@@ -694,6 +706,8 @@ async fn every_show_command_runs_against_its_daemon() {
             "show stamp reflector",
             "show qos interface eth1",
             "show dhcp-relay",
+            "show dhcp client",
+            "show dhcp client detail",
             "ping 192.0.2.1 count 1",
             "traceroute 192.0.2.1",
             "mtr 192.0.2.1 count 1",

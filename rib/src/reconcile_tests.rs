@@ -208,6 +208,7 @@ fn if_status(name: &str, flat: &[&str], tag0: &[&str]) -> InterfaceStatus {
             vec![]
         } else {
             vec![SubinterfaceStatus {
+                dhcp_leases: Vec::new(),
                 description: None,
                 shutdown: false,
                 mtu: 1500,
@@ -1389,6 +1390,49 @@ fn configured_sources_follow_the_table() {
         ])
     );
     assert!(configured_sources(&cfg, "nope").is_empty());
+}
+
+/// #2068: each link of the table with a v4 client is waited for, and keeps its
+/// routes.
+#[test]
+fn the_links_with_a_v4_dhcp_client_are_owners() {
+    let profile = |name: &str, ipv4| nos_proto::schema::DhcpClientProfile {
+        name: name.into(),
+        ipv4,
+        ipv6: !ipv4,
+        ..Default::default()
+    };
+    let sub = |tag, table: &str, client: &str| Subinterface {
+        tag,
+        routing_table: Some(table.into()),
+        dhcp_client: Some(client.into()),
+        ..Default::default()
+    };
+    let cfg = Config {
+        routing_tables: base_cfg().routing_tables[..1].to_vec(),
+        dhcp_client_profiles: vec![profile("four", true), profile("six", false)],
+        interfaces: vec![nos_proto::Interface {
+            name: "eth1".into(),
+            subinterfaces: vec![
+                sub(0, "rt1", "four"),
+                sub(3, "rt1", "six"),
+                sub(4, "other", "four"),
+                sub(5, "rt1", "four"),
+            ],
+            ..Default::default()
+        }],
+        port_aggregates: vec![PortAggregate {
+            name: "b1".into(),
+            subinterfaces: vec![sub(9, "rt1", "four")],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut got: Vec<_> = dhcp_links(&cfg, "rt1").collect();
+    got.sort();
+    assert_eq!(got, ["b1.9", "eth1", "eth1.5"]);
+    let owner = Pending::Igp(IgpOwner::dhcp("eth1.5"));
+    assert!(configured_sources(&cfg, "rt1").contains(&owner));
 }
 
 /// #2072: the hold also waits for the labels of a BGP instance that gives

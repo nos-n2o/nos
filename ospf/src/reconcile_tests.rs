@@ -150,6 +150,7 @@ fn status(name: &str, mtu: u32, subs: Vec<SubinterfaceStatus>) -> InterfaceStatu
 
 fn sub_status(tag: u16, addrs: &[&str]) -> SubinterfaceStatus {
     SubinterfaceStatus {
+        dhcp_leases: Vec::new(),
         description: None,
         shutdown: false,
         mtu: 1500,

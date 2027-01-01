@@ -326,6 +326,7 @@ impl FakeRibd {
                 | RibRequest::PushSrPolicies { .. }
                 | RibRequest::PushEvpnRoutes(_)
                 | RibRequest::PushVpnRoutes(_)
+                | RibRequest::PushDhcpRoutes { .. }
                 | RibRequest::SubscribeBest
                 | RibRequest::SubscribeRouteChanges => Reply::None,
             }
@@ -354,7 +355,7 @@ impl FakeRibd {
     pub fn set_bgp_mpls(&self, v: Option<(Vec<u32>, Vec<std::net::IpAddr>)>) {
         self.state.lock().unwrap().bgp_mpls = v;
     }
-    /// Drains the `PushBgpMpls` and `Push{Bgp,Ospf,Evpn,Mpls}Routes` requests received.
+    /// Drains the `PushBgpMpls` and `Push{Bgp,Ospf,Evpn,Mpls,Dhcp}Routes` requests received.
     pub fn take_pushed(&self) -> Vec<RibRequest> {
         self.server
             .take_seen()
@@ -368,6 +369,7 @@ impl FakeRibd {
                         | RibRequest::PushMplsRoutes { .. }
                         | RibRequest::PushBgpMpls { .. }
                         | RibRequest::PushSrPolicies { .. }
+                        | RibRequest::PushDhcpRoutes { .. }
                 )
             })
             .collect()
@@ -462,9 +464,9 @@ impl FakeInterfaced {
                 InterfaceRequest::ClearNeighbours { .. } => {
                     Reply::One(InterfaceEvent::Cleared { count: 0 })
                 }
-                InterfaceRequest::PushVrrpActive(_) | InterfaceRequest::PushMacsec(_) => {
-                    Reply::One(InterfaceEvent::Applied)
-                }
+                InterfaceRequest::PushVrrpActive(_)
+                | InterfaceRequest::PushMacsec(_)
+                | InterfaceRequest::PushDhcpLease { .. } => Reply::One(InterfaceEvent::Applied),
                 InterfaceRequest::SubscribeLinks => Reply::Stream(
                     vec![InterfaceEvent::LinkSnapshot {
                         observed: s.observed,
@@ -573,6 +575,7 @@ fn is_push(r: &InterfaceRequest) -> bool {
             | InterfaceRequest::FlushFdb { .. }
             | InterfaceRequest::SetErrDisabled { .. }
             | InterfaceRequest::PushMacsec(_)
+            | InterfaceRequest::PushDhcpLease { .. }
     )
 }
 

@@ -507,7 +507,7 @@ pub struct Srv6EndX {
 
 /// Administrative distance per route source (lower wins between sources of
 /// one prefix). `None` keeps the default: static 1, ebgp 20, ibgp 200,
-/// ospf-intra/inter/external 110, evpn 200, vpn 200. Connected routes are
+/// ospf-intra/inter/external 110, evpn 200, vpn 200, dhcp 254. Connected routes are
 /// always 0 and not configurable. Valid values are 1-255.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
@@ -549,6 +549,10 @@ pub struct RoutingTableDistance {
     #[serde(default)]
     #[cli(topic = RoutingTableDistanceValue, words = "isis")]
     pub isis: Option<u8>,
+    /// Routes of a DHCP lease (default 254).
+    #[serde(default)]
+    #[cli(topic = RoutingTableDistanceValue, words = "dhcp")]
+    pub dhcp: Option<u8>,
 }
 
 fn valid_table_distance(d: &RoutingTableDistance) -> garde::Result {
@@ -562,6 +566,7 @@ fn valid_table_distance(d: &RoutingTableDistance) -> garde::Result {
         d.evpn,
         d.vpn,
         d.isis,
+        d.dhcp,
     ];
     if all.contains(&Some(0)) {
         return Err(garde::Error::new(

@@ -131,6 +131,7 @@ pub enum Resolved {
     },
     ShowStampReflector,
     ShowDhcpRelay,
+    ShowDhcpClient,
     ClearUdld {
         interface: String,
     },
@@ -445,6 +446,7 @@ impl Resolved {
             | Resolved::ShowStampSessions { .. }
             | Resolved::ShowStampReflector
             | Resolved::ShowDhcpRelay
+            | Resolved::ShowDhcpClient
             | Resolved::ClearUdld { .. }
             | Resolved::ShowInterface { .. }
             | Resolved::ShowInterfaceBrief
@@ -580,6 +582,7 @@ pub fn resolve(mode: &Mode, cmd: Command) -> Resolved {
         Command::ShowStampSessions { name } => Resolved::ShowStampSessions { name },
         Command::ShowStampReflector => Resolved::ShowStampReflector,
         Command::ShowDhcpRelay => Resolved::ShowDhcpRelay,
+        Command::ShowDhcpClient => Resolved::ShowDhcpClient,
         Command::ClearUdld { interface } => Resolved::ClearUdld { interface },
         Command::ClearFdb {
             domain,
@@ -806,6 +809,7 @@ fn resolve_in_transaction(path: &Path, cmd: Command) -> Resolved {
         | Command::ShowStampSessions { .. }
         | Command::ShowStampReflector
         | Command::ShowDhcpRelay
+        | Command::ShowDhcpClient
         | Command::ClearUdld { .. }
         | Command::ShowInterface { .. }
         | Command::ShowInterfaceBrief

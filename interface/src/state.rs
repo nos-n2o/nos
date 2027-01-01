@@ -8,6 +8,7 @@ use nos_proto::{
 };
 use tracing::{debug, trace, warn};
 
+use crate::dhcp::DhcpLeases;
 use crate::driver::steering::{conversations_of, SteeringState};
 use crate::driver::vrrp::VrrpSpec;
 use crate::driver::{BridgePortRef, InterfaceDriver};
@@ -45,6 +46,8 @@ pub struct SubinterfaceState {
     pub shutdown: bool,
     /// Configured description (the kernel alias on a physical link).
     pub description: Option<String>,
+    /// With a `dhcp-client`: its leases (#2068).
+    pub dhcp: Option<DhcpLeases>,
 }
 
 /// A `BroadcastDomain`'s desired state, mirroring `nos_proto::BroadcastDomain`
@@ -662,6 +665,15 @@ impl Interfaces {
         }
     }
 
+    /// The leases of a subinterface with a `dhcp-client` (#2068).
+    pub fn dhcp(&self, interface: &str, tag: u16) -> Option<&DhcpLeases> {
+        let subs = match self.by_name.get(interface) {
+            Some(i) => &i.subinterfaces,
+            None => &self.by_port_aggregate.get(interface)?.subinterfaces,
+        };
+        subs.iter().find(|s| s.tag == tag)?.dhcp.as_ref()
+    }
+
     /// The virtual routers to apply (`driver.apply_vrrp`).
     pub fn vrrp_specs(&self) -> &[VrrpSpec] {
         &self.vrrp_specs
@@ -807,7 +819,8 @@ pub async fn build_from_config(
     for agg in &cfg.port_aggregates {
         let switching_profile_members =
             resolve_switching_profile_members(cfg, agg.switching_profile.as_deref());
-        let subinterfaces = build_subinterfaces(driver, &agg.name, &agg.subinterfaces).await;
+        let subinterfaces =
+            build_subinterfaces(driver, &agg.name, &agg.subinterfaces, previous).await;
         let agg_shutdown =
             agg.shutdown || agg.subinterfaces.iter().any(|s| s.tag == 0 && s.shutdown);
         let mut state = PortAggregateState {
@@ -865,7 +878,8 @@ pub async fn build_from_config(
     for iface in &cfg.interfaces {
         let switching_profile_members =
             resolve_switching_profile_members(cfg, iface.switching_profile.as_deref());
-        let subinterfaces = build_subinterfaces(driver, &iface.name, &iface.subinterfaces).await;
+        let subinterfaces =
+            build_subinterfaces(driver, &iface.name, &iface.subinterfaces, previous).await;
         let port_aggregate_active = resolve_port_aggregate_active(
             cfg,
             iface.port_aggregate.as_deref(),
@@ -1091,6 +1105,7 @@ async fn build_subinterfaces(
     driver: &dyn InterfaceDriver,
     base_name: &str,
     subs: &[nos_proto::Subinterface],
+    previous: &Interfaces,
 ) -> Vec<SubinterfaceState> {
     let mut subinterfaces = Vec::with_capacity(subs.len());
     for s in subs {
@@ -1108,6 +1123,10 @@ async fn build_subinterfaces(
             l3: s.l3,
             shutdown: s.shutdown,
             description: s.description.clone(),
+            dhcp: s
+                .dhcp_client
+                .as_ref()
+                .map(|_| previous.dhcp(base_name, s.tag).cloned().unwrap_or_default()),
         });
     }
     subinterfaces
@@ -1359,6 +1378,7 @@ pub(crate) mod tests {
         };
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,
@@ -1391,6 +1411,7 @@ pub(crate) mod tests {
     async fn build_from_config_maps_tagged_subinterface_untouched() {
         let mut iface = interface("eth0");
         iface.subinterfaces = vec![nos_proto::Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: nos_proto::MulticastInterface::default(),
             description: None,

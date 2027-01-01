@@ -113,6 +113,8 @@ pub enum Command {
     ShowStampReflector,
     /// `show dhcp-relay` (#1743).
     ShowDhcpRelay,
+    /// `show dhcp client` (#2068).
+    ShowDhcpClient,
     /// `clear udld <if>` / `clear lldp unidirectional <if>` (#1859).
     ClearUdld {
         interface: String,

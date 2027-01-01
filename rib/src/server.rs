@@ -140,6 +140,8 @@ fn allowed(role: Role, req: &RibRequest) -> bool {
         }
         // IS-IS routes: only `nos-isisd` (instance = identity name).
         RibRequest::PushIsisRoutes { .. } => role == Role::Isisd,
+        // The routes of a DHCP lease (#2068).
+        RibRequest::PushDhcpRoutes { .. } => role == Role::Dhcpcd,
         // `ResolveNextHop`: `nos-bgpd` resolving its VPN PE next hops.
         RibRequest::IgpCosts | RibRequest::ResolveNextHop { .. } => {
             matches!(role, Role::User | Role::Restd | Role::Bgpd)
@@ -594,6 +596,20 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
         RibRequest::PushIsisRoutes { instance, updates } => {
             let owner = IgpOwner::isis(instance);
             apply_igp_update(ctx, &owner, updates.into_iter().map(isis_update).collect()).await;
+            None
+        }
+        RibRequest::PushDhcpRoutes {
+            interface,
+            device,
+            routes,
+        } => {
+            let routes: Vec<RibEntry> = routes.iter().map(|r| dhcp_entry(r, &device)).collect();
+            let owner = IgpOwner::dhcp(interface);
+            // Repeated every 30 s: a table that has them already is not written.
+            if !ctx.rib.read().await.igp_is(&owner, &routes) {
+                let full = IgpUpdate::Full(routes.into_iter().map(|r| (r, 0)).collect());
+                apply_igp_update(ctx, &owner, vec![full]).await;
+            }
             None
         }
         RibRequest::PushMplsRoutes { instance, routes } => {
@@ -1185,6 +1201,7 @@ pub(crate) async fn apply_igp_update(ctx: &Context, owner: &IgpOwner, updates: V
     let label = match owner.source() {
         RouteSource::Isis => "isis",
         RouteSource::Leak => "leak",
+        RouteSource::Dhcp => "dhcp",
         _ => "ospf",
     };
     let gate = ctx.kernel.lock().await;
@@ -1427,6 +1444,26 @@ fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
     }
 }
 
+/// A route of a DHCP lease (#2068): it leaves over the device of the lease.
+fn dhcp_entry(r: &nos_proto::DhcpRoute, device: &str) -> RibEntry {
+    let gateway = std::net::IpAddr::V4(r.gateway);
+    RibEntry {
+        prefix: IpNet::V4(r.prefix.trunc()),
+        next_hops: vec![(gateway, None).into()],
+        source: RouteSource::Dhcp,
+        backup: None,
+        backup_interface_id: None,
+        backup_tunnel: false,
+        backup_labels: Vec::new(),
+        distance: r.distance,
+        tag: None,
+        interfaces: [(gateway, device.to_string())].into(),
+        class: None,
+        via: Vec::new(),
+        colors: std::collections::BTreeMap::new(),
+    }
+}
+
 /// What `to_prefix_routes` needs beyond the `Rib`.
 struct Render<'a> {
     /// The driver's record holds this winner (#1896,
@@ -1546,6 +1583,7 @@ pub(crate) fn to_source_kind(source: RouteSource) -> RouteSourceKind {
         RouteSource::Vpn => RouteSourceKind::Vpn,
         RouteSource::Isis => RouteSourceKind::Isis,
         RouteSource::Leak => RouteSourceKind::Leak,
+        RouteSource::Dhcp => RouteSourceKind::Dhcp,
     }
 }
 
@@ -2329,6 +2367,64 @@ mod authz_tests {
                 allowed(role, &RibRequest::PushVpnRoutes(vec![])),
                 role == Role::Bgpd
             );
+        }
+    }
+
+    /// #2068: the routes of a lease lose to every other source, leave over the
+    /// device of the lease, and a repeated push writes nothing.
+    #[tokio::test]
+    async fn dhcp_routes_are_the_last_choice_and_replace_each_other() {
+        let ctx = Context {
+            table: "rt1".into(),
+            rib: Arc::new(RwLock::new(Rib::new())),
+            kernel: Arc::new(KernelGate::default()),
+            driver: Arc::new(crate::NoopRibDriver::default()),
+        };
+        let push = |gws: &[(&str, &str, Option<u8>)]| RibRequest::PushDhcpRoutes {
+            interface: "eth1.100".into(),
+            device: "eth1.100".into(),
+            routes: gws
+                .iter()
+                .map(|(p, gw, distance)| nos_proto::DhcpRoute {
+                    prefix: p.parse().unwrap(),
+                    gateway: gw.parse().unwrap(),
+                    distance: *distance,
+                })
+                .collect(),
+        };
+        let default: IpNet = "0.0.0.0/0".parse().unwrap();
+        let two = [
+            ("0.0.0.0/0", "10.0.0.1", None),
+            ("192.0.2.9/24", "10.0.0.2", Some(5)),
+        ];
+        assert!(dispatch(&ctx, IgpFamily::Ospf, push(&two)).await.is_none());
+        {
+            let rib = ctx.rib.read().await;
+            let e = rib.best_route(&default).unwrap();
+            assert_eq!(to_source_kind(e.source), RouteSourceKind::Dhcp);
+            assert_eq!(e.preference(crate::rib::Distances::default()), 254);
+            assert_eq!(e.interfaces.values().next().unwrap(), "eth1.100");
+            // Host bits are cut, the distance of the profile is its own.
+            let other = rib.best_route(&"192.0.2.0/24".parse().unwrap()).unwrap();
+            assert_eq!(other.distance, Some(5));
+        }
+        let before = ctx.rib.read().await.generation();
+        dispatch(&ctx, IgpFamily::Ospf, push(&two)).await;
+        assert_eq!(ctx.rib.read().await.generation(), before);
+        for source in [RouteSource::Static, RouteSource::Ospf, RouteSource::Bgp] {
+            let mut rib = ctx.rib.read().await.clone();
+            let mut e = rib.best_route(&default).unwrap().clone();
+            e.source = source;
+            e.interfaces.clear();
+            rib.insert(e);
+            assert_eq!(rib.best_route(&default).unwrap().source, source);
+        }
+        dispatch(&ctx, IgpFamily::Ospf, push(&two[1..])).await;
+        assert!(ctx.rib.read().await.best_route(&default).is_none());
+        dispatch(&ctx, IgpFamily::Ospf, push(&[])).await;
+        assert_eq!(ctx.rib.read().await.count_source(RouteSource::Dhcp), 0);
+        for role in Role::ALL {
+            assert_eq!(allowed(role, &push(&[])), role == Role::Dhcpcd, "{role:?}");
         }
     }
 

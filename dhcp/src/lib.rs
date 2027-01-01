@@ -1,15 +1,18 @@
-//! `nos-dhcp`: the `DHCPv4` packet pieces `nos-ztpd` and `nos-relayd` share, with
-//! no NOS dependencies (#1743, #1841): the fixed header, the cookie, a bounded
-//! option walker and builder, and an IPv4/UDP frame builder. `agent` (v4 relay
-//! edits, option 82) and `v6` (relay messages) serve `nos-relayd`. State
-//! machines are not here.
+//! `nos-dhcp`: the DHCP packet pieces `nos-ztpd`, `nos-relayd` and
+//! `nos-dhcpcd` share, with no NOS dependencies (#1743, #1841, #2068): the
+//! fixed header, the cookie, a bounded option walker and builder, and an
+//! IPv4/UDP frame builder. `agent` (v4 relay edits, option 82) and `v6` (relay
+//! messages) serve `nos-relayd`; `v4` and `v6_client` are the client messages.
+//! State machines are not here.
 //!
 //! Every reader is bounds-checked: a malformed packet is `None`, never a panic.
 
 use std::net::Ipv4Addr;
 
 pub mod agent;
+pub mod v4;
 pub mod v6;
+pub mod v6_client;
 
 /// Server port.
 pub const SERVER_PORT: u16 = 67;
@@ -26,12 +29,19 @@ pub const OPT_PAD: u8 = 0;
 pub const OPT_SUBNET_MASK: u8 = 1;
 pub const OPT_ROUTER: u8 = 3;
 pub const OPT_DNS: u8 = 6;
+pub const OPT_HOSTNAME: u8 = 12;
+pub const OPT_NTP: u8 = 42;
 pub const OPT_REQUESTED_IP: u8 = 50;
 pub const OPT_LEASE_TIME: u8 = 51;
 pub const OPT_MSG_TYPE: u8 = 53;
 pub const OPT_SERVER_ID: u8 = 54;
 pub const OPT_PARAM_LIST: u8 = 55;
+pub const OPT_RENEW_TIME: u8 = 58;
+pub const OPT_REBIND_TIME: u8 = 59;
+pub const OPT_CLIENT_ID: u8 = 61;
 pub const OPT_BOOTFILE: u8 = 67;
+/// Classless static routes (RFC 3442).
+pub const OPT_CLASSLESS_ROUTES: u8 = 121;
 pub const OPT_END: u8 = 255;
 
 /// DHCP message types (option 53).
@@ -120,6 +130,13 @@ impl Builder {
     #[must_use]
     pub fn broadcast(mut self) -> Self {
         self.0[10] = 0x80;
+        self
+    }
+
+    /// Sets `ciaddr`.
+    #[must_use]
+    pub fn ciaddr(mut self, a: Ipv4Addr) -> Self {
+        self.0[12..16].copy_from_slice(&a.octets());
         self
     }
 

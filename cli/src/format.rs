@@ -1948,6 +1948,7 @@ fn render_route_source(source: RouteSourceKind) -> &'static str {
         RouteSourceKind::Vpn => "vpn",
         RouteSourceKind::Isis => "isis",
         RouteSourceKind::Leak => "leak",
+        RouteSourceKind::Dhcp => "dhcp",
     }
 }
 
@@ -3330,6 +3331,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         anycast_gateway_mac,
         timezone,
         sflow,
+        dhcp_client_profiles,
     } = diff;
     let mut lines = Vec::new();
 
@@ -3383,6 +3385,7 @@ pub fn render_diff(diff: &ConfigDiff, color: bool) -> String {
         stamp_reflectors,
         isis_instances,
         isis_profiles,
+        dhcp_client_profiles,
     ] {
         for section in sections {
             render_section(&mut lines, section, 0, color);
@@ -4946,6 +4949,7 @@ mod tests {
 
     fn sub_status(tag: u16, addresses: Vec<InterfaceAddress>) -> SubinterfaceStatus {
         SubinterfaceStatus {
+            dhcp_leases: Vec::new(),
             description: None,
             shutdown: false,
             mtu: 1500,
@@ -5445,6 +5449,7 @@ mod tests {
             (RouteSourceKind::Connected, "connected"),
             (RouteSourceKind::Evpn, "evpn"),
             (RouteSourceKind::Vpn, "vpn"),
+            (RouteSourceKind::Dhcp, "dhcp"),
         ] {
             assert_eq!(render_route_source(s), want);
         }

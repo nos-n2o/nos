@@ -12,7 +12,7 @@ use nos_proto::{
     VlanTag,
 };
 use rtnetlink::packet_route::address::{
-    AddressAttribute, AddressMessage, AddressProtocol, AddressScope,
+    AddressAttribute, AddressMessage, AddressProtocol, AddressScope, CacheInfo,
 };
 use rtnetlink::packet_route::link::{
     BondMode, InfoBridgePort, InfoKind, InfoPortData, InfoPortKind, LinkAttribute, LinkFlags,
@@ -35,6 +35,7 @@ use super::{
     steering::{self, Op, SteeringState, Wanted, STEERING_PRIO},
     BridgePortRef, DriverError, InterfaceDriver, LinkWatch, Lookup, DEFAULT_MTU,
 };
+use crate::dhcp::{is_leased, stale, DhcpLeases};
 use crate::state::{
     BroadcastDomainState, InterfaceState, PortAggregateState, StpPorts, SubinterfaceState,
 };
@@ -248,6 +249,8 @@ enum TaggedMaster {
     Vrf {
         routing_table: Option<String>,
         addresses: Vec<InterfaceAddress>,
+        /// The leases of its DHCP client (#2068).
+        dhcp: Option<DhcpLeases>,
         /// Per-subinterface MTU override; `None` follows the parent.
         mtu: Option<u32>,
         /// `Subinterface.shutdown`: the sub-link is written down.
@@ -269,6 +272,28 @@ fn is_nos_address(msg: &AddressMessage) -> bool {
     msg.attributes
         .iter()
         .any(|a| matches!(a, AddressAttribute::Protocol(p) if u8::from(*p) == ADDR_PROTO))
+}
+
+/// `(preferred, valid)` seconds left; the kernel sends them for every address.
+fn lifetimes(msg: &AddressMessage) -> (u32, u32) {
+    let info = msg.attributes.iter().find_map(|a| match a {
+        AddressAttribute::CacheInfo(c) => Some((c.ifa_preferred, c.ifa_valid)),
+        _ => None,
+    });
+    info.unwrap_or((u32::MAX, u32::MAX))
+}
+
+fn with_lifetimes(
+    mut req: rtnetlink::AddressAddRequest,
+    preferred: u32,
+    valid: u32,
+) -> rtnetlink::AddressAddRequest {
+    let mut info = CacheInfo::default();
+    info.ifa_preferred = preferred;
+    info.ifa_valid = valid;
+    let attributes = &mut req.message_mut().attributes;
+    attributes.push(AddressAttribute::CacheInfo(info));
+    req
 }
 
 /// Whether the link carries NOS's `IFLA_IFALIAS` marker.
@@ -942,12 +967,20 @@ impl LinuxInterfaceDriver {
         interface: &str,
         index: u32,
         desired: &[InterfaceAddress],
+        dhcp: Option<&DhcpLeases>,
         all_owned: bool,
     ) -> Result<(), DriverError> {
         // ponytail: label is stored in config but never applied to the
         // kernel (no `ip addr ... label` call) — upgrade when a consumer
         // needs it.
-        let desired: Vec<IpNet> = desired.iter().map(|a| a.address).collect();
+        let leases = dhcp.map(|d| d.kernel(desired)).unwrap_or_default();
+        // A leased address of the process before, until `nos-dhcpcd` speaks.
+        let keep_leased = dhcp.is_some_and(DhcpLeases::unknown);
+        let desired: Vec<IpNet> = desired
+            .iter()
+            .map(|a| a.address)
+            .chain(leases.iter().map(|l| l.0))
+            .collect();
         let desired = &desired[..];
         let mut observed: Vec<(IpNet, AddressMessage)> = Vec::new();
         let mut addrs = self
@@ -979,7 +1012,10 @@ impl LinuxInterfaceDriver {
         // a device NOS created itself) may be removed (#1515).
         let marked: Vec<(IpNet, bool)> = observed
             .iter()
-            .map(|(net, msg)| (*net, all_owned || is_nos_address(msg)))
+            .map(|(net, msg)| {
+                let kept = keep_leased && is_leased(lifetimes(msg).1);
+                (*net, (all_owned || is_nos_address(msg)) && !kept)
+            })
             .collect();
         let plan = plan_addresses(&marked, desired);
         let (to_add, to_remove, to_adopt) = (plan.to_add, plan.to_remove, plan.to_adopt);
@@ -1001,7 +1037,23 @@ impl LinuxInterfaceDriver {
                 }
             }
         }
-        for net in to_adopt {
+        let leased = |net| leases.iter().find(|l| l.0 == net);
+        for (net, preferred, valid) in &leases {
+            let present = observed.iter().find(|(o, _)| o == net);
+            if !present.is_some_and(|(_, m)| stale(lifetimes(m), (*preferred, *valid))) {
+                continue;
+            }
+            let req = with_lifetimes(self.stamped_add(index, *net), *preferred, *valid);
+            match req.replace().execute().await {
+                Ok(()) => {
+                    debug!(interface = %interface, address = %net, valid, "extended leased address");
+                }
+                Err(e) => {
+                    warn!(interface = %interface, address = %net, error = %e, evt = "interface-address-failed", "failed to extend leased address");
+                }
+            }
+        }
+        for net in to_adopt.into_iter().filter(|n| leased(*n).is_none()) {
             match self.stamped_add(index, net).replace().execute().await {
                 Ok(()) => {
                     info!(interface = %interface, address = %net, "adopted interface address");
@@ -1013,7 +1065,11 @@ impl LinuxInterfaceDriver {
             }
         }
         for net in to_add {
-            match self.stamped_add(index, net).execute().await {
+            let mut req = self.stamped_add(index, net);
+            if let Some((_, preferred, valid)) = leased(net) {
+                req = with_lifetimes(req, *preferred, *valid);
+            }
+            match req.execute().await {
                 Ok(()) => {
                     info!(interface = %interface, address = %net, evt = "added-interface-address", "added interface address");
                     self.links.applied();
@@ -1310,13 +1366,21 @@ impl LinuxInterfaceDriver {
                 TaggedMaster::Vrf {
                     routing_table,
                     addresses,
+                    dhcp,
                     ..
                 } => {
                     let vrf_ifname = self.vrf_lookup(routing_table.as_deref()).await;
                     self.reconcile_master_lookup(&subname, &sub_link, vrf_ifname, MasterKind::Vrf)
                         .await?;
-                    self.reconcile_addresses(&subname, sub_link.header.index, addresses, false)
-                        .await?;
+                    let dhcp = dhcp.as_ref();
+                    self.reconcile_addresses(
+                        &subname,
+                        sub_link.header.index,
+                        addresses,
+                        dhcp,
+                        false,
+                    )
+                    .await?;
                 }
             }
 
@@ -1393,7 +1457,8 @@ impl LinuxInterfaceDriver {
         let tag0 = subinterfaces.iter().find(|s| s.tag == 0);
         let physical_addresses: &[InterfaceAddress] =
             tag0.map_or(&[][..], |s| s.addresses.as_slice());
-        self.reconcile_addresses(name, index, physical_addresses, false)
+        let dhcp = tag0.and_then(|s| s.dhcp.as_ref());
+        self.reconcile_addresses(name, index, physical_addresses, dhcp, false)
             .await?;
 
         let vrf_ifname = self
@@ -1482,6 +1547,7 @@ impl LinuxInterfaceDriver {
                 TaggedMaster::Vrf {
                     routing_table: s.routing_table.clone(),
                     addresses: s.addresses.clone(),
+                    dhcp: s.dhcp.clone(),
                     mtu: s.mtu,
                     shutdown: s.shutdown,
                 },
@@ -1575,7 +1641,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             // (`desired.addresses`/`routing_table`) — it never has
             // `subinterfaces`/`switching_profile`/`port_aggregate`, so
             // there's nothing for `reconcile_physical_link` to share here.
-            self.reconcile_addresses(&desired.name, index, &desired.addresses, true)
+            self.reconcile_addresses(&desired.name, index, &desired.addresses, None, true)
                 .await?;
             let vrf_ifname = self.resolve_vrf_name(table_name).await;
             self.reconcile_master_lookup(&desired.name, &link, vrf_ifname, MasterKind::Vrf)
@@ -1642,7 +1708,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
                 debug!(interface = %name, device = %kernel_name, "loopback device not present, nothing to remove");
                 return Ok(());
             };
-            self.reconcile_addresses(&kernel_name, link.header.index, &[], true)
+            self.reconcile_addresses(&kernel_name, link.header.index, &[], None, true)
                 .await?;
             self.handle.link().del(link.header.index).execute().await?;
             info!(interface = %name, device = %kernel_name, evt = "deleted-loopback-device", "deleted loopback device");
@@ -1661,7 +1727,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             &StpPorts::default(),
         )
         .await?;
-        self.reconcile_addresses(name, link.header.index, &[], false)
+        self.reconcile_addresses(name, link.header.index, &[], None, false)
             .await?;
         self.reconcile_master(name, &link, None, MasterKind::Vrf)
             .await?;
@@ -1711,7 +1777,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
         .await?;
         super::bridge_mcast::reconcile_mcast(&self.handle, desired, &ifname, link.header.index)
             .await;
-        self.reconcile_addresses(&ifname, link.header.index, &desired.addresses, true)
+        self.reconcile_addresses(&ifname, link.header.index, &desired.addresses, None, true)
             .await?;
         let vrf_ifname = self.vrf_lookup(desired.routing_table.as_deref()).await;
         self.reconcile_master_lookup(&ifname, &link, vrf_ifname, MasterKind::Vrf)
@@ -2433,7 +2499,7 @@ impl InterfaceDriver for LinuxInterfaceDriver {
             } else {
                 Vec::new()
             };
-            self.reconcile_addresses(&name, index, &desired, true)
+            self.reconcile_addresses(&name, index, &desired, None, true)
                 .await?;
             if spec.drops() {
                 // Installed once: a re-add would reset the drop counters.
@@ -2878,6 +2944,7 @@ mod tests {
     #[test]
     fn sub_link_shutdown_only_for_l3_subinterfaces() {
         let vrf = |shutdown| TaggedMaster::Vrf {
+            dhcp: None,
             routing_table: None,
             addresses: Vec::new(),
             mtu: None,
@@ -3131,6 +3198,7 @@ mod tests {
         let desired = [(
             VlanTag::Dot1q(10),
             TaggedMaster::Vrf {
+                dhcp: None,
                 shutdown: false,
                 routing_table: None,
                 addresses: vec![],

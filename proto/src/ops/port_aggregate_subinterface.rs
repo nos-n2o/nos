@@ -286,6 +286,7 @@ fn ensure_subinterface_mut<'a>(
     let agg = find_aggregate_mut(config, port_aggregate)?;
     if !agg.subinterfaces.iter().any(|s| s.tag == tag) {
         agg.subinterfaces.push(Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -487,6 +488,7 @@ mod tests {
     #[test]
     fn set_and_clear_touch_only_the_tagged_subinterface() {
         let sub = |tag| Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -570,6 +572,7 @@ mod tests {
             port_aggregates: vec![aggregate(
                 "bond1",
                 vec![Subinterface {
+                    dhcp_client: None,
                     vrrp_groups: Vec::new(),
                     multicast: crate::schema::MulticastInterface::default(),
                     description: None,

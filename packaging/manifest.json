@@ -24,6 +24,7 @@
     "nos-qosd": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-macsecd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-stampd": { "caps": ["net_bind_service"], "mode": "0750", "group": "nos" },
+    "nos-dhcpcd": { "caps": ["net_raw", "net_bind_service"], "mode": "0750", "group": "nos" },
     "nos-stpd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
     "nos-acld": { "caps": ["net_admin"], "mode": "0750", "group": "nos" },
     "nos-radvd": { "caps": ["net_raw"], "mode": "0750", "group": "nos" },
@@ -74,6 +75,7 @@
     "nos-qosd": 10025,
     "nos-macsecd": 10026,
     "nos-stampd": 10027,
+    "nos-dhcpcd": 10028,
     "nos-nscd": 989
   },
   "own_group": ["nos-nscd"],

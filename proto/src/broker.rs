@@ -92,6 +92,9 @@ pub enum ServiceRef {
     /// The single `nos-stampd` instance (#2065), resolved directly like `Macsec`.
     /// Appended (postcard indexes variants by position).
     Stamp,
+    /// The single `nos-dhcpcd` instance (#2068), resolved directly like `Stamp`.
+    /// Appended (postcard indexes variants by position).
+    DhcpClient,
 }
 
 impl ServiceRef {
@@ -125,6 +128,7 @@ impl ServiceRef {
             ServiceRef::Qos => Role::Qosd,
             ServiceRef::Macsec => Role::Macsecd,
             ServiceRef::Stamp => Role::Stampd,
+            ServiceRef::DhcpClient => Role::Dhcpcd,
         }
     }
 
@@ -157,7 +161,8 @@ impl ServiceRef {
             | ServiceRef::Sflow
             | ServiceRef::Qos
             | ServiceRef::Macsec
-            | ServiceRef::Stamp => "",
+            | ServiceRef::Stamp
+            | ServiceRef::DhcpClient => "",
         }
     }
 }
@@ -234,11 +239,13 @@ pub enum Role {
     Macsecd,
     /// `nos-stampd` (#2065). Appended like `Macsecd`.
     Stampd,
+    /// `nos-dhcpcd` (#2068). Appended like `Stampd`.
+    Dhcpcd,
 }
 
 impl Role {
     /// Every role, in declaration order.
-    pub const ALL: [Role; 30] = [
+    pub const ALL: [Role; 31] = [
         Role::Watchdog,
         Role::Configd,
         Role::Logd,
@@ -269,6 +276,7 @@ impl Role {
         Role::Qosd,
         Role::Macsecd,
         Role::Stampd,
+        Role::Dhcpcd,
     ];
 
     /// The role's name as used in `nos://<role>/<name>` identities.
@@ -304,6 +312,7 @@ impl Role {
             Role::Qosd => "qosd",
             Role::Macsecd => "macsecd",
             Role::Stampd => "stampd",
+            Role::Dhcpcd => "dhcpcd",
         }
     }
 

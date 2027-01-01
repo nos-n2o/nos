@@ -9,6 +9,7 @@ use crate::validators::{
     unique_key_in,
 };
 
+use super::dhcp_client_profile::{dhcp_client_reference_valid, valid_dhcp_clients};
 use super::dhcp_relay_profile::dhcp_relay_reference_valid;
 use super::{Config, LldpDestination, LldpLocation, VlanTag};
 use nos_proto_derive::Cli;
@@ -218,6 +219,12 @@ pub struct Subinterface {
     #[garde(custom(|p: &Option<String>, ctx: &Config| dhcp_relay_reference_valid(p.as_ref(), ctx)))]
     #[cli(topic = InterfaceDhcpRelay, words = "dhcp-relay")]
     pub dhcp_relay: Option<String>,
+
+    /// Names a `DhcpClientProfile`: take an address from DHCP (#2068).
+    #[serde(default)]
+    #[garde(custom(|p: &Option<String>, ctx: &Config| dhcp_client_reference_valid(p.as_ref(), ctx)))]
+    #[cli(topic = InterfaceDhcpClient, words = "dhcp-client")]
+    pub dhcp_client: Option<String>,
 
     /// Names an `Acl` filtering IP packets arriving on this subinterface; the
     /// placement rules are `acl::valid_acl_references`.
@@ -971,6 +978,8 @@ pub(crate) fn valid_interfaces(interfaces: &[Interface], ctx: &Config) -> garde:
     valid_isis_attachments(interfaces, ctx)?;
     for iface in interfaces {
         valid_subinterface_mtus(&iface.subinterfaces, iface.mtu)?;
+        let link = (iface.l3.accept_ra, iface.dhcp_relay.is_some());
+        valid_dhcp_clients(&iface.name, &iface.subinterfaces, link, ctx)?;
     }
     valid_subinterface_and_switching_profile_tags(interfaces, ctx)?;
     valid_port_aggregate_membership(interfaces)?;
@@ -1071,6 +1080,7 @@ mod tests {
     fn physical_with_l3(name: &str, addresses: &[&str], routing_table: Option<&str>) -> Interface {
         let mut iface = interface(name, &[], None);
         iface.subinterfaces = vec![Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -1291,6 +1301,7 @@ mod tests {
     fn duplicate_address_different_label_still_conflicts() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -1327,6 +1338,7 @@ mod tests {
     fn loopback_with_subinterfaces_fails() {
         let mut iface = interface("loopback-rt1", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -1370,6 +1382,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                dhcp_client: None,
                 vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
@@ -1390,6 +1403,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                dhcp_client: None,
                 vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
@@ -1418,6 +1432,7 @@ mod tests {
     fn subinterface_tag_4095_fails() {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -1446,6 +1461,7 @@ mod tests {
         let mut iface = interface("eth0", &[], None);
         iface.subinterfaces = vec![
             Subinterface {
+                dhcp_client: None,
                 vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,
@@ -1466,6 +1482,7 @@ mod tests {
                 isis_profile: None,
             },
             Subinterface {
+                dhcp_client: None,
                 vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,

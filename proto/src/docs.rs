@@ -1489,6 +1489,26 @@ InterfaceL3Urpf,
     BgpPeerGroupVpnNextHopSelf,
     /// `BgpPeerGroup.site_of_origin`
     BgpPeerGroupSiteOfOrigin,
+    /// `Config.dhcp_client_profiles`
+    DhcpClientProfile,
+    /// `DhcpClientProfile.ipv4`
+    DhcpClientIpv4,
+    /// `DhcpClientProfile.ipv6`
+    DhcpClientIpv6,
+    /// `DhcpClientProfile.distance`
+    DhcpClientDistance,
+    /// `DhcpClientProfile.hostname`
+    DhcpClientHostname,
+    /// `DhcpClientProfile.client_id`
+    DhcpClientClientId,
+    /// `DhcpClientProfile.release_on_shutdown`
+    DhcpClientReleaseOnShutdown,
+    /// `DhcpClientProfile.request_dns`
+    DhcpClientRequestDns,
+    /// `DhcpClientProfile.request_ntp`
+    DhcpClientRequestNtp,
+    /// `Subinterface.dhcp_client`
+    InterfaceDhcpClient,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

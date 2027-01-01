@@ -21,6 +21,7 @@ pub mod community_alias;
 /// Named groups of community aliases (`CommunityGroup`) for RPL scripts.
 pub mod community_group;
 /// DHCP relay profiles (`DhcpRelayProfile`, #1743).
+pub mod dhcp_client_profile;
 pub mod dhcp_relay_profile;
 /// DNS resolver settings (`DnsSettings`, #1773).
 pub mod dns;
@@ -127,6 +128,7 @@ pub use bgp_peer_group::{
 pub use broadcast_domain::BroadcastDomain;
 pub use community_alias::CommunityAlias;
 pub use community_group::CommunityGroup;
+pub use dhcp_client_profile::DhcpClientProfile;
 pub use dhcp_relay_profile::{DhcpRelayOption82, DhcpRelayProfile, DhcpRelayServer};
 pub use dns::{DnsServer, DnsSettings};
 pub use host::Host;
@@ -539,6 +541,13 @@ pub struct Config {
     #[garde(dive, custom(|s: &SflowSettings, ctx: &Config| sflow::valid_sflow(s, ctx)))]
     #[cli(topic = Sflow, words = "sflow")]
     pub sflow: SflowSettings,
+
+    /// Named DHCP client settings, referenced by `dhcp-client` from
+    /// subinterfaces (`nos-dhcpcd`, #2068).
+    #[serde(default)]
+    #[garde(dive, custom(|v: &Vec<DhcpClientProfile>, _ctx: &Config| v.iter().try_for_each(|p| p.check().map_err(garde::Error::new))))]
+    #[cli(topic = DhcpClientProfile, words = "dhcp-client-profile")]
+    pub dhcp_client_profiles: Vec<DhcpClientProfile>,
 }
 
 impl Config {
@@ -608,6 +617,7 @@ impl Default for Config {
             anycast_gateway_mac: None,
             timezone: default_timezone(),
             sflow: SflowSettings::default(),
+            dhcp_client_profiles: Vec::new(),
         }
     }
 }

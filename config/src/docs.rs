@@ -260,6 +260,46 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Attach a DHCP relay profile.",
             "Names a `dhcp-relay-profile`. The link then relays DHCP to the profile servers.",
         ),
+        Topic::DhcpClientProfile => (
+            "Named DHCP client settings.",
+            "A profile is attached to a subinterface with `dhcp-client <profile>`. `nos-dhcpcd` then takes an address from DHCPv4 (RFC 2131) and DHCPv6 (RFC 8415). At least one of `ipv4` and `ipv6`.",
+        ),
+        Topic::DhcpClientIpv4 => (
+            "Run the DHCPv4 client.",
+            "Default false. The lease gives the address and, in a routing table, the routes of option 121 or the default route of option 3.",
+        ),
+        Topic::DhcpClientIpv6 => (
+            "Run the DHCPv6 client.",
+            "Default false. Addresses only (IA_NA), no prefix delegation. The link needs `l3 accept-ra`: the default route comes from Router Advertisements, in the kernel, and is not in `show route`.",
+        ),
+        Topic::DhcpClientDistance => (
+            "Set the administrative distance of the DHCP routes.",
+            "1 to 255. Default: `distance dhcp` of the routing table (254), so a static route wins.",
+        ),
+        Topic::DhcpClientHostname => (
+            "Set the host name sent to the DHCPv4 server.",
+            "Option 12, 1 to 63 letters, digits, `-` and `.`. Default: not sent.",
+        ),
+        Topic::DhcpClientClientId => (
+            "Set the client identifier sent to the DHCPv4 server.",
+            "Option 61 with type 0, 1 to 64 printable ASCII characters. Default: the MAC address of the link (type 1). DHCPv6 always uses a DUID made from the MAC address.",
+        ),
+        Topic::DhcpClientReleaseOnShutdown => (
+            "Release the lease when the client process stops.",
+            "Default false: a restart keeps the address and asks the server to confirm it.",
+        ),
+        Topic::DhcpClientRequestDns => (
+            "Ask the server for DNS servers.",
+            "Default false. `show dhcp client detail` shows them; the router does not use them.",
+        ),
+        Topic::DhcpClientRequestNtp => (
+            "Ask the server for NTP servers.",
+            "Default false. `show dhcp client detail` shows them; the router does not use them.",
+        ),
+        Topic::InterfaceDhcpClient => (
+            "Take an address from DHCP.",
+            "Names a `dhcp-client-profile`. Static addresses may stay on the same subinterface. Not together with `dhcp-relay` on the same link.",
+        ),
         Topic::ProbePolicy => (
             "Limits of ping, traceroute and mtr.",
             "Every value has a default and a fixed ceiling that no config can pass. `nos-probed` enforces them.",
@@ -993,7 +1033,7 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
         Topic::RoutingTableDistance => (
             "Set the administrative distance of each route source in this table.",
             "Lower wins when several sources offer the same prefix. Unset keeps the default: \
-             static 1, ebgp 20, ibgp 200, ospf-intra/inter/external 110, evpn 200, vpn 200. \
+             static 1, ebgp 20, ibgp 200, ospf-intra/inter/external 110, evpn 200, vpn 200, dhcp 254. \
              Connected routes are always 0.",
         ),
         Topic::RoutingTableDistanceValue => (

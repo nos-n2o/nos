@@ -2175,6 +2175,29 @@ name = "nos-dhcp"
 version = "0.1.0"
 
 [[package]]
+name = "nos-dhcp-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "futures",
+ "getrandom 0.4.3",
+ "ipnet",
+ "libc",
+ "nos-daemon",
+ "nos-dhcp",
+ "nos-dylib",
+ "nos-pki",
+ "nos-proto",
+ "nos-test-support",
+ "socket2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "nos-dns"
 version = "0.1.0"
 dependencies = [

@@ -20,6 +20,8 @@ pub mod codec;
 pub mod config_path;
 /// State derived from the config after an edit (routing-table cross references).
 pub mod derive;
+/// DHCP client query protocol and lease types (#2068).
+pub mod dhcp_client;
 /// Config diffs between two configs, scoped per supervised daemon.
 pub mod diff;
 /// Help-topic and command-documentation wire types served by `nos-configd`.
@@ -103,6 +105,10 @@ pub use broker::{
 pub use capture::{CaptureProto, CaptureSpec, CaptureTerm, Dir};
 pub use codec::IpcCodec;
 pub use derive::sync_routing_table_refs;
+pub use dhcp_client::{
+    DhcpClientEvent, DhcpClientLinkStatus, DhcpClientRequest, DhcpClientState, DhcpClientStatus,
+    DhcpLeaseAddress, DhcpRoute,
+};
 pub use diff::{
     diff_configs, diff_configs_for_role, merge_configs, ConfigDiff, DiffScope, DiffStatus,
     FieldDiff, MergeConflict, SectionDiff,
