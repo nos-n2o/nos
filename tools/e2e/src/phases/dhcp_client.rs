@@ -174,6 +174,9 @@ async fn attach(a: &Router, tag: u16, profile: Option<DhcpClientProfile>) -> any
         s.routing_table = Some("rt1".into());
         s.dhcp_client = profile.as_ref().map(|p| p.name.clone());
         s.l3.accept_ra = tag == TAG;
+        if profile.is_none() {
+            s.addresses.clear();
+        }
         if let Some(p) = profile {
             c.dhcp_client_profiles.retain(|o| o.name != p.name);
             c.dhcp_client_profiles.push(p);
@@ -468,7 +471,9 @@ async fn tagged_both_families(w: &World) -> anyhow::Result<()> {
                 label: None,
             })
         };
-        i.context("eth1")?.subinterfaces.push(Subinterface {
+        let subs = &mut i.context("eth1")?.subinterfaces;
+        subs.retain(|s| s.tag != TAG);
+        subs.push(Subinterface {
             tag: TAG,
             routing_table: Some("rt1".into()),
             addresses: vec![
@@ -479,6 +484,7 @@ async fn tagged_both_families(w: &World) -> anyhow::Result<()> {
             ra_profile: Some("wan".into()),
             ..Subinterface::default()
         });
+        c.ra_profiles.retain(|p| p.name != "wan");
         c.ra_profiles.push(nos_proto::schema::RaProfile {
             name: "wan".into(),
             managed: true,
