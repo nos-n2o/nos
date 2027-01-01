@@ -18,6 +18,7 @@ nos-pki        = { workspace = true }
 nos-proto      = { workspace = true }
 nos-daemon     = { workspace = true }
 nos-dhcp       = { workspace = true }
+nos-l2-socket  = { workspace = true }
 tokio          = { workspace = true, features = ["signal", "net", "time"] }
 tokio-util     = { workspace = true }
 tracing        = { workspace = true }

@@ -185,21 +185,20 @@ pub fn from_v4(r: &Reply, now: Instant) -> Result<Lease, &'static str> {
     })
 }
 
+type Routes = Vec<(Ipv4Net, Ipv4Addr)>;
+
 /// The routes of the lease and how many were left out. With option 121 the
 /// routers of option 3 are ignored (RFC 3442). A router must be another host on
 /// the subnet of the lease.
-fn routes(r: &Reply, net: Ipv4Net) -> Result<(Vec<(Ipv4Net, Ipv4Addr)>, usize), &'static str> {
-    let wanted = match &r.classless {
-        Some(raw) => classless_routes(raw).ok_or("option 121 is malformed")?,
-        None => {
-            let first = r.routers.first();
-            first
-                .map(|g| (Ipv4Addr::UNSPECIFIED, 0, *g))
-                .into_iter()
-                .collect()
-        }
+fn routes(r: &Reply, net: Ipv4Net) -> Result<(Routes, usize), &'static str> {
+    let wanted = if let Some(raw) = &r.classless {
+        classless_routes(raw).ok_or("option 121 is malformed")?
+    } else {
+        let first = r.routers.first();
+        let default = first.map(|g| (Ipv4Addr::UNSPECIFIED, 0, *g));
+        default.into_iter().collect()
     };
-    let mut out: Vec<(Ipv4Net, Ipv4Addr)> = Vec::new();
+    let mut out: Routes = Vec::new();
     let all = wanted.len();
     for (dst, len, router) in wanted {
         let Ok(dst) = Ipv4Net::new(dst, len) else {
@@ -306,8 +305,8 @@ mod tests {
 
     #[test]
     fn a_hostile_v4_lease_is_refused() {
-        let now = Instant::now();
         type Set = fn(&mut Reply);
+        let now = Instant::now();
         let bad: [(&str, Set); 17] = [
             ("unspecified", |r| r.yiaddr = ip("0.0.0.0")),
             ("this network", |r| r.yiaddr = ip("0.1.2.3")),

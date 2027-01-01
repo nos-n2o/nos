@@ -384,6 +384,7 @@ mod tests {
     use super::*;
     use nos_proto::DhcpLeaseAddress;
 
+    const NO_PACKET: [Packet; 0] = [];
     const S: fn(u64) -> Duration = Duration::from_secs;
     const ADDR: &str = "2001:db8::50";
 
@@ -459,7 +460,7 @@ mod tests {
     fn bound(now: Instant) -> Client {
         let mut c = requesting(now);
         let r = answer(&c, REPLY, 1, lease(ADDR)).encode();
-        assert!(c.on_packet(now, &r).is_empty());
+        assert_eq!(c.on_packet(now, &r), NO_PACKET);
         assert_eq!((c.core.state, c.core.binds), (State::Bound, 1));
         c
     }
@@ -468,9 +469,9 @@ mod tests {
     fn a_lease_is_renewed_rebound_and_ends() {
         let now = Instant::now();
         let mut c = bound(now);
-        let (t, p) = tick(&mut c);
+        let (t, packets) = tick(&mut c);
         assert_eq!(t, now + S(400));
-        let m = sent(&p);
+        let m = sent(&packets);
         assert_eq!((m.kind, m.server_id), (RENEW, Some(vec![1])));
         let r = answer(&c, REPLY, 1, lease(ADDR)).encode();
         c.on_packet(t, &r);
@@ -479,9 +480,9 @@ mod tests {
         let from = t;
         let (t, _) = tick(&mut c);
         assert_eq!(t, from + S(400));
-        let (t, p) = tick(&mut c);
+        let (t, packets) = tick(&mut c);
         assert_eq!(t, from + S(410));
-        let m = sent(&p);
+        let m = sent(&packets);
         assert_eq!((m.kind, m.elapsed), (RENEW, Some(1000)));
         let mut last = (t, Vec::new());
         while c.core.state == State::Renewing {
@@ -507,7 +508,7 @@ mod tests {
         for (server, pref) in [(1, None), (2, Some(9)), (3, Some(9))] {
             let mut a = answer(&c, ADVERTISE, server, lease(ADDR));
             a.preference = pref;
-            assert!(c.on_packet(now, &a.encode()).is_empty());
+            assert_eq!(c.on_packet(now, &a.encode()), NO_PACKET);
         }
         let (t, p) = tick(&mut c);
         assert_eq!(t, now + S(1));
@@ -543,11 +544,11 @@ mod tests {
 
     #[test]
     fn answers_that_are_not_for_this_exchange_change_nothing() {
+        type Set = fn(&mut Message);
         let now = Instant::now();
         let mut c = client();
         c.start(now);
         let good = answer(&c, ADVERTISE, 1, lease(ADDR));
-        type Set = fn(&mut Message);
         let bad: [Set; 5] = [
             |m| m.xid += 1,
             |m| m.client_id = Some(vec![9]),
@@ -558,7 +559,7 @@ mod tests {
         for set in bad {
             let mut m = good.clone();
             set(&mut m);
-            assert!(c.on_packet(now, &m.encode()).is_empty());
+            assert_eq!(c.on_packet(now, &m.encode()), NO_PACKET);
             assert!(c.best.is_none());
         }
         assert_eq!(c.core.rejected, 0);
@@ -591,7 +592,7 @@ mod tests {
         ] {
             let mut c = requesting(now);
             let r = answer(&c, REPLY, 1, ia).encode();
-            assert!(c.on_packet(now, &r).is_empty());
+            assert_eq!(c.on_packet(now, &r), NO_PACKET);
             assert_eq!(c.core.state, State::Init);
             assert_eq!(sent(&tick(&mut c).1).kind, SOLICIT);
         }
@@ -609,10 +610,10 @@ mod tests {
         let mut c = bound(now);
         tick(&mut c);
         let r = answer(&c, REPLY, 1, refuse(1)).encode();
-        assert!(c.on_packet(now, &r).is_empty());
+        assert_eq!(c.on_packet(now, &r), NO_PACKET);
         let mut r = answer(&c, REPLY, 1, refuse(1));
         r.ias.clear();
-        assert!(c.on_packet(now, &r.encode()).is_empty());
+        assert_eq!(c.on_packet(now, &r.encode()), NO_PACKET);
         assert_eq!(c.core.state, State::Renewing);
         // A valid lifetime of 0 takes the address back.
         let mut ia = lease(ADDR);
@@ -661,7 +662,7 @@ mod tests {
         let now = Instant::now();
         let taken: [IpAddr; 2] = [ADDR.parse().unwrap(), "10.0.0.1".parse().unwrap()];
         let mut c = requesting(now);
-        assert!(c.set_taken(now, &taken).is_empty());
+        assert_eq!(c.set_taken(now, &taken), NO_PACKET);
         let r = answer(&c, REPLY, 1, lease(ADDR)).encode();
         let m = sent(&c.on_packet(now, &r));
         assert_eq!((m.kind, m.server_id), (DECLINE, Some(vec![1])));
@@ -681,7 +682,7 @@ mod tests {
         assert!(c.core.held.is_none() && c.core.deadline().is_none());
         let mut c = bound(now);
         c.core_mut().link_down();
-        assert!(c.release().is_empty());
+        assert_eq!(c.release(), NO_PACKET);
         assert!(c.core().held.is_none());
     }
 }

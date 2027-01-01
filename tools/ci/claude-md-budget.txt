@@ -42,6 +42,7 @@ stamp/CLAUDE.md 3500
 ztp/CLAUDE.md 2907
 dns/CLAUDE.md 1485
 dhcp/CLAUDE.md 950
+dhcp-client/CLAUDE.md 2900
 ntp/CLAUDE.md 3000
 probe/CLAUDE.md 3000
 probe-socket/CLAUDE.md 1000

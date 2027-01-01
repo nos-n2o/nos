@@ -8,6 +8,8 @@
 //! Every request is one stdout line (`dhcp offer`, `http GET /ztp.yaml`, ...),
 //! which is what the phase asserts on. Needs root (ports 67, 53, 80, 443).
 
+mod lease;
+
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -20,7 +22,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
 /// `nos-ztp-stub <serve flags>` runs the fixture; `nos-ztp-stub client <iface>
-/// <mac>` is a DHCP client on one link (#1743).
+/// <mac>` is a DHCP client on one link (#1743); `nos-ztp-stub lease` is an
+/// address server on one link (#2068).
 #[derive(Parser)]
 #[command(
     name = "nos-ztp-stub",
@@ -37,6 +40,7 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum Cmd {
     Client { iface: String, mac: String },
+    Lease(lease::Args),
 }
 
 #[derive(clap::Args)]
@@ -92,6 +96,10 @@ async fn main() -> anyhow::Result<()> {
             cmd: Some(Cmd::Client { iface, mac }),
             ..
         } => client(&[iface, mac], &Net::default()).await,
+        Cli {
+            cmd: Some(Cmd::Lease(a)),
+            ..
+        } => lease::run(&a).await,
         Cli { serve: Some(a), .. } => serve_all(&a, [67, 53, 80, 443]).await,
         _ => anyhow::bail!("usage: nos-ztp-stub <serve flags> | client <iface> <mac>"),
     }

@@ -973,7 +973,7 @@ impl LinuxInterfaceDriver {
         // ponytail: label is stored in config but never applied to the
         // kernel (no `ip addr ... label` call) — upgrade when a consumer
         // needs it.
-        let leases = dhcp.map(|d| d.kernel(desired)).unwrap_or_default();
+        let leases = dhcp.map_or_default(|d| d.kernel(desired));
         // A leased address of the process before, until `nos-dhcpcd` speaks.
         let keep_leased = dhcp.is_some_and(DhcpLeases::unknown);
         let desired: Vec<IpNet> = desired
@@ -1037,7 +1037,7 @@ impl LinuxInterfaceDriver {
                 }
             }
         }
-        let leased = |net| leases.iter().find(|l| l.0 == net);
+        let of_net = |net| leases.iter().find(|l| l.0 == net);
         for (net, preferred, valid) in &leases {
             let present = observed.iter().find(|(o, _)| o == net);
             if !present.is_some_and(|(_, m)| stale(lifetimes(m), (*preferred, *valid))) {
@@ -1053,7 +1053,7 @@ impl LinuxInterfaceDriver {
                 }
             }
         }
-        for net in to_adopt.into_iter().filter(|n| leased(*n).is_none()) {
+        for net in to_adopt.into_iter().filter(|n| of_net(*n).is_none()) {
             match self.stamped_add(index, net).replace().execute().await {
                 Ok(()) => {
                     info!(interface = %interface, address = %net, "adopted interface address");
@@ -1066,7 +1066,7 @@ impl LinuxInterfaceDriver {
         }
         for net in to_add {
             let mut req = self.stamped_add(index, net);
-            if let Some((_, preferred, valid)) = leased(net) {
+            if let Some((_, preferred, valid)) = of_net(net) {
                 req = with_lifetimes(req, *preferred, *valid);
             }
             match req.execute().await {

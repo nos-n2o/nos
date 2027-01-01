@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2026-12-31 {
+  revision 2027-01-01 {
     description "Generated.";
   }
 
@@ -1062,6 +1062,10 @@ module nos-config {
         description "Set the administrative distance of this route source.";
       }
       leaf isis {
+        type uint8;
+        description "Set the administrative distance of this route source.";
+      }
+      leaf dhcp {
         type uint8;
         description "Set the administrative distance of this route source.";
       }
@@ -2655,6 +2659,10 @@ module nos-config {
         type string;
         description "Attach a DHCP relay profile.";
       }
+      leaf dhcp_client {
+        type string;
+        description "Take an address from DHCP.";
+      }
       leaf acl_in {
         type string;
         description "Filter the IP packets received on this link.";
@@ -3705,6 +3713,10 @@ module nos-config {
       leaf dhcp_relay {
         type string;
         description "Attach a DHCP relay profile.";
+      }
+      leaf dhcp_client {
+        type string;
+        description "Take an address from DHCP.";
       }
       leaf acl_in {
         type string;
@@ -5173,6 +5185,45 @@ module nos-config {
     leaf-list interfaces {
       type string;
       description "Add a sampled interface.";
+    }
+  }
+  list dhcp_client_profiles {
+    key "name";
+    description "Named DHCP client settings.";
+    leaf name {
+      type string;
+    }
+    leaf ipv4 {
+      type boolean;
+      description "Run the DHCPv4 client.";
+    }
+    leaf ipv6 {
+      type boolean;
+      description "Run the DHCPv6 client.";
+    }
+    leaf distance {
+      type uint8;
+      description "Set the administrative distance of the DHCP routes.";
+    }
+    leaf hostname {
+      type string;
+      description "Set the host name sent to the DHCPv4 server.";
+    }
+    leaf client_id {
+      type string;
+      description "Set the client identifier sent to the DHCPv4 server.";
+    }
+    leaf release_on_shutdown {
+      type boolean;
+      description "Release the lease when the client process stops.";
+    }
+    leaf request_dns {
+      type boolean;
+      description "Ask the server for DNS servers.";
+    }
+    leaf request_ntp {
+      type boolean;
+      description "Ask the server for NTP servers.";
     }
   }
 }

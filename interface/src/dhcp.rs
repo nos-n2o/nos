@@ -131,7 +131,7 @@ mod tests {
     fn leases_run_out_and_never_hide_a_configured_address() {
         let d = DhcpLeases::default();
         assert!(d.unknown());
-        assert!(d.current(&[]).is_empty());
+        assert_eq!(d.current(&[]).len(), 0);
         let shared = d.clone();
         d.set(&[
             lease("10.0.0.5/24", 100, 50),

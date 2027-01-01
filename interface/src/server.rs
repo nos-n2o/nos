@@ -590,7 +590,7 @@ async fn apply_pushed(ctx: &Context, updated: Vec<InterfaceState>) {
 
 /// Effective sub-link MTU: the override, else the parent's.
 fn sub_status(s: crate::state::SubinterfaceState, parent_mtu: u32) -> SubinterfaceStatus {
-    let leases = s.dhcp.map(|d| d.current(&s.addresses)).unwrap_or_default();
+    let leases = s.dhcp.map_or_default(|d| d.current(&s.addresses));
     let mut addresses = s.addresses;
     addresses.extend(leases.iter().map(|l| nos_proto::InterfaceAddress {
         address: l.address,

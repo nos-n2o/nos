@@ -34,6 +34,7 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/config` | Running config | show |
 | POST | `/v1/config/save` | Save the running config to disk | transactions |
 | GET | `/v1/config/status` | Is the running config saved? | transactions |
+| GET | `/v1/dhcp-client` | DHCP clients: state, leased address, timers and counters per subinterface and family | show |
 | GET | `/v1/dhcp-relay` | DHCP relay counters per link and family: relayed packets and drops by reason | show |
 | GET | `/v1/events` | Follow the typed event stream (Server-Sent Events) | show |
 | GET | `/v1/fdb/{domain}` | A broadcast domain's forwarding database: local and EVPN-learned MACs, flood list | show |
@@ -120,4 +121,4 @@ The fixed routes of `nos-restd`, from [`openapi.json`](../openapi.json). See [th
 | GET | `/v1/vrrp` | Every VRRP virtual router: state, priorities, Active router, counters | show |
 | GET | `/v1/ztp` | Zero-touch provisioning: state, interface, URL, last error, attempts | show |
 
-1251 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.
+1264 more paths address the configuration tree, one per schema node, under `/v1/transactions/{tx}/<path>`. They are listed in `openapi.json` only.

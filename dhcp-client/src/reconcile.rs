@@ -15,6 +15,7 @@ use tracing::{debug, info, warn};
 
 use crate::link::{self, LinkConfig, Stop};
 use crate::link_client::Links;
+use crate::socket::Wire;
 use crate::state::Shared;
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
@@ -160,6 +161,7 @@ impl Clients {
                 self.links.clone(),
                 self.state.clone(),
                 self.watchdog_socket.clone(),
+                Wire::default(),
                 stop_rx,
             ));
             info!(interface = %name, profile = %l.profile.name, "dhcp client started");
@@ -322,7 +324,7 @@ mod tests {
             ["10.0.0.2", "10.0.0.3", "10.255.0.1"]
         );
         cfg.dhcp_client_profiles.clear();
-        assert!(desired(&cfg).is_empty());
+        assert_eq!(desired(&cfg).len(), 0);
     }
 
     #[test]

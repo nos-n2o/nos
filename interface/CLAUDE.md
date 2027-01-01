@@ -4,13 +4,14 @@ Reconciles configured network interfaces against the OS (binary `nos-interfaced`
 
 ## Why one process for all interfaces, unlike nos-ribd
 
-`RoutingTable`/`BgpInstance` each get an isolated in-memory computation (a RIB, a BGP session) that benefits from process isolation and independent restart. An interface is not an isolated resource — every `nos-interfaced` instance would ultimately be reaching into the same OS network namespace — so there's no isolation benefit to one process per interface, and per-interface spawn/teardown would only add churn on every config edit. Supervised as one fixed process: `docs/architecture/supervision.md`.
+`RoutingTable`/`BgpInstance` each get an isolated in-memory computation (a RIB, a BGP session) that benefits from process isolation and independent restart. An interface is not an isolated resource — every `nos-interfaced` instance would ultimately be reaching into the same OS network namespace — so one process per interface brings no isolation, only churn.
 
 
 ## Rules that bite
 
 - **Drivers.** `driver::InterfaceDriver` is selected by `--driver` (`linux` on Linux, `noop` elsewhere and in tests; `noop` only logs). The `linux` driver (`rtnetlink`) diffs live kernel state on every call, no private record, so it self-heals against drift.
 - **Creates only what it owns.** It configures existing interfaces and never creates one, except a `loopback-<table>` interface (a `dummy` device `lo<table_id>`), one bridge per `BroadcastDomain` (`br<id>`, `bridge_registry`), 802.1q sub-links (`<interface>.<tag>`), bonds (`bond<id>`, `port_aggregate_registry`) and VRRP macvlans (`driver/vrrp.rs`, `PushVrrpActive` kept like `lacp_active_members`, #1766).
+- **DHCP (#2068).** `PushDhcpLease` (`Dhcpcd`) fills `SubinterfaceState.dhcp` (`dhcp.rs`), one slot over all resyncs; before a push marked addresses stay.
 - **MACsec (#1847).** `ensure_macsec_links` runs before `apply`: `docs/internals/macsec.md`.
 - **Removes only what it added (#1515).** Kernel markers: `IFA_PROTO` 0x4e on addresses, `IFLA_IFALIAS` `nos` on sub-links (`driver/ownership.rs`); a present desired entry is adopted. Unmarked ones are never removed; loopback/bridge devices own all their addresses.
 - **MTU.** `desired.mtu.unwrap_or(DEFAULT_MTU)` (1500) is enforced on every link and bond; `SubinterfaceState.mtu` is the optional per-VLAN override (<= parent's effective MTU, never on tag 0, validated in `nos-proto`) and `SubinterfaceStatus.mtu` the effective value (override, else parent); the driver raises/lowers the parent first (`set parent mtu before vlan sub-interfaces`), then sets every tag>0 sub-link to override-else-parent each resync (`applied sub-interface mtu`; bridge-port sub-links follow the parent); a bond member with no `mtu` is left to the bonding driver. Kernel `Link`-scope addresses are never touched.

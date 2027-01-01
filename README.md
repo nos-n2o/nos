@@ -37,7 +37,7 @@ running.
   [IS-IS](docs/protocols/isis.md).
 - **Routed multicast** (IGMP, MLD, PIM-SM, PIM-SSM) and **VRRPv3**:
   [multicast](docs/protocols/multicast.md), [VRRP](docs/protocols/vrrp.md).
-- **Services and monitoring**: DHCP relay, NTP/NTS, DNS resolver, zero-touch
+- **Services and monitoring**: DHCP client and relay, NTP/NTS, DNS resolver, zero-touch
   provisioning, ping/traceroute/mtr, sFlow, port mirroring:
   [System](docs/protocols/system.md).
 - **LACP** (IEEE 802.1AX) and **LLDP** (IEEE 802.1AB), each a real

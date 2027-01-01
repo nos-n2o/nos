@@ -148,7 +148,7 @@ pub async fn run(
                     return;
                 }
             }
-            std::future::pending().await
+            std::future::pending::<()>().await;
         };
         tokio::select! {
             _ = want.changed() => {}

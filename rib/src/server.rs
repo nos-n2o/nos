@@ -598,20 +598,7 @@ async fn dispatch(ctx: &Context, family: IgpFamily, req: RibRequest) -> Option<R
             apply_igp_update(ctx, &owner, updates.into_iter().map(isis_update).collect()).await;
             None
         }
-        RibRequest::PushDhcpRoutes {
-            interface,
-            device,
-            routes,
-        } => {
-            let routes: Vec<RibEntry> = routes.iter().map(|r| dhcp_entry(r, &device)).collect();
-            let owner = IgpOwner::dhcp(interface);
-            // Repeated every 30 s: a table that has them already is not written.
-            if !ctx.rib.read().await.igp_is(&owner, &routes) {
-                let full = IgpUpdate::Full(routes.into_iter().map(|r| (r, 0)).collect());
-                apply_igp_update(ctx, &owner, vec![full]).await;
-            }
-            None
-        }
+        req @ RibRequest::PushDhcpRoutes { .. } => apply_dhcp_routes(ctx, req).await,
         RibRequest::PushMplsRoutes { instance, routes } => {
             let owner = IgpOwner {
                 family,
@@ -1442,6 +1429,26 @@ fn isis_entry(r: nos_proto::IsisRoute) -> RibEntry {
         via: Vec::new(),
         colors: std::collections::BTreeMap::new(),
     }
+}
+
+/// `PushDhcpRoutes`: no answer.
+async fn apply_dhcp_routes(ctx: &Context, req: RibRequest) -> Option<RibEvent> {
+    let RibRequest::PushDhcpRoutes {
+        interface,
+        device,
+        routes,
+    } = req
+    else {
+        return None;
+    };
+    let routes: Vec<RibEntry> = routes.iter().map(|r| dhcp_entry(r, &device)).collect();
+    let owner = IgpOwner::dhcp(interface);
+    // Repeated every 30 s: a table that has them already is not written.
+    if !ctx.rib.read().await.igp_is(&owner, &routes) {
+        let full = IgpUpdate::Full(routes.into_iter().map(|r| (r, 0)).collect());
+        apply_igp_update(ctx, &owner, vec![full]).await;
+    }
+    None
 }
 
 /// A route of a DHCP lease (#2068): it leaves over the device of the lease.

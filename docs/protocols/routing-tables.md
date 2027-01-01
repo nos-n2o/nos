@@ -353,6 +353,7 @@ Each source has a fixed preference, and the lowest wins:
 - bgp: 20
 - ospf (OSPF and OSPFv3): 110
 - evpn and vpn (routes imported from the overlay): 200
+- dhcp (routes of a [DHCP lease](dhcp-client.md)): 254
 
 Per table, `distance` overrides these defaults (see "Administrative distance" below). A static route therefore beats a BGP route to the same prefix, and a BGP route beats an OSPF route. The losing candidates stay in the table and appear in `show route` below the winner; if the winner goes away, the next one takes over without any reconfiguration.
 
@@ -402,7 +403,7 @@ Committing a change to a routing table updates it within about a second, with no
 ### Administrative distance
 
 - `set routing-table <t> distance <source> <1-255>` sets the distance of one source; `delete` restores its default.
-- Sources and defaults: `static` 1, `ebgp` 20, `ibgp` 200, `ospf-intra` 110, `ospf-inter` 110, `ospf-external` 110, `evpn` 200, `vpn` 200. Connected is always 0.
+- Sources and defaults: `static` 1, `ebgp` 20, `ibgp` 200, `ospf-intra` 110, `ospf-inter` 110, `ospf-external` 110, `evpn` 200, `vpn` 200, `dhcp` 254 (a `distance` in the `dhcp-client-profile` wins). Connected is always 0.
 - Over REST: `routing-table/{t}/distance/ebgp`, value `150`. `nos-provision` takes `--distance-<source> <n>`.
 - 0 is rejected at commit.
 - `nos-ribd` reads the distances when it compares candidates, so a change flips the winners at the next resync, with no new push. `show route` shows the new preference.

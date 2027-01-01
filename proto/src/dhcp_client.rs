@@ -71,7 +71,7 @@ pub enum DhcpClientState {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, View)]
 pub struct DhcpClientLinkStatus {
-    /// The link as the config names it (`eth1.0`).
+    /// The link (`eth1`, or `eth1.20` for a tag).
     #[view(brief, text, sort)]
     pub interface: String,
     /// `v4` or `v6`.

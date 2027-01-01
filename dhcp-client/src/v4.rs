@@ -41,7 +41,7 @@ pub struct Client {
     params: Params,
     mac: [u8; 6],
     /// Option 61 with its type octet.
-    client_id: Vec<u8>,
+    option_61: Vec<u8>,
     rand: Rand,
     taken: Vec<Ipv4Addr>,
     xid: u32,
@@ -64,7 +64,7 @@ impl Client {
             },
             params,
             mac: [0; 6],
-            client_id: Vec::new(),
+            option_61: Vec::new(),
             rand,
             taken: Vec::new(),
             xid: 0,
@@ -98,7 +98,7 @@ impl Client {
 
     fn message(&self, kind: MsgType) -> Message<'_> {
         Message {
-            client_id: &self.client_id,
+            client_id: &self.option_61,
             ..Message::new(kind, self.xid, self.mac)
         }
     }
@@ -261,7 +261,7 @@ impl Machine for Client {
     fn set_mac(&mut self, mac: [u8; 6]) {
         self.mac = mac;
         // RFC 2132 s9.14: type 1 is a MAC address, 0 anything else.
-        self.client_id = match &self.params.client_id {
+        self.option_61 = match &self.params.client_id {
             Some(id) => [&[0], id.as_bytes()].concat(),
             None => [&[1], &mac[..]].concat(),
         };
@@ -375,6 +375,7 @@ mod tests {
     use crate::lease::INFINITE;
     use nos_proto::DhcpLeaseAddress;
 
+    const NO_PACKET: [Packet; 0] = [];
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
     const IP: fn(u8) -> Ipv4Addr = |n| Ipv4Addr::new(10, 0, 0, n);
     const S: fn(u64) -> Duration = Duration::from_secs;
@@ -448,7 +449,7 @@ mod tests {
             (MsgType::Request, None, NONE, Some(r.yiaddr), Some(IP(1)))
         );
         let ack = reply(&c, MsgType::Ack, r);
-        assert!(c.on_packet(now, &ack).is_empty());
+        assert_eq!(c.on_packet(now, &ack), NO_PACKET);
         assert_eq!(c.core.state, State::Bound);
         c
     }
@@ -473,7 +474,7 @@ mod tests {
         );
         assert_eq!(c.core.state, State::Renewing);
         let ack = reply(&c, MsgType::Ack, &lease(IP(50)));
-        assert!(c.on_packet(t, &ack).is_empty());
+        assert_eq!(c.on_packet(t, &ack), NO_PACKET);
         assert_eq!((c.core.renewals, c.core.binds), (1, 1));
         assert_eq!(c.core.held.as_ref().unwrap().valid_until, Some(t + S(1000)));
         // Silence: sent again after half of the rest, not below a minute, then
@@ -534,7 +535,7 @@ mod tests {
             at = t;
         }
         // Before the timer nothing is sent.
-        assert!(c.on_timer(at).is_empty());
+        assert_eq!(c.on_timer(at), NO_PACKET);
     }
 
     #[test]
@@ -562,13 +563,13 @@ mod tests {
             reply(&c, MsgType::Ack, &good),
             reply(&c, MsgType::Nak, &good),
         ] {
-            assert!(c.on_packet(now, &p).is_empty());
+            assert_eq!(c.on_packet(now, &p), NO_PACKET);
         }
         assert_eq!((c.core.state, c.core.rejected), (State::Selecting, 0));
         // Malformed, or a lease that is not acceptable: counted.
         c.on_packet(now, &[2, 1, 6]);
         let bad = reply(&c, MsgType::Offer, &lease(Ipv4Addr::new(224, 0, 0, 1)));
-        assert!(c.on_packet(now, &bad).is_empty());
+        assert_eq!(c.on_packet(now, &bad), NO_PACKET);
         assert_eq!((c.core.state, c.core.rejected), (State::Selecting, 2));
         assert!(c.core.last_error.is_some());
         // REQUESTING: another address, another server.
@@ -584,7 +585,7 @@ mod tests {
             (MsgType::Nak, &other),
         ] {
             let p = reply(&c, kind, r);
-            assert!(c.on_packet(now, &p).is_empty());
+            assert_eq!(c.on_packet(now, &p), NO_PACKET);
             assert_eq!(c.core.state, State::Requesting);
         }
         // The ACK breaks what the OFFER promised.
@@ -611,7 +612,7 @@ mod tests {
             let offer = reply(&c, MsgType::Offer, &lease(IP(50)));
             c.on_packet(t, &offer);
             let nak = reply(&c, MsgType::Nak, &lease(IP(50)));
-            assert!(c.on_packet(t, &nak).is_empty());
+            assert_eq!(c.on_packet(t, &nak), NO_PACKET);
             assert_eq!(c.core.state, State::Init);
             assert_eq!(c.core.deadline(), Some(t + S(wait)));
             c.on_timer(t + S(wait));
@@ -671,9 +672,10 @@ mod tests {
     fn an_address_of_the_router_is_declined() {
         let now = Instant::now();
         let mut c = client();
-        assert!(c
-            .set_taken(now, &[IP(50).into(), "::1".parse().unwrap()])
-            .is_empty());
+        assert_eq!(
+            c.set_taken(now, &[IP(50).into(), "::1".parse().unwrap()]),
+            NO_PACKET
+        );
         c.start(now);
         let offer = reply(&c, MsgType::Offer, &lease(IP(50)));
         c.on_packet(now, &offer);
@@ -687,7 +689,7 @@ mod tests {
         assert_eq!(c.core.deadline(), Some(now + DECLINE_WAIT));
         // The same when the static address comes after the lease.
         let mut c = bound(now, &lease(IP(50)));
-        assert!(c.set_taken(now, &[IP(51).into()]).is_empty());
+        assert_eq!(c.set_taken(now, &[IP(51).into()]), NO_PACKET);
         assert_eq!(
             sent(&c.set_taken(now, &[IP(50).into()])).0,
             MsgType::Decline
@@ -698,10 +700,10 @@ mod tests {
     #[test]
     fn the_client_id_is_the_mac_or_the_text_of_the_profile() {
         let mut c = client();
-        assert_eq!(c.client_id, [1, 2, 0, 0, 0, 0, 1]);
+        assert_eq!(c.option_61, [1, 2, 0, 0, 0, 0, 1]);
         c.params.client_id = Some("ab".into());
         c.set_mac(MAC);
-        assert_eq!(c.client_id, [0, b'a', b'b']);
+        assert_eq!(c.option_61, [0, b'a', b'b']);
     }
 
     #[test]
@@ -723,7 +725,7 @@ mod tests {
             (MsgType::Release, Some(IP(1)), IP(50), None, Some(IP(1)))
         );
         assert!(c.core.held.is_none() && c.core.deadline().is_none());
-        assert!(c.release().is_empty());
+        assert_eq!(c.release(), NO_PACKET);
         let mut c = with(Some(held(600)));
         c.start(now);
         assert!(c.release().is_empty(), "the server is not known");
@@ -742,7 +744,7 @@ mod tests {
         assert_eq!(sent(&p).3, Some(IP(50)));
         assert_eq!(c.core.state, State::Rebooting);
         c.core.link_down();
-        assert!(c.on_timer(now + S(1000)).is_empty());
+        assert_eq!(c.on_timer(now + S(1000)), NO_PACKET);
         assert_eq!((c.core.state, c.core.expiries), (State::NoLink, 1));
         assert!(c.core.held.is_none());
     }

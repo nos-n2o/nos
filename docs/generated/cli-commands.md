@@ -113,6 +113,7 @@ Every command row of the `nos` shell, with the help text of its `?` menu. The `e
 | `mtr <host> [routing-table <table>] [source <source>] [count <count>] [interval <interval>] [size <size>] [max-hops <max_hops>]` | operational | Show per-hop loss and delay to a host (report mode). |
 | `monitor traffic interface <interface> [count <count>] [duration <duration>] [size <size>] [filter <expr>]` | operational | Capture packets on an interface and print one line each. |
 | `show dhcp-relay` | any | Show the DHCP relay counters per link. |
+| `show dhcp client` | any | Show the DHCP clients: state, leased address and server. |
 | `show ntp` | any | Show the NTP/NTS time status. |
 | `show sflow` | any | Show the sFlow agent status. |
 | `show segment-routing policy` | any | Show the segment routing policies of every routing table. |

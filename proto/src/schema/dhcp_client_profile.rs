@@ -203,8 +203,7 @@ mod tests {
     fn error(c: &Config) -> String {
         c.validate_with(c)
             .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default()
+            .map_or_else(String::new, |e| e.to_string())
     }
 
     #[test]
@@ -217,10 +216,10 @@ mod tests {
 
     #[test]
     fn a_profile_needs_a_family_and_sane_values() {
+        type Set = fn(&mut DhcpClientProfile);
         let mut c = config();
         c.dhcp_client_profiles[0].ipv4 = false;
         assert!(error(&c).contains("needs ipv4, ipv6 or both"));
-        type Set = fn(&mut DhcpClientProfile);
         let ok: [Set; 3] = [
             |p| p.distance = Some(1),
             |p| p.hostname = Some("edge-1.example".into()),

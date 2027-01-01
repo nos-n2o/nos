@@ -20,7 +20,7 @@ use crate::lease::Lease;
 use crate::link_client::{Device, Links};
 use crate::machine::{Core, Machine, Packet};
 use crate::publish::{self, Target, Wanted};
-use crate::socket::{self, Link};
+use crate::socket::{self, Link, Wire};
 use crate::state::Shared;
 use crate::{v4, v6};
 
@@ -131,7 +131,7 @@ async fn held(watchdog: &Path, cfg: &LinkConfig) -> Option<Vec<DhcpLeaseAddress>
 
 /// Logs what changed between two states of a client.
 fn log_change(link: &str, family: &str, old: &Core, new: &Core) {
-    let text = |l: Option<&Lease>| l.map(|l| l.address.to_string()).unwrap_or_default();
+    let text = |l: Option<&Lease>| l.map_or_else(String::new, |l| l.address.to_string());
     let address = text(new.held.as_ref());
     if new.binds != old.binds {
         info!(interface = %link, family, address = %address, evt = "dhcp-client-bound", "dhcp lease obtained");
@@ -157,6 +157,7 @@ struct Task {
     clients: Vec<Client>,
     state: Shared,
     want: watch::Sender<Wanted>,
+    wire: Wire,
     /// The device the sockets are open on.
     device: Option<Device>,
 }
@@ -228,7 +229,7 @@ impl Task {
         };
         for i in 0..self.clients.len() {
             let v6 = self.clients[i].family == "v6";
-            match Link::open(&d, v6) {
+            match Link::open(&d, v6, &self.wire) {
                 Ok(s) => self.clients[i].socket = Some(s),
                 Err(e) => {
                     warn!(interface = %d.name, error = %e, "dhcp client socket failed");
@@ -279,6 +280,7 @@ pub async fn run(
     mut links: watch::Receiver<Links>,
     state: Shared,
     watchdog_socket: PathBuf,
+    wire: Wire,
     mut stop: watch::Receiver<Option<Stop>>,
 ) {
     let name = cfg.name();
@@ -311,6 +313,7 @@ pub async fn run(
         cfg,
         state,
         want,
+        wire,
         device: None,
     };
     for i in 0..task.clients.len() {
@@ -326,7 +329,7 @@ pub async fn run(
         let opened = task.follow(device).await;
         let retry = async {
             if opened {
-                pending().await
+                pending::<()>().await;
             } else {
                 tokio::time::sleep(RETRY).await;
             }
@@ -382,3 +385,7 @@ pub async fn run(
         publisher.abort();
     }
 }
+
+#[cfg(test)]
+#[path = "link_tests.rs"]
+mod tests;
