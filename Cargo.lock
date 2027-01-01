@@ -3230,6 +3230,7 @@ dependencies = [
  "nos-dhcp",
  "nos-dns",
  "nos-dylib",
+ "nos-l2-socket",
  "nos-pki",
  "nos-proto",
  "nos-test-support",

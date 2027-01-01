@@ -64,6 +64,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Labels from an eBGP neighbour** (#2072): on the link to a directly connected eBGP peer that gets labels from us (labeled unicast, VPN routes), only the labels given to that peer are accepted. Before, such a neighbour could send a packet with the label of any VRF.
 - **Labeled unicast** (#2072): a label is advertised only after its MPLS entry is in the kernel, with the labels of the path to a next hop that is not adjacent; a withdrawal that a full send queue dropped is sent again; the MPLS entries come back after a restart of `nos-ribd`; after a restart of `nos-bgpd` the labeled routes and their End-of-RIB go out at once, and only the removal of old MPLS entries waits; and the BMP Adj-RIB-In dump has the labeled routes.
 - **Restart of `nos-ribd`** (#2072): BGP and VPN routes whose next hop is reached through OSPF or IS-IS are no longer withdrawn from the peers for up to 2 s after a crash of `nos-ribd`; `nos-bgpd` keeps the IGP costs it has until the IGP routes are back.
+- **Zero-touch provisioning** works on a link with no address when the reverse path filter is on (`rp_filter`, the default of systemd hosts) (#2068). Before, the kernel dropped the answer of the DHCP server and the router stayed unconfigured.
 
 ### Upgrade notes
 

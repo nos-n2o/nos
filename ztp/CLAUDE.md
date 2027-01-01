@@ -5,7 +5,7 @@ One fixed process (`ServiceRef::Ztp`, `Role::Ztpd`, uid 10018, file caps `cap_ne
 ## Modules
 
 - `dhcp.rs`: `Client` (DISCOVER, first usable OFFER, REQUEST, ACK) and `check` (the offer rules, `Refusal`) on `nos_dhcp::v4`. Private options: `OPT_SPKI_SHA256` 224, `OPT_FILE_SHA256` 225, 32 raw bytes each. Option 67 is the URL.
-- DNS: `nos-dns` `Resolver` (A, servers from option 6), no own resolver.
+- DNS: `nos-dns` `Resolver` (A, option 6).
 - `http.rs`: `Url::parse`, and an HTTP/1.0 GET over any stream (no chunking, no redirect, 2 MiB body).
 - `fetch.rs`: the SPKI-pinned rustls verifier, hash check, `parse_config`.
 - `lease.rs`: rtnetlink (links, address, default route metric 4000). Real kernel only.
@@ -18,7 +18,7 @@ One fixed process (`ServiceRef::Ztp`, `Role::Ztpd`, uid 10018, file caps `cap_ne
 - **Clock.** `notBefore` is skipped only while the clock is before the binary's build time (`NOS_BUILD_UNIX`, `build.rs`). `notAfter` always applies.
 - **Factory default is configd's flag** (`ConfigStore::factory_default`, set when the config has no user at start, cleared by every broadcast). `nos-ztpd` asks with `IsFactoryDefault`; `ZtpApply` is refused by `nos-configd` again when it is not. The file must define a user (else `admin`/`admin`).
 - **The lease is temporary.** The address and the default route are removed after the fetch, success or not. Nothing here uses `std::process::Command` (#228).
-- **One interface at a time**, in name order, `SO_BINDTODEVICE` UDP 68, broadcast flag set. A refusal on one link does not stop the next; the round's error is the most informative one. Back-off 30 s doubling to 15 min.
+- **One interface at a time**, in name order, `SO_BINDTODEVICE` UDP 68, broadcast flag set. Receive is a packet socket: `rp_filter` drops them on a link without an address (#2068). A refusal does not stop the next link; the most informative error is kept. Back-off 30 s doubling to 15 min.
 - **"Physical"** means no link kind, or `veth` (the lab). `ztp interface` limits the names.
 - **The file is a complete `config.yaml`**: same loader, so every field a config always has must be present.
 - `ponytail:` A only (no AAAA), no DHCPRELEASE, no option 52 overload, DHCPv4 only.
