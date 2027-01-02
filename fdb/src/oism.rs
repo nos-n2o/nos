@@ -504,6 +504,17 @@ mod tests {
                 source: None,
                 group: a("238.1.1.1"),
             },
+            // The same flow as a local membership: one entry.
+            SgInterestEntry {
+                table: "t1".into(),
+                source: None,
+                group: a("239.1.1.1"),
+            },
+            SgInterestEntry {
+                table: "t1".into(),
+                source: None,
+                group: a("ff3e::2"),
+            },
             SgInterestEntry {
                 table: "t2".into(),
                 source: Some(a("10.9.0.1")),
@@ -517,6 +528,7 @@ mod tests {
             (None, "ff0e::1", V1 | V2 | IE),
             (Some("2001:db8::9"), "ff3e::1", V2),
             (None, "238.1.1.1", V2 | V3 | IE),
+            (None, "ff3e::2", V1 | V2 | IE),
         ]
         .into_iter()
         .map(|(s, g, flags)| Group {

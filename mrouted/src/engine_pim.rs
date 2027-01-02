@@ -471,6 +471,7 @@ impl Engine {
     /// RFC 4610 section 3: a DR's Register for the shared address is copied
     /// to every peer from our own address, with its TTL; a peer's is not.
     #[allow(clippy::too_many_arguments, reason = "one Register's fields")]
+    #[allow(clippy::many_single_char_names, reason = "RFC 7761 names: S, G, I")]
     fn on_anycast_register(
         &mut self,
         now: Instant,

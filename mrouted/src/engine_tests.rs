@@ -267,7 +267,16 @@ fn peg_star_g_interest_needs_an_inside_rp() {
         .collect();
     let want = ["238.1.1.1", "238.2.1.1", "ff3e::1:1"].map(|g| (None, a(g)));
     assert_eq!(got, want);
+    // An RP shared with another PE (Anycast-RP, on the loopback) is ours too.
+    e.handle(t0, Input::Locals([a("10.8.0.7")].into()));
+    assert_eq!(e.sg_interest().len(), 4);
+    e.handle(t0, Input::Locals(BTreeSet::new()));
+    // The join expires: withdrawn. No `peg` and no PIM domain: nothing.
     e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
+    e.routing.oism.peg = true;
+    assert_eq!(e.sg_interest().len(), 3);
+    e.poll(t0 + Duration::from_secs(211));
     assert_eq!(e.sg_interest(), []);
 }
 
@@ -1037,7 +1046,7 @@ fn registers_leave_from_register_source() {
     );
 }
 
-/// Static SSM mapping (RFC 4604, #2066): an IGMPv2 report joins `(S,G)`
+/// Static SSM mapping (RFC 4604, #2066): an `IGMPv2` report joins `(S,G)`
 /// upstream like an `IGMPv3` one; `show` names the Anycast-RP set.
 #[test]
 fn a_mapped_igmpv2_report_joins_the_source() {
