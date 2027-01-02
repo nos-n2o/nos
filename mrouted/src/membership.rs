@@ -288,6 +288,8 @@ struct Group {
     sources: BTreeMap<IpAddr, Option<Instant>>,
     /// Older Version Host Present timers: IGMP v1 (or MLD v1), IGMP v2.
     older: [Option<Instant>; 2],
+    /// The sources a static SSM mapping joined for v1/v2 hosts (RFC 4604).
+    mapped: BTreeSet<IpAddr>,
     last_reporter: IpAddr,
     /// Pending group-specific (and group-and-source-specific) queries.
     q_version: u8,
@@ -306,6 +308,7 @@ impl Group {
             timer: None,
             sources: BTreeMap::new(),
             older: [None; 2],
+            mapped: BTreeSet::new(),
             last_reporter: from,
             q_version: 0,
             q_group_left: 0,
@@ -431,6 +434,15 @@ impl Group {
         }
     }
 
+    /// The timers of the mapped sources end at `lmqt` unless a host answers.
+    fn lower_mapped(&mut self, lmqt: Instant) {
+        for s in &self.mapped {
+            if let Some(Some(t)) = self.sources.get_mut(s) {
+                *t = (*t).min(lmqt);
+            }
+        }
+    }
+
     /// The sources with a running timer (Exclude mode: the "requested" list).
     fn requested(&self) -> impl Iterator<Item = IpAddr> + '_ {
         self.sources
@@ -471,6 +483,9 @@ impl Group {
             .flatten()
     }
 }
+
+/// The mapped sources of a group in the SSM range (may be empty), `None` outside.
+pub type SsmSources<'a> = &'a dyn Fn(IpAddr) -> Option<BTreeSet<IpAddr>>;
 
 /// The router side of IGMP or MLD on one link.
 #[derive(Debug)]
@@ -591,6 +606,7 @@ impl Membership {
         let lmqt = now + q.max_resp * u32::from(rv);
         if q.sources.is_empty() {
             g.timer = g.timer.map(|t| t.min(lmqt));
+            g.lower_mapped(lmqt);
         }
         for s in &q.sources {
             if let Some(Some(t)) = g.sources.get_mut(s) {
@@ -599,19 +615,23 @@ impl Membership {
         }
     }
 
-    /// A report from `from`. `is_ssm` tells the SSM range (RFC 4604): there,
-    /// a v1/v2 join or leave and an exclude-mode record are ignored and counted.
+    /// A report from `from`. `ssm` gives the sources a static mapping has for
+    /// a group of the SSM range (RFC 4604), `None` outside it. In the range a
+    /// v1/v2 join is a join of the mapped sources; without a mapping it is
+    /// ignored and counted, like an exclude-mode record.
     pub fn on_report(
         &mut self,
         now: Instant,
         from: IpAddr,
         r: &Report,
-        is_ssm: &dyn Fn(IpAddr) -> bool,
+        ssm: SsmSources,
     ) -> Vec<Action> {
         let mut changed = false;
         match r {
             Report::Join { group, version } => {
-                if self.accept(*group, true, is_ssm) {
+                let mapped = ssm(*group).filter(|_| !ignored(*group, self.params.ipv6));
+                let mapped = mapped.unwrap_or_default();
+                if !mapped.is_empty() || self.accept(*group, true, ssm) {
                     // RFC 3376 7.3.2: a v1/v2 report is IS_EX({}).
                     let until = now + self.gmi();
                     let g = self
@@ -619,21 +639,31 @@ impl Membership {
                         .entry(*group)
                         .or_insert_with(|| Group::new(from));
                     g.older[usize::from(*version >= 2)] = Some(until);
-                    changed |= self.record(now, from, *group, RecordKind::IsExclude, &[]);
+                    g.mapped.clone_from(&mapped);
+                    let kind = if mapped.is_empty() {
+                        RecordKind::IsExclude
+                    } else {
+                        RecordKind::IsInclude
+                    };
+                    let sources: Vec<IpAddr> = mapped.into_iter().collect();
+                    changed |= self.record(now, from, *group, kind, &sources);
                 }
             }
             Report::Leave { group } => {
                 // RFC 3376 7.3.2: a leave is TO_IN({}), ignored with an IGMP v1 host.
                 let v1 =
                     !self.params.ipv6 && self.groups.get(group).is_some_and(|g| g.compat(3) == 1);
-                if self.accept(*group, true, is_ssm) && !v1 {
+                let has_map = self.groups.get(group).is_some_and(|g| !g.mapped.is_empty());
+                if has_map && !v1 {
+                    self.leave_mapped(now, *group);
+                } else if !has_map && self.accept(*group, true, ssm) && !v1 {
                     changed |= self.record(now, from, *group, RecordKind::ToInclude, &[]);
                 }
             }
             Report::V3(records) => {
                 for rec in records {
                     let exclude = matches!(rec.kind, RecordKind::IsExclude | RecordKind::ToExclude);
-                    if self.accept(rec.group, exclude, is_ssm) {
+                    if self.accept(rec.group, exclude, ssm) {
                         changed |= self.record(now, from, rec.group, rec.kind, &rec.sources);
                     }
                 }
@@ -646,11 +676,23 @@ impl Membership {
         out
     }
 
-    fn accept(&mut self, group: IpAddr, exclude: bool, is_ssm: &dyn Fn(IpAddr) -> bool) -> bool {
+    /// A v2 leave of a mapped group: the querier asks whether another host
+    /// still wants it (Q(G)), then the mapped sources go.
+    fn leave_mapped(&mut self, now: Instant, group: IpAddr) {
+        let (lmqt, full) = (now + self.lmqt(), self.full());
+        if let Some(g) = self.groups.get_mut(&group).filter(|_| self.querier) {
+            g.lower_mapped(lmqt);
+            g.q_group_left = self.params.robustness;
+            g.q_version = self.params.version.min(g.compat(full));
+            g.q_next = Some(now);
+        }
+    }
+
+    fn accept(&mut self, group: IpAddr, exclude: bool, ssm: SsmSources) -> bool {
         if ignored(group, self.params.ipv6) {
             return false;
         }
-        if exclude && is_ssm(group) {
+        if exclude && ssm(group).is_some() {
             self.ssm_ignored += 1;
             return false;
         }
@@ -870,8 +912,8 @@ mod tests {
         ns.iter().map(|n| src(*n)).collect()
     }
 
-    fn no_ssm(_: IpAddr) -> bool {
-        false
+    fn no_ssm(_: IpAddr) -> Option<BTreeSet<IpAddr>> {
+        None
     }
 
     fn gr(group: &str, kind: RecordKind, ns: &[u8]) -> GroupRecord {
@@ -1370,7 +1412,8 @@ mod tests {
     fn ssm_ignores_any_source_requests() {
         let t0 = Instant::now();
         let mut m = link(t0);
-        let ssm = |g: IpAddr| matches!(g, IpAddr::V4(a) if a.octets()[0] == 232);
+        let ssm =
+            |g: IpAddr| matches!(g, IpAddr::V4(a) if a.octets()[0] == 232).then(BTreeSet::new);
         let g = "232.1.1.1";
         let from = ip("10.0.0.50");
         for r in [
@@ -1391,6 +1434,65 @@ mod tests {
         let block = rec_for(g, RecordKind::BlockOld, &[1]);
         assert_eq!(sent(&m.on_report(t0, from, &block, &ssm)).len(), 1);
         assert_eq!(m.ssm_ignored(), 4);
+    }
+
+    /// RFC 4604 section 3 with a static mapping: a v2/MLDv1 report joins the
+    /// mapped sources; a leave asks Q(G), then they go unless a host answers.
+    #[test]
+    fn ssm_mapping_of_older_hosts() {
+        let t0 = Instant::now();
+        let from = ip("10.0.0.50");
+        let g = ip("232.1.1.1");
+        let ssm = |a: IpAddr| {
+            a.to_string()
+                .starts_with("232.")
+                .then(|| srcs(&[1, 2]).into_iter().collect())
+        };
+        let join = Report::Join {
+            group: g,
+            version: 2,
+        };
+        let leave = Report::Leave { group: g };
+        let mut m = link(t0);
+        assert_eq!(m.on_report(t0, from, &join, &ssm), vec![Action::Changed]);
+        assert!(m.wants(g, src(1)) && m.wants(g, src(2)) && !m.wants(g, src(3)));
+        let v = &m.groups(t0)[0];
+        assert_eq!((v.mode, v.version), (FilterMode::Include, 2));
+        // A leave: Q(G) as IGMPv2, twice; a host answers, the sources stay.
+        let q = sent(&m.on_report(t0, from, &leave, &ssm));
+        assert_eq!(q.len(), 1);
+        assert_eq!((q[0].version, q[0].group, q[0].s_flag), (2, Some(g), false));
+        assert_eq!(m.on_report(t0 + S, from, &join, &ssm).len(), 1, "2nd Q(G)");
+        m.poll(t0 + 3 * S);
+        assert!(m.wants(g, src(1)));
+        // Nobody answers: gone after the Last Member Query Time.
+        let t1 = t0 + 10 * S;
+        m.on_report(t1, from, &leave, &ssm);
+        m.poll(t1 + S);
+        assert!(m.wants(g, src(1)));
+        assert!(m.poll(t1 + 2 * S).contains(&Action::Changed));
+        assert!(!m.wants(g, src(1)) && m.joined_groups().is_empty());
+        // A late leave has no mapped state: ignored and counted.
+        assert_eq!(m.on_report(t1 + 3 * S, from, &leave, &ssm), vec![]);
+        assert_eq!(m.ssm_ignored(), 1);
+        // A non-querier sends nothing; the querier's Q(G) lowers the timers.
+        m.on_report(t1, from, &join, &ssm);
+        let mut q = general_from(2, Duration::ZERO);
+        m.on_query(t1, ip("10.0.0.1"), &q);
+        assert_eq!(m.on_report(t1, from, &leave, &ssm), vec![]);
+        q.group = Some(g);
+        q.max_resp = S;
+        m.on_query(t1, ip("10.0.0.1"), &q);
+        m.poll(t1 + 2 * S);
+        assert!(!m.wants(g, src(1)));
+        // With an IGMPv1 host a leave does nothing.
+        let mut m = link(t0);
+        let v1 = Report::Join {
+            group: g,
+            version: 1,
+        };
+        m.on_report(t0, from, &v1, &ssm);
+        assert_eq!(m.on_report(t0, from, &leave, &ssm), vec![]);
     }
 
     #[test]

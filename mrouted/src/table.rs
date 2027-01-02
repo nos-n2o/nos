@@ -3,6 +3,7 @@
 //! Generic over `Kernel` and the RPF lookup, so it runs against fakes in
 //! tests; `kernel.rs` is the real one.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
@@ -33,6 +34,8 @@ pub struct Setup {
     pub routing: MulticastRouting,
     /// Links found in the kernel.
     pub links: Vec<LinkInfo>,
+    /// Every address configured in the table, the loopback's included.
+    pub locals: BTreeSet<IpAddr>,
     /// OISM: the IP-VRF's L3 VNI bridge, whose routes RPF maps to the SBD.
     pub l3_device: Option<String>,
 }
@@ -122,7 +125,8 @@ fn apply_setup(
         return Vec::new();
     };
     let now = Instant::now();
-    let mut out = e.handle(now, Input::Links(s.links.clone()));
+    let mut out = e.handle(now, Input::Locals(s.locals.clone()));
+    out.extend(e.handle(now, Input::Links(s.links.clone())));
     out.extend(e.handle(now, Input::Routing(s.routing.clone())));
     out
 }
@@ -219,6 +223,7 @@ mod tests {
                     sbd: false,
                 },
             ],
+            locals: BTreeSet::new(),
             l3_device: None,
         });
         let (tx, rx) = mpsc::channel(16);

@@ -70,6 +70,7 @@ impl RealKernel {
                         ifindex: p.ifindex,
                         source: p.source,
                         destination: p.destination,
+                        ttl: p.ttl,
                         data: p.data,
                     };
                     if tx.send(input).await.is_err() {
@@ -126,6 +127,12 @@ impl Kernel for RealKernel {
             Output::SendPim { ifindex, dst, data } => {
                 self.pim[Self::fam(*dst)].send(*ifindex, *dst, data)
             }
+            Output::SendPimFrom {
+                source,
+                ttl,
+                dst,
+                data,
+            } => self.pim[Self::fam(*dst)].send_from(*source, *ttl, *dst, data),
             Output::ReadCounters { source, group } => {
                 let counts = self.mrt[Self::fam(*group)].sg_count(*source, *group).ok();
                 return Some(Input::Counters {

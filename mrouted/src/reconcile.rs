@@ -258,6 +258,7 @@ pub async fn run_with<O: Opener>(
                     let s = Setup {
                         routing: p.routing.clone(),
                         links: links(&watchdog, p).await,
+                        locals: p.locals.clone(),
                         l3_device: p.l3_device.clone(),
                     };
                     r.setup.send_if_modified(|old| {

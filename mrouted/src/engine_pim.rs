@@ -6,10 +6,11 @@ use ipnet::IpNet;
 
 use super::{
     codec, debug, family_of, hello_interval, igmp, info, is_link_local, jp_holdtime, jp_interval,
-    secs, spt_immediate, BTreeMap, BTreeSet, Bsr, BsrAction, Duration, EncodedSource, Engine,
-    Family, Flow, Hello, Instant, IpAddr, JoinPrune, JpGroup, Key, Membership, Mfc,
-    MulticastRouting, NeighborEvent, Neighbors, Output, PimMessage, Register, RegisterState,
-    RegisterStop, Target, Up, Upcall, UpcallKind, VifId, COUNTER_PERIOD, FLOW_IDLE, REGISTER_PROBE,
+    secs, spt_immediate, warn, AnycastRp, BTreeMap, BTreeSet, Bsr, BsrAction, Duration,
+    EncodedSource, Engine, Family, Flow, Hello, Instant, IpAddr, JoinPrune, JpGroup, Key,
+    Membership, Mfc, MulticastRouting, NeighborEvent, Neighbors, Output, PimMessage, Register,
+    RegisterState, RegisterStop, Target, Up, Upcall, UpcallKind, VifId, ANYCAST_WARN,
+    COUNTER_PERIOD, FLOW_IDLE, REGISTER_PROBE,
 };
 
 /// The joins and prunes of one Join/Prune message.
@@ -152,14 +153,12 @@ impl Engine {
         d.into_iter().flatten().min()
     }
 
-    #[allow(clippy::too_many_arguments, reason = "one received packet's fields")]
     pub(super) fn on_pim(
         &mut self,
         now: Instant,
         v6: bool,
         ifindex: u32,
-        source: IpAddr,
-        destination: Option<IpAddr>,
+        (source, destination, ttl): (IpAddr, Option<IpAddr>, u8),
         data: &[u8],
         out: &mut Vec<Output>,
     ) {
@@ -182,7 +181,9 @@ impl Engine {
         let changed = match m {
             PimMessage::Hello(h) => self.on_hello(now, i, ifindex, source, &h),
             PimMessage::JoinPrune(jp) => self.on_join_prune(now, i, ifindex, source, &jp),
-            PimMessage::Register(r) => self.on_register(now, i, source, destination, &r, out),
+            PimMessage::Register(r) => {
+                self.on_register(now, i, (source, destination, ttl), &r, out)
+            }
             PimMessage::RegisterStop(rs) => self.on_register_stop(now, i, &rs),
             PimMessage::Bootstrap(b) => {
                 let unicast = destination.is_some_and(|d| !d.is_multicast());
@@ -350,18 +351,7 @@ impl Engine {
                 let f = &mut self.fams[i];
                 f.flows
                     .entry((u.source, u.group))
-                    .or_insert(Flow {
-                        installed: None,
-                        spt: false,
-                        created: now,
-                        packets: 0,
-                        bytes: 0,
-                        wrong: 0,
-                        active: now,
-                        register: None,
-                        registered_at_rp: false,
-                        arrival: None,
-                    })
+                    .or_insert_with(|| Flow::new(now))
                     .arrival
                     .get_or_insert(u.vif);
                 self.rpf_of(u.source, out);
@@ -414,11 +404,7 @@ impl Engine {
             inner: u.packet.clone(),
         });
         debug!(table = %self.table, source = %u.source, group = %u.group, %rp, "pim register sent");
-        out.push(Output::SendPim {
-            ifindex: 0,
-            dst: rp,
-            data: codec::encode(&reg, f.v6),
-        });
+        send_register(&self.routing, f, rp, &reg, out);
     }
 
     #[allow(clippy::many_single_char_names, reason = "RFC 7761 names: S, G, I")]
@@ -426,8 +412,7 @@ impl Engine {
         &mut self,
         now: Instant,
         i: usize,
-        from: IpAddr,
-        to: Option<IpAddr>,
+        (from, to, ttl): (IpAddr, Option<IpAddr>, u8),
         r: &Register,
         out: &mut Vec<Output>,
     ) -> bool {
@@ -435,9 +420,19 @@ impl Engine {
             return false;
         };
         let we_are_rp = to.is_some_and(|t| self.fams[i].is_ours(t)) && self.i_am_rp(g);
-        let star = !self.fams[i].tree.links(Key::StarG(g)).is_empty()
-            || !self.fams[i].local_star(g, now).is_empty();
+        let star = self.has_star(g, now);
+        let set = self.anycast_set(g).filter(|_| we_are_rp);
+        if let (Some(set), Some(to)) = (&set, to) {
+            self.on_anycast_register(now, i, set, (from, to, ttl), (s, g), r, out);
+        }
         let f = &mut self.fams[i];
+        if set.is_some() {
+            // RFC 4610 section 3: every RP of the set keeps (S,G) state, also
+            // without a receiver, so a later join finds the source. A
+            // Null-Register keeps it alive.
+            let fl = f.flows.entry((s, g)).or_insert_with(|| Flow::new(now));
+            fl.active = now;
+        }
         let spt = f.flows.get(&(s, g)).is_some_and(|fl| fl.spt);
         if !we_are_rp || !star || spt {
             info!(table = %self.table, source = %s, group = %g, to = %from, evt = "pim-register-stop-sent", "pim register-stop sent");
@@ -445,30 +440,69 @@ impl Engine {
                 group: g,
                 source: s,
             });
-            out.push(Output::SendPim {
-                ifindex: 0,
-                dst: from,
-                data: codec::encode(&stop, f.v6),
+            // RFC 7761 4.9.4: from the address the Register was sent to.
+            let data = codec::encode(&stop, f.v6);
+            out.push(match to.filter(|t| f.is_ours(*t)) {
+                Some(source) => Output::SendPimFrom {
+                    source,
+                    ttl: None,
+                    dst: from,
+                    data,
+                },
+                None => Output::SendPim {
+                    ifindex: 0,
+                    dst: from,
+                    data,
+                },
             });
-            return false;
+            let Some(fl) = f.flows.get_mut(&(s, g)).filter(|_| set.is_some()) else {
+                return false;
+            };
+            return !std::mem::replace(&mut fl.registered_at_rp, true);
         }
         info!(table = %self.table, source = %s, group = %g, from = %from, null = r.null, "pim register received");
-        let fl = f.flows.entry((s, g)).or_insert(Flow {
-            installed: None,
-            spt: false,
-            created: now,
-            packets: 0,
-            bytes: 0,
-            wrong: 0,
-            active: now,
-            register: None,
-            registered_at_rp: false,
-            arrival: None,
-        });
+        let fl = f.flows.entry((s, g)).or_insert_with(|| Flow::new(now));
         let first = !fl.registered_at_rp;
         fl.registered_at_rp = true;
         self.rpf_of(s, out);
         first
+    }
+
+    /// RFC 4610 section 3: a DR's Register for the shared address is copied
+    /// to every peer from our own address, with its TTL; a peer's is not.
+    #[allow(clippy::too_many_arguments, reason = "one Register's fields")]
+    fn on_anycast_register(
+        &mut self,
+        now: Instant,
+        i: usize,
+        set: &AnycastRp,
+        (from, to, ttl): (IpAddr, IpAddr, u8),
+        (s, g): (IpAddr, IpAddr),
+        r: &Register,
+        out: &mut Vec<Output>,
+    ) {
+        let f = &self.fams[i];
+        // One line per new flow and per Null-Register, not per data packet.
+        let quiet = !r.null && f.flows.get(&(s, g)).is_some_and(|fl| fl.registered_at_rp);
+        if set.peers.contains(&from) {
+            if !quiet {
+                info!(table = %self.table, source = %s, group = %g, peer = %from, null = r.null, evt = "pim-anycast-register-from-peer", "pim anycast register from peer");
+            }
+        } else if to == set.address {
+            let data = codec::encode(&PimMessage::Register(r.clone()), f.v6);
+            out.extend(set.peers.iter().map(|p| Output::SendPimFrom {
+                source: set.self_address,
+                ttl: Some(ttl.max(1)),
+                dst: *p,
+                data: data.clone(),
+            }));
+            if !quiet {
+                info!(table = %self.table, source = %s, group = %g, from = %from, peers = set.peers.len(), null = r.null, evt = "pim-anycast-register-copied", "pim anycast register copied");
+            }
+        } else if now >= self.anycast_warn {
+            self.anycast_warn = now + ANYCAST_WARN;
+            warn!(table = %self.table, from = %from, to = %to, rp = %set.address, "pim anycast register is neither for the shared address nor from a configured peer: not copied");
+        }
     }
 
     fn on_register_stop(&mut self, now: Instant, i: usize, rs: &RegisterStop) -> bool {
@@ -503,17 +537,25 @@ impl Engine {
         out: &mut Vec<Output>,
     ) {
         let i = family_of(g);
+        // RFC 7761 4.11: the RP_Keepalive_Period, for a source that only its
+        // Null-Registers keep alive.
+        let rp_keepalive = self
+            .anycast_set(g)
+            .map(|_| secs(self.routing.register_suppression, 60) * 3 + REGISTER_PROBE);
         let f = &mut self.fams[i];
         let Some(fl) = f.flows.get_mut(&(s, g)) else {
             return;
         };
+        let idle = rp_keepalive
+            .filter(|_| fl.registered_at_rp)
+            .unwrap_or(FLOW_IDLE);
         if let Some((p, b, w)) = counts {
             if p != fl.packets {
                 fl.active = now;
             }
             (fl.packets, fl.bytes, fl.wrong) = (p, b, w);
         }
-        if now.duration_since(fl.active) >= FLOW_IDLE || counts.is_none() {
+        if now.duration_since(fl.active) >= idle || counts.is_none() {
             if let Some(m) = f.flows.remove(&(s, g)).and_then(|fl| fl.installed) {
                 out.push(Output::DelMfc {
                     source: s,
@@ -589,6 +631,8 @@ impl Engine {
         let iif_peg_dr = rpf_peg(self, i, s, &peg_dr);
         let rp = self.rp_of(g);
         let i_am_rp = self.i_am_rp(g);
+        // An Anycast-RP that is also the source's DR registers to its peers.
+        let register_out = !i_am_rp || self.anycast_set(g).is_some();
         let rpf_s = self.rpf_of(s, out);
         let rpf_pending = rpf_s.is_none() && self.pending.contains(&s);
         let rpf_rp = match rp {
@@ -659,7 +703,7 @@ impl Engine {
             && dr_here
             && !ssm
             && rp.is_some()
-            && !i_am_rp
+            && register_out
         {
             let st = fl.register.get_or_insert(RegisterState::Join);
             if *st == RegisterState::Join {
@@ -823,6 +867,8 @@ impl Engine {
         for ((s, g), spt, at_rp) in spt_flows {
             let star = want.contains_key(&Up::StarG(g));
             // Last hop switching to the SPT, or the RP joining the source.
+            // An Anycast-RP also knows sources nobody here wants (RFC 4610).
+            let at_rp = at_rp && (self.anycast_set(g).is_none() || self.has_star(g, now));
             if (star && spt_immediate(&self.routing)) || at_rp {
                 sgs.insert((s, g));
             }
@@ -932,23 +978,12 @@ fn poll_registers(
     routing: &MulticastRouting,
 ) -> bool {
     let mut changed = false;
+    let mut probes = Vec::new();
     for ((s, g), fl) in &mut f.flows {
         match fl.register {
             Some(RegisterState::Prune(t)) if now >= t => {
                 fl.register = Some(RegisterState::JoinPending(now + REGISTER_PROBE));
-                let rp = f.rp.rp_for(*g).map(|r| r.0);
-                if let Some(rp) = rp.filter(|_| !routing.is_ssm(*g)) {
-                    let null = PimMessage::Register(Register {
-                        border: false,
-                        null: true,
-                        inner: null_inner(*s, *g),
-                    });
-                    out.push(Output::SendPim {
-                        ifindex: 0,
-                        dst: rp,
-                        data: codec::encode(&null, f.v6),
-                    });
-                }
+                probes.push((*s, *g));
             }
             Some(RegisterState::JoinPending(t)) if now >= t => {
                 fl.register = Some(RegisterState::Join);
@@ -957,7 +992,52 @@ fn poll_registers(
             _ => {}
         }
     }
+    for (s, g) in probes {
+        let rp = f.rp.rp_for(g).map(|r| r.0);
+        if let Some(rp) = rp.filter(|_| !routing.is_ssm(g)) {
+            let null = PimMessage::Register(Register {
+                border: false,
+                null: true,
+                inner: null_inner(s, g),
+            });
+            send_register(routing, f, rp, &null, out);
+        }
+    }
     changed
+}
+
+/// Sends our own Register (data or Null): to the RP, from `register-source`
+/// when set; an Anycast-RP that is the source's DR sends it to its peers.
+fn send_register(
+    routing: &MulticastRouting,
+    f: &Family,
+    rp: IpAddr,
+    reg: &PimMessage,
+    out: &mut Vec<Output>,
+) {
+    let data = codec::encode(reg, f.v6);
+    let from = |source, dst| Output::SendPimFrom {
+        source,
+        ttl: None,
+        dst,
+        data: data.clone(),
+    };
+    if f.is_ours(rp) {
+        if let Some(a) = routing.anycast(rp) {
+            out.extend(a.peers.iter().map(|p| from(a.self_address, *p)));
+        }
+        return;
+    }
+    out.push(
+        match routing.register_source.filter(|s| s.is_ipv6() == f.v6) {
+            Some(s) => from(s, rp),
+            None => Output::SendPim {
+                ifindex: 0,
+                dst: rp,
+                data,
+            },
+        },
+    );
 }
 
 /// The inner header of a Null-Register: an IP header from `s` to `g`.

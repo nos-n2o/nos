@@ -336,6 +336,12 @@ mod tests {
         // Same RP twice for one range: the hash ties, the address decides.
         set.set_bsr(false, 30, vec![(all, r1, 1, exp), (all, r1, 1, exp)]);
         assert_eq!(set.rp_for(g), Some((r1, false)));
+        // Two routers of an Anycast-RP set advertise it (RFC 4610): when the
+        // entry of one expires, the RP stays.
+        let soon = t0 + Duration::from_secs(5);
+        set.set_bsr(false, 30, vec![(all, r1, 1, soon), (all, r1, 1, exp)]);
+        assert!(set.expire(soon));
+        assert_eq!(set.rp_for(g), Some((r1, false)));
     }
 
     #[test]

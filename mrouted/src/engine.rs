@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use ipnet::IpNet;
 use nos_mroute::{Mfc, Upcall, UpcallKind, VifId, MAX_VIFS};
 use nos_proto::mroute::InterestEntry;
-use nos_proto::{MulticastInterface, MulticastRouting, SptThreshold};
+use nos_proto::{AnycastRp, MulticastInterface, MulticastRouting, SptThreshold};
 use tracing::{debug, info, warn};
 
 use crate::membership::{self, Membership, Message, Params};
@@ -39,6 +39,8 @@ pub const FLOW_IDLE: Duration = Duration::from_secs(30);
 pub const COUNTER_PERIOD: Duration = Duration::from_secs(10);
 /// Register-Stop probe time (4.4.1, `Register_Probe_Time`).
 pub const REGISTER_PROBE: Duration = Duration::from_secs(5);
+/// At most one "wrong Anycast-RP Register" warning per this time.
+pub const ANYCAST_WARN: Duration = Duration::from_secs(60);
 /// PIM link MTU assumed for Bootstrap fragmentation.
 const PIM_MTU: usize = 1500;
 
@@ -66,6 +68,9 @@ pub enum Input {
     Links(Vec<LinkInfo>),
     /// The table's `multicast-routing` section.
     Routing(MulticastRouting),
+    /// Every address configured in the table, links without multicast (the
+    /// loopback) included.
+    Locals(BTreeSet<IpAddr>),
     /// An IGMP packet (IPv4, IP header included) or MLD message (IPv6).
     Membership {
         /// IPv6.
@@ -87,6 +92,8 @@ pub enum Input {
         source: IpAddr,
         /// IP destination.
         destination: Option<IpAddr>,
+        /// TTL or hop limit it arrived with.
+        ttl: u8,
         /// The bytes.
         data: Vec<u8>,
     },
@@ -202,6 +209,17 @@ pub enum Output {
         /// The message.
         data: Vec<u8>,
     },
+    /// Send a unicast PIM message from a given address.
+    SendPimFrom {
+        /// One of our addresses.
+        source: IpAddr,
+        /// TTL or hop limit; `None`: the system default.
+        ttl: Option<u8>,
+        /// Destination.
+        dst: IpAddr,
+        /// The message.
+        data: Vec<u8>,
+    },
     /// Look up the RPF of an address (answer: `Input::Rpf`).
     Lookup(IpAddr),
     /// Read an entry's counters (answer: `Input::Counters`).
@@ -266,6 +284,23 @@ pub struct Flow {
     pub arrival: Option<VifId>,
 }
 
+impl Flow {
+    fn new(now: Instant) -> Self {
+        Self {
+            installed: None,
+            spt: false,
+            created: now,
+            packets: 0,
+            bytes: 0,
+            wrong: 0,
+            active: now,
+            register: None,
+            registered_at_rp: false,
+            arrival: None,
+        }
+    }
+}
+
 /// Per-link state of one family.
 #[derive(Debug)]
 pub struct Link {
@@ -322,6 +357,8 @@ pub struct Family {
     pub v6: bool,
     /// Links by ifindex.
     pub links: BTreeMap<u32, Link>,
+    /// `Input::Locals` of this family.
+    pub locals: BTreeSet<IpAddr>,
     /// The register VIF, while PIM runs here.
     pub register_vif: Option<VifId>,
     /// Kernel entries by `(S,G)`.
@@ -357,6 +394,8 @@ pub struct Engine {
     next_counters: Instant,
     /// A seed for Generation IDs.
     seed: u32,
+    /// When the next "wrong Anycast-RP Register" warning may come.
+    anycast_warn: Instant,
     /// OISM remote interest by domain (`Input::Interest`).
     pub remote: BTreeMap<String, BTreeSet<InterestEntry>>,
     /// OISM domains this PE is PEG DR of (`Input::GatewayDr`).
@@ -414,6 +453,7 @@ impl Family {
         Self {
             v6,
             links: BTreeMap::new(),
+            locals: BTreeSet::new(),
             register_vif: None,
             flows: BTreeMap::new(),
             tree: Tree::default(),
@@ -438,9 +478,11 @@ impl Family {
 
     /// Whether `a` is one of our addresses.
     fn is_ours(&self, a: IpAddr) -> bool {
-        self.links
-            .values()
-            .any(|l| l.prefixes.iter().any(|p| p.addr() == a))
+        self.locals.contains(&a)
+            || self
+                .links
+                .values()
+                .any(|l| l.prefixes.iter().any(|p| p.addr() == a))
     }
 
     /// Links whose local members want `(s, g)` and on which we forward for
@@ -503,6 +545,7 @@ impl Engine {
             pending: BTreeSet::new(),
             next_counters: now + COUNTER_PERIOD,
             seed,
+            anycast_warn: now,
             remote: BTreeMap::new(),
             gateway_dr: BTreeSet::new(),
             relayed: BTreeMap::new(),
@@ -516,6 +559,12 @@ impl Engine {
         match input {
             Input::Links(links) => self.set_links(now, &links, &mut out),
             Input::Routing(r) => self.set_routing(now, r, &mut out),
+            Input::Locals(a) => {
+                for f in &mut self.fams {
+                    f.locals = a.iter().copied().filter(|x| x.is_ipv6() == f.v6).collect();
+                }
+                self.recompute(now, &mut out);
+            }
             Input::Membership {
                 v6,
                 ifindex,
@@ -527,8 +576,16 @@ impl Engine {
                 ifindex,
                 source,
                 destination,
+                ttl,
                 data,
-            } => self.on_pim(now, v6, ifindex, source, destination, &data, &mut out),
+            } => self.on_pim(
+                now,
+                v6,
+                ifindex,
+                (source, destination, ttl),
+                &data,
+                &mut out,
+            ),
             Input::Upcall(u) => self.on_upcall(now, &u, &mut out),
             Input::Rpf { addr, rpf } => {
                 self.pending.remove(&addr);
@@ -869,7 +926,9 @@ impl Engine {
                 m.on_query(now, source, q);
                 Vec::new()
             }
-            Message::Report(r) => m.on_report(now, source, r, &|g| routing.is_ssm(g)),
+            Message::Report(r) => m.on_report(now, source, r, &|g| {
+                routing.is_ssm(g).then(|| routing.mapped_sources(g))
+            }),
         };
         let proto = if v6 { "mld" } else { "igmp" };
         if let Message::Report(r) = &msg {
@@ -1000,6 +1059,18 @@ impl Engine {
             return None;
         }
         self.fams[family_of(g)].rp.rp_for(g).map(|r| r.0)
+    }
+
+    /// The Anycast-RP set (RFC 4610) we serve `g` with.
+    fn anycast_set(&self, g: IpAddr) -> Option<AnycastRp> {
+        let rp = self.rp_of(g).filter(|_| self.i_am_rp(g))?;
+        self.routing.anycast(rp).cloned()
+    }
+
+    /// Whether a receiver of `(*,g)` is behind us: a PIM join or a member.
+    fn has_star(&self, g: IpAddr, now: Instant) -> bool {
+        let f = &self.fams[family_of(g)];
+        !f.tree.links(Key::StarG(g)).is_empty() || !f.local_star(g, now).is_empty()
     }
 
     fn i_am_rp(&self, g: IpAddr) -> bool {
