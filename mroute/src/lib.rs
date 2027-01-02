@@ -291,6 +291,48 @@ pub fn parse_ack(d: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// One control message in the kernel's layout: a `cmsghdr` then `data`, padded.
+fn cmsg(level: libc::c_int, kind: libc::c_int, data: &[u8]) -> Vec<u8> {
+    let word = size_of::<usize>();
+    let len = word + 8 + data.len();
+    let mut b = len.to_ne_bytes().to_vec();
+    b.extend_from_slice(&level.to_ne_bytes());
+    b.extend_from_slice(&kind.to_ne_bytes());
+    b.extend_from_slice(data);
+    b.resize(len.next_multiple_of(word), 0);
+    b
+}
+
+/// The control data of a unicast send from `source` (a local address) with
+/// `ttl` as TTL or hop limit (`None`: the socket's).
+#[must_use]
+pub fn source_cmsgs(source: IpAddr, ttl: Option<u8>) -> Vec<u8> {
+    let (level, ttl_kind, mut b) = match source {
+        IpAddr::V4(a) => {
+            // in_pktinfo: ifindex 0 (routed), ipi_spec_dst (the source), ipi_addr.
+            let mut info = [0u8; 12];
+            info[4..8].copy_from_slice(&a.octets());
+            let level = libc::IPPROTO_IP;
+            (level, libc::IP_TTL, cmsg(level, libc::IP_PKTINFO, &info))
+        }
+        IpAddr::V6(a) => {
+            // in6_pktinfo: the source, ifindex 0.
+            let mut info = [0u8; 20];
+            info[..16].copy_from_slice(&a.octets());
+            let level = libc::IPPROTO_IPV6;
+            (
+                level,
+                libc::IPV6_HOPLIMIT,
+                cmsg(level, libc::IPV6_PKTINFO, &info),
+            )
+        }
+    };
+    if let Some(t) = ttl {
+        b.extend(cmsg(level, ttl_kind, &i32::from(t).to_ne_bytes()));
+    }
+    b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +415,26 @@ mod tests {
         );
         d[1] = 1;
         assert_eq!(parse_upcall_v6(&d).unwrap().kind, UpcallKind::NoCache);
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn source_cmsgs_layout() {
+        let word = |b: &[u8], o: usize| i32::from_ne_bytes(b[o..o + 4].try_into().unwrap());
+        let b = source_cmsgs("10.0.0.1".parse().unwrap(), Some(63));
+        // 16 + 12 padded to 32, then 16 + 4 padded to 24.
+        assert_eq!(b.len(), 56);
+        assert_eq!((b[0], word(&b, 8)), (28, libc::IPPROTO_IP));
+        assert_eq!(word(&b, 12), libc::IP_PKTINFO);
+        assert_eq!(&b[16..28], &[0, 0, 0, 0, 10, 0, 0, 1, 0, 0, 0, 0]);
+        assert_eq!((b[32], word(&b, 44)), (20, libc::IP_TTL));
+        assert_eq!(word(&b, 48), 63);
+        let s: Ipv6Addr = "2001:db8::1".parse().unwrap();
+        let b = source_cmsgs(s.into(), None);
+        assert_eq!((b.len(), b[0], word(&b, 8)), (40, 36, libc::IPPROTO_IPV6));
+        assert_eq!(word(&b, 12), libc::IPV6_PKTINFO);
+        assert_eq!(&b[16..32], &s.octets());
+        assert_eq!(source_cmsgs(s.into(), Some(5)).len(), 64);
     }
 
     #[test]

@@ -12,12 +12,12 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsRawFd, RawFd};
 
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use socket2::{Domain, MsgHdr, Protocol, SockAddr, Socket, Type};
 use tokio::io::unix::AsyncFd;
 
 use crate::{
     mf6cctl, mfcctl, mif6ctl, mld_filter, parse_ack, parse_upcall_v4, parse_upcall_v6,
-    setlink_master_msg, sg_counts, sg_req_v4, sg_req_v6, vifctl, Mfc, Upcall, VifId,
+    setlink_master_msg, sg_counts, sg_req_v4, sg_req_v6, source_cmsgs, vifctl, Mfc, Upcall, VifId,
 };
 
 const MRT_INIT: libc::c_int = 200;
@@ -153,6 +153,8 @@ pub struct Packet {
     pub destination: Option<IpAddr>,
     /// Arrival interface index.
     pub ifindex: u32,
+    /// TTL or hop limit it arrived with (0: unknown).
+    pub ttl: u8,
     /// IPv4: the whole IP packet (header included); IPv6: the payload.
     pub data: Vec<u8>,
 }
@@ -193,6 +195,12 @@ fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Packet> {
             .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |s| s.ip());
         let mut ifindex = 0u32;
         let mut destination = None;
+        // IPv4 raw sockets read the IP header: its TTL is byte 8.
+        let mut ttl = if source.is_ipv4() {
+            buf.get(8).copied().unwrap_or(0)
+        } else {
+            0
+        };
         let mut c = libc::CMSG_FIRSTHDR(&raw const msg);
         while !c.is_null() {
             let h = &*c;
@@ -204,6 +212,9 @@ fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Packet> {
                 let p = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::in6_pktinfo>());
                 ifindex = p.ipi6_ifindex;
                 destination = Some(IpAddr::V6(Ipv6Addr::from(p.ipi6_addr.s6_addr)));
+            } else if h.cmsg_level == libc::IPPROTO_IPV6 && h.cmsg_type == libc::IPV6_HOPLIMIT {
+                let v = std::ptr::read_unaligned(libc::CMSG_DATA(c).cast::<libc::c_int>());
+                ttl = u8::try_from(v).unwrap_or(0);
             }
             c = libc::CMSG_NXTHDR(&raw const msg, c);
         }
@@ -212,6 +223,7 @@ fn recv_one(fd: RawFd, buf: &mut [u8]) -> io::Result<Packet> {
             source,
             destination,
             ifindex,
+            ttl,
             data: buf[..len].to_vec(),
         })
     }
@@ -524,6 +536,7 @@ impl PimSocket {
         let fd = s.as_raw_fd();
         if v6 {
             set_int(fd, libc::IPPROTO_IPV6, libc::IPV6_RECVPKTINFO, 1)?;
+            set_int(fd, libc::IPPROTO_IPV6, libc::IPV6_RECVHOPLIMIT, 1)?;
             set_int(fd, libc::IPPROTO_IPV6, IPV6_CHECKSUM, 2)?;
             set_int(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS, 1)?;
             set_int(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP, 0)?;
@@ -565,6 +578,30 @@ impl PimSocket {
             .get_ref()
             .send_to(msg, &dest(dst, ifindex))
             .map(|_| ())
+    }
+
+    /// Sends a unicast PIM message from `source` (one of our addresses in the
+    /// VRF), with `ttl` as TTL or hop limit (`None`: the system default).
+    ///
+    /// # Errors
+    /// The kernel's refusal (`EINVAL`: `source` is not local, or `ttl` is 0).
+    pub fn send_from(
+        &self,
+        source: IpAddr,
+        ttl: Option<u8>,
+        dst: IpAddr,
+        msg: &[u8],
+    ) -> io::Result<()> {
+        let (to, ctrl, buf) = (
+            dest(dst, 0),
+            source_cmsgs(source, ttl),
+            [io::IoSlice::new(msg)],
+        );
+        let hdr = MsgHdr::new()
+            .with_addr(&to)
+            .with_buffers(&buf)
+            .with_control(&ctrl);
+        self.inner.get_ref().sendmsg(&hdr, 0).map(|_| ())
     }
 
     /// The next PIM packet (IPv4: IP header included; IPv6: PIM message).
