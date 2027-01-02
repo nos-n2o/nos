@@ -3836,6 +3836,26 @@ pub fn command_doc(topic: Topic) -> CommandDoc {
             "Source address of the Registers this router sends.",
             "Must be an address of a link in this table. Default: the address of the interface toward the RP.",
         ),
+        Topic::MulticastAnycastRp => (
+            "An RP address that several routers share (Anycast-RP, RFC 4610).",
+            "The key is the shared address, a local address of this table (usually on its loopback). The address also needs an `rp` or `rp-candidate` entry, on every router of the domain for `rp`. The router that gets a Register copies it to every `peer`.",
+        ),
+        Topic::MulticastAnycastRpSelf => (
+            "This router's own address in the Anycast-RP set.",
+            "A local address of this table, not the shared address: the source of the Register copies. The other routers of the set name it as a `peer`.",
+        ),
+        Topic::MulticastAnycastRpPeer => (
+            "The own address of another router of the Anycast-RP set.",
+            "Its `self` address, never the shared one. Every router of the set must list all the others.",
+        ),
+        Topic::MulticastSsmMap => (
+            "A static SSM mapping for hosts without IGMPv3 or MLDv2.",
+            "The key is a group range inside an SSM range. An IGMPv1/v2 or MLDv1 report for a group of it joins (S,G) for each `source`; several matching ranges add up. Without a mapping such a report is ignored and counted.",
+        ),
+        Topic::MulticastSsmMapSource => (
+            "A source that this SSM mapping joins.",
+            "A unicast address of the range's family.",
+        ),
         Topic::InterfaceMulticast => (
             "IGMP/MLD router side and PIM on this link.",
             "Needs a routing table with `multicast-routing enabled`. On a broadcast domain it is exclusive with the bridge `multicast-querier`: the router side queries on the SVI.",

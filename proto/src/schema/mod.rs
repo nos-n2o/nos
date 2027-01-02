@@ -160,8 +160,8 @@ pub use macsec_profile::{
 };
 pub use mirror_session::{ErspanVersion, MirrorDirection, MirrorSession, MirrorSource};
 pub use multicast::{
-    BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
-    StaticRp,
+    AnycastRp, BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate,
+    SptThreshold, SsmMap, StaticRp,
 };
 pub use ntp::{NtpServer, NtpSettings, NtpTls};
 pub use ospf_area::{OspfArea, OspfAreaRange, OspfAreaType, OspfVirtualLink};

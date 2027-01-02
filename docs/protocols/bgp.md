@@ -1663,6 +1663,7 @@ A peer that rejects capability 64 with an OPEN error never comes up; turn gracef
 These are known gaps, so plan around them:
 
 - Malformed UPDATEs: a malformed multiprotocol attribute resets the session (no AFI/SAFI-disable, RFC 7606 §3(d)).
+- BGP MVPN (RFC 6514) is not built: a VRF over MPLS or SRv6 has no multicast. See [Multicast between the sites of a VRF](multicast.md#multicast-between-the-sites-of-a-vrf) (#2073).
 
 ## Configuration reference
 

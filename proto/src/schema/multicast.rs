@@ -3,13 +3,14 @@
 //! `BroadcastDomain`. Run by `nos-mrouted` (IGMP/MLD router side, PIM-SM/SSM,
 //! BSR); see `docs/protocols/multicast.md`.
 
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
 use nos_proto_derive::Cli;
 use serde::{Deserialize, Serialize};
 
-use super::{Config, InterfaceAddress, RoutingTable};
+use super::{loopback_table_name, Config, InterfaceAddress, RoutingTable};
 
 /// Kernel limit: 32 VIFs (and MIFs) per multicast routing table.
 pub const MAX_VIFS: usize = 32;
@@ -134,6 +135,56 @@ impl Default for BsrCandidate {
     }
 }
 
+/// An Anycast-RP set (RFC 4610): `address` is the RP address several routers
+/// share; the router that gets a Register for it copies it to `peers`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct AnycastRp {
+    /// The shared RP address, a local address of the table; the key.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cli(key)]
+    pub address: IpAddr,
+    /// This router's own address in the set, a local address of the table:
+    /// the source of the Register copies.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cli(topic = MulticastAnycastRpSelf, words = "self")]
+    pub self_address: IpAddr,
+    /// The own addresses of the other routers of the set.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    #[cli(topic = MulticastAnycastRpPeer, words = "peer")]
+    pub peers: Vec<IpAddr>,
+}
+
+impl Default for AnycastRp {
+    fn default() -> Self {
+        Self {
+            address: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            self_address: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            peers: Vec::new(),
+        }
+    }
+}
+
+/// A static SSM mapping (RFC 4604 section 3): an IGMPv1/v2 or `MLDv1` report
+/// for a group of `prefix` joins `(S,G)` for every source here.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Cli)]
+pub struct SsmMap {
+    /// The group range, inside an SSM range; the key.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(with = crate::arbitrary_support::ip_net))]
+    #[cli(key)]
+    pub prefix: IpNet,
+    /// The sources joined for it.
+    #[serde(default)]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    #[cli(topic = MulticastSsmMapSource, words = "source")]
+    pub sources: Vec<IpAddr>,
+}
+
 /// Multicast routing in one routing table (one MRT socket pair in
 /// `nos-mrouted`).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -180,6 +231,15 @@ pub struct MulticastRouting {
     #[serde(default)]
     #[cli(topic = MulticastOism, words = "oism")]
     pub oism: Oism,
+    /// Anycast-RP sets (RFC 4610). The shared address also needs an `rp` or
+    /// `rp-candidate` entry: this one only says which routers share it.
+    #[serde(default)]
+    #[cli(topic = MulticastAnycastRp, words = "anycast-rp")]
+    pub anycast_rp: Vec<AnycastRp>,
+    /// Static SSM mappings for hosts without `IGMPv3`/`MLDv2`.
+    #[serde(default)]
+    #[cli(topic = MulticastSsmMap, words = "ssm-map")]
+    pub ssm_map: Vec<SsmMap>,
 }
 
 /// RFC 9625 section 3.3: where tenant multicast routers may sit; it decides
@@ -242,6 +302,22 @@ impl MulticastRouting {
     #[must_use]
     pub fn is_ssm(&self, group: IpAddr) -> bool {
         is_ssm_group(&self.effective_ssm_ranges(), group)
+    }
+
+    /// The Anycast-RP set of `rp` this router is in (RFC 4610).
+    #[must_use]
+    pub fn anycast(&self, rp: IpAddr) -> Option<&AnycastRp> {
+        self.anycast_rp.iter().find(|a| a.address == rp)
+    }
+
+    /// The sources every `ssm-map` covering `group` names.
+    #[must_use]
+    pub fn mapped_sources(&self, group: IpAddr) -> BTreeSet<IpAddr> {
+        self.ssm_map
+            .iter()
+            .filter(|m| m.prefix.contains(&group))
+            .flat_map(|m| m.sources.iter().copied())
+            .collect()
     }
 }
 
@@ -417,11 +493,14 @@ fn attach_points(ctx: &Config) -> Vec<Attach<'_>> {
     v
 }
 
-/// The addresses configured on the attach points of `table`.
-fn local_addresses<'a>(ctx: &'a Config, table: &str) -> Vec<&'a InterfaceAddress> {
+/// The addresses configured on the attach points of `table`, its loopback
+/// (named after the table) included.
+#[must_use]
+pub fn local_addresses<'a>(ctx: &'a Config, table: &str) -> Vec<&'a InterfaceAddress> {
     let mut v = Vec::new();
     for i in &ctx.interfaces {
-        if i.routing_table.as_deref() == Some(table) {
+        if i.routing_table.as_deref() == Some(table) || loopback_table_name(&i.name) == Some(table)
+        {
             v.extend(&i.addresses);
         }
         for s in &i.subinterfaces {
@@ -517,6 +596,71 @@ fn check_table(t: &RoutingTable, ctx: &Config) -> Result<(), String> {
     {
         return Err(format!(
             "register-source {src} is not an address of a link in this table"
+        ));
+    }
+    for r in &m.anycast_rp {
+        check_anycast_rp(r, &is_local)?;
+    }
+    for e in &m.ssm_map {
+        check_ssm_map(e, &ssm)?;
+    }
+    Ok(())
+}
+
+fn is_unicast(a: IpAddr) -> bool {
+    !a.is_multicast() && !a.is_unspecified()
+}
+
+fn check_anycast_rp(r: &AnycastRp, is_local: &dyn Fn(IpAddr) -> bool) -> Result<(), String> {
+    let what = format!("anycast-rp {}", r.address);
+    if !is_local(r.address) {
+        return Err(format!("{what} is not an address of a link in this table"));
+    }
+    if r.self_address == r.address || !is_local(r.self_address) {
+        return Err(format!(
+            "{what} self {} must be another address of a link in this table",
+            r.self_address
+        ));
+    }
+    if r.self_address.is_ipv4() != r.address.is_ipv4() {
+        return Err(format!(
+            "{what} self {} must be of its family",
+            r.self_address
+        ));
+    }
+    if r.peers.is_empty() {
+        return Err(format!("{what} needs at least one peer"));
+    }
+    for p in &r.peers {
+        if !is_unicast(*p) || p.is_ipv4() != r.address.is_ipv4() {
+            return Err(format!(
+                "{what} peer {p} must be a unicast address of its family"
+            ));
+        }
+        if *p == r.address || *p == r.self_address {
+            return Err(format!(
+                "{what} peer {p} must be the own address of another router"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_ssm_map(e: &SsmMap, ssm: &[IpNet]) -> Result<(), String> {
+    let what = format!("ssm-map {}", e.prefix);
+    if !is_ssm_group(ssm, e.prefix.network()) || !ssm.iter().any(|s| s.contains(&e.prefix)) {
+        return Err(format!("{what} is not inside an ssm-range"));
+    }
+    if e.sources.is_empty() {
+        return Err(format!("{what} needs at least one source"));
+    }
+    if let Some(s) = e
+        .sources
+        .iter()
+        .find(|s| !is_unicast(**s) || s.is_ipv4() != e.prefix.addr().is_ipv4())
+    {
+        return Err(format!(
+            "{what} source {s} must be a unicast address of its family"
         ));
     }
     Ok(())
@@ -904,6 +1048,91 @@ mod tests {
             with(&|m| m.register_source = Some("10.0.0.1".parse().unwrap())),
             ""
         );
+    }
+
+    #[test]
+    fn anycast_rp_and_ssm_map_are_checked() {
+        let base = || {
+            let mut c = cfg(on(), igmp());
+            c.interfaces.push(Interface {
+                name: "loopback-rt1".into(),
+                addresses: vec![addr("10.9.9.9/32"), addr("2001:db8:9::9/128")],
+                ..Interface::default()
+            });
+            c
+        };
+        let rp = |f: &dyn Fn(&mut AnycastRp)| {
+            let mut r = AnycastRp {
+                address: "10.9.9.9".parse().unwrap(),
+                self_address: "10.0.0.1".parse().unwrap(),
+                peers: vec!["10.0.1.1".parse().unwrap()],
+            };
+            f(&mut r);
+            let mut c = base();
+            c.routing_tables[0].multicast_routing.anycast_rp.push(r);
+            msg(&c)
+        };
+        assert_eq!(rp(&|_| ()), "");
+        assert!(rp(&|r| r.address = "10.9.9.8".parse().unwrap()).contains("is not an address"));
+        for bad in ["10.9.9.9", "10.0.0.2", "0.0.0.0"] {
+            assert!(
+                rp(&|r| r.self_address = bad.parse().unwrap()).contains("must be another address"),
+                "{bad}"
+            );
+        }
+        assert!(
+            rp(&|r| r.self_address = "2001:db8::1".parse().unwrap()).contains("be of its family")
+        );
+        assert!(rp(&|r| r.peers.clear()).contains("at least one peer"));
+        for bad in ["224.0.0.1", "0.0.0.0", "2001:db8::2"] {
+            assert!(
+                rp(&|r| r.peers.push(bad.parse().unwrap())).contains("unicast address of"),
+                "{bad}"
+            );
+        }
+        for bad in ["10.9.9.9", "10.0.0.1"] {
+            assert!(
+                rp(&|r| r.peers.push(bad.parse().unwrap())).contains("another router"),
+                "{bad}"
+            );
+        }
+        let map = |prefix: &str, sources: &[&str]| {
+            let mut c = base();
+            c.routing_tables[0].multicast_routing.ssm_map.push(SsmMap {
+                prefix: prefix.parse().unwrap(),
+                sources: sources.iter().map(|s| s.parse().unwrap()).collect(),
+            });
+            msg(&c)
+        };
+        assert_eq!(map("232.1.0.0/16", &["10.1.1.1", "10.1.1.2"]), "");
+        assert_eq!(map("ff3e::/32", &["2001:db8::5"]), "");
+        for bad in ["239.1.0.0/16", "224.0.0.0/4", "ff3e:40::/32", "10.0.0.0/8"] {
+            assert!(
+                map(bad, &["10.1.1.1"]).contains("not inside an ssm-range"),
+                "{bad}"
+            );
+        }
+        assert!(map("232.1.0.0/16", &[]).contains("at least one source"));
+        for bad in ["2001:db8::5", "232.1.1.1"] {
+            assert!(map("232.1.0.0/16", &[bad]).contains("source"), "{bad}");
+        }
+        // Every map that covers the group counts.
+        let m = MulticastRouting {
+            ssm_map: vec![
+                SsmMap {
+                    prefix: "232.1.0.0/16".parse().unwrap(),
+                    sources: vec!["10.1.1.1".parse().unwrap()],
+                },
+                SsmMap {
+                    prefix: "232.1.1.0/24".parse().unwrap(),
+                    sources: vec!["10.1.1.2".parse().unwrap()],
+                },
+            ],
+            ..MulticastRouting::default()
+        };
+        assert_eq!(m.mapped_sources("232.1.1.1".parse().unwrap()).len(), 2);
+        assert_eq!(m.mapped_sources("232.1.2.1".parse().unwrap()).len(), 1);
+        assert_eq!(m.mapped_sources("232.2.2.1".parse().unwrap()).len(), 0);
     }
 
     #[test]

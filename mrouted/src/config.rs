@@ -1,8 +1,10 @@
 //! What the running config asks of `nos-mrouted`: every routing table with
 //! `multicast-routing enabled` and its multicast links (pure).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
+use nos_proto::schema::multicast::local_addresses;
 use nos_proto::{Config, MulticastInterface, MulticastRouting};
 
 /// Where a link's kernel device name comes from.
@@ -36,6 +38,8 @@ pub struct TablePlan {
     pub routing: MulticastRouting,
     /// Its multicast links, in config order.
     pub links: Vec<LinkPlan>,
+    /// Every address configured in the table, the loopback's included.
+    pub locals: BTreeSet<IpAddr>,
     /// OISM: the L3 VNI bridge of the IP-VRF (`nos-ribd`'s `brv<l3-vni>`).
     pub l3_device: Option<String>,
 }
@@ -64,6 +68,10 @@ pub fn plan(cfg: &Config) -> BTreeMap<String, TablePlan> {
                     table: t.name.clone(),
                     routing: t.multicast_routing.clone(),
                     links: Vec::new(),
+                    locals: local_addresses(cfg, &t.name)
+                        .iter()
+                        .map(|a| a.address.addr())
+                        .collect(),
                     l3_device: t
                         .evpn
                         .l3_vni
@@ -168,6 +176,10 @@ mod tests {
                     name: "loopback-a".into(),
                     routing_table: Some("a".into()),
                     multicast: igmp(),
+                    addresses: vec![nos_proto::InterfaceAddress {
+                        address: "10.9.9.9/32".parse().unwrap(),
+                        label: None,
+                    }],
                     ..Interface::default()
                 },
             ],
@@ -195,6 +207,7 @@ mod tests {
                 Device::Domain("bd1".into()),
             ]
         );
+        assert_eq!(p["a"].locals, ["10.9.9.9".parse().unwrap()].into());
         assert_eq!(sub_device("eth1", 7), "eth1.7");
         assert!(p["a"].l3_device.is_none() && !p["a"].links[2].sbd);
         // OISM: the L3 VNI bridge and the SBD link.

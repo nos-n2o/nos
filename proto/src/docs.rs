@@ -1509,6 +1509,16 @@ InterfaceL3Urpf,
     DhcpClientRequestNtp,
     /// `Subinterface.dhcp_client`
     InterfaceDhcpClient,
+    /// `MulticastRouting.anycast_rp` (#2066). Appended, like the next four.
+    MulticastAnycastRp,
+    /// `AnycastRp.self_address`
+    MulticastAnycastRpSelf,
+    /// `AnycastRp.peers`
+    MulticastAnycastRpPeer,
+    /// `MulticastRouting.ssm_map`
+    MulticastSsmMap,
+    /// `SsmMap.sources`
+    MulticastSsmMapSource,
 }
 
 /// What an operation does, authored by `nos-config` and served to any client

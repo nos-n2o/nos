@@ -143,6 +143,7 @@ bgp-ls 240
 bgp-ls-reflect 90
 vrrp 80
 mroute 150
-pim-ssm 90
+pim-ssm 110
 pim-sm 180
 pim-bsr 450
+pim-anycast-rp 200

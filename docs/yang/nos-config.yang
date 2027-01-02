@@ -10,7 +10,7 @@ module nos-config {
   description
     "NOS configuration tree, generated from the nos-proto schema.";
 
-  revision 2027-01-01 {
+  revision 2027-01-02 {
     description "Generated.";
   }
 
@@ -1192,6 +1192,32 @@ module nos-config {
         leaf peg {
           type boolean;
           description "Act as PIM/EVPN Gateway (RFC 9625 section 6.1.4).";
+        }
+      }
+      list anycast_rp {
+        key "address";
+        description "An RP address that several routers share (Anycast-RP, RFC 4610).";
+        leaf address {
+          type inet:ip-address;
+        }
+        leaf self_address {
+          type inet:ip-address;
+          description "This router's own address in the Anycast-RP set.";
+        }
+        leaf-list peers {
+          type inet:ip-address;
+          description "The own address of another router of the Anycast-RP set.";
+        }
+      }
+      list ssm_map {
+        key "prefix";
+        description "A static SSM mapping for hosts without IGMPv3 or MLDv2.";
+        leaf prefix {
+          type inet:ip-prefix;
+        }
+        leaf-list sources {
+          type inet:ip-address;
+          description "A source that this SSM mapping joins.";
         }
       }
     }

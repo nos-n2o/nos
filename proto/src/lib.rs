@@ -227,8 +227,8 @@ pub use schema::{
     TACACS_PORT_DEFAULT, TACACS_TIMEOUT_DEFAULT_SECS,
 };
 pub use schema::{
-    BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate, SptThreshold,
-    StaticRp,
+    AnycastRp, BsrCandidate, MulticastInterface, MulticastRouting, PimInterface, RpCandidate,
+    SptThreshold, SsmMap, StaticRp,
 };
 pub use sflow::{
     SflowCollectorStatus, SflowEvent, SflowInterfaceStatus, SflowRequest, SflowStatus,

@@ -251,6 +251,15 @@ pub struct PimRpEntry {
     /// Seconds until a BSR-learned entry expires (0 for static).
     #[view(brief, unit = secs)]
     pub expires_secs: u64,
+    /// This router's own address in the Anycast-RP set (RFC 4610) of `rp`;
+    /// `None` when it is not one of the set.
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    #[view(unit = text)]
+    pub anycast_self: Option<IpAddr>,
+    /// The other routers of that set.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
+    #[view(brief, text)]
+    pub anycast_peers: Vec<IpAddr>,
 }
 
 /// The RP chosen for one group (RFC 7761 section 4.7.1).
@@ -386,15 +395,15 @@ pub struct InterestEntry {
     pub group: IpAddr,
 }
 
-/// One `(S,G)` a PIM neighbour joined for a source inside the table's EVPN
-/// domains: an OISM PEG announces it as an SBD-SMET `(S,G)` (RFC 9625
-/// section 6.1.4).
+/// One flow a PIM neighbour joined that the table's EVPN domains must bring
+/// here, announced as an SBD-SMET (RFC 9625 sections 6.1.4 and 7): `(S,G)`
+/// for a source inside the domains, `(*,G)` for a group whose RP is inside.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SgInterestEntry {
     /// Routing table name.
     pub table: String,
-    /// Source.
-    pub source: IpAddr,
+    /// Source, `None` for `(*,G)`.
+    pub source: Option<IpAddr>,
     /// Group.
     pub group: IpAddr,
 }
@@ -487,6 +496,19 @@ mod tests {
             ] {
                 assert_eq!(allowed(role, &r), role == Role::Fdbd, "{role:?} {r:?}");
             }
+        }
+    }
+
+    #[test]
+    fn sg_interest_round_trips_both_kinds() {
+        for source in [None, Some("10.1.0.9".parse().unwrap())] {
+            let e = SgInterestEntry {
+                table: "t".into(),
+                source,
+                group: "239.1.1.1".parse().unwrap(),
+            };
+            let b = postcard::to_allocvec(&e).unwrap();
+            assert_eq!(postcard::from_bytes::<SgInterestEntry>(&b).unwrap(), e);
         }
     }
 

@@ -460,7 +460,7 @@ Options under `multicast-routing oism`:
 
 - `tenant-router-case no-router|multi-bd|single-bd`: RFC 9625 section 3.3. Cases 1 and 2 originate SBD-SMET routes only; case 3 (`single-bd`) also each domain's own RFC 9251 SMETs.
 - `ipmg true`: IP Multicast Gateway toward non-OISM routers (section 5); each domain then needs `oism-pmsi-vni <vni>`, a second VNI for its S-PMSI A-D route.
-- `peg true`: PIM/EVPN Gateway (section 6.1.4); on a domain without PIM on its SVI only the elected PEG DR registers the domain's sources to the RP, and it originates a SMET `(*,*)` on that domain. A PIM join from outside for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`. An SBD-SMET for a source outside (RPF through a PIM neighbour) makes the router join it upstream like a local listener, then route it into the SBD.
+- `peg true`: PIM/EVPN Gateway (section 6.1.4); on a domain without PIM on its SVI only the elected PEG DR registers the domain's sources to the RP, and it originates a SMET `(*,*)` on that domain. A PIM join from outside for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`, and a `(*,G)` join an SBD-SMET `(*,G)` when the RP of the group is this router or inside the domains. An SBD-SMET for a source outside (RPF through a PIM neighbour) makes the router join it upstream like a local listener, then route it into the SBD.
 - `gateway-bd <domain>`: the domain of an external PIM router (section 6.2): every flow is routed into it, and it originates a SMET `(*,*)`.
 
 What happens:
@@ -471,7 +471,7 @@ What happens:
 - A route over the L3 VNI (an EVPN Type 5 or a symmetric IRB host route) is the SBD for reverse-path forwarding, so a remote source is accepted on the SBD.
 - Traffic that arrives on the SBD is never routed back into the source's own domain: a router attached to it got it at layer 2.
 - A flow crosses the SBD routed twice (into the SBD by the source's router, out of it by the listener's): it arrives with TTL minus 2.
-- PIM on a domain's SVI (tenant routers, section 7): a join for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`, never a PIM join over the SBD. A SMET `(*,*)` (`[6]:…:[*]:[*]:…`) asks for every flow; it has no VXLAN MDB form, so unregistered groups keep flooding to that router.
+- PIM on a domain's SVI (tenant routers, section 7): a join for a source inside the EVPN domains becomes an SBD-SMET `(S,G)`, never a PIM join over the SBD (a `(*,G)` join with the RP inside: `(*,G)`). A SMET `(*,*)` (`[6]:…:[*]:[*]:…`) asks for every flow; it has no VXLAN MDB form, so unregistered groups keep flooding to that router.
 - A router that does not set the OISM bits floods as before (see [IGMP/MLD proxy](#igmpmld-proxy-type-6)).
 
 With `ipmg true` (RFC 9625 section 5.2.1, routers that do not set the OISM bits on a domain):

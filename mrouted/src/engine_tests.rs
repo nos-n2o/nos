@@ -188,7 +188,7 @@ fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
     assert_eq!(got.len(), 1);
     assert_eq!(
         (got[0].source, got[0].table.as_str()),
-        (a("10.1.0.9"), "rt1")
+        (Some(a("10.1.0.9")), "rt1")
     );
     // A (*,G) join counts for every running flow of G.
     e.fams[0]
@@ -211,6 +211,72 @@ fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
     );
     assert_eq!(e.sg_interest().len(), 2);
     e.routing.oism.enabled = false;
+    assert_eq!(e.sg_interest(), []);
+}
+
+/// RFC 9625 section 7 (#2073): a `(*,G)` a PIM neighbor joined is announced
+/// while its RP is this PE or inside the domains, never for an RP outside.
+#[test]
+fn peg_star_g_interest_needs_an_inside_rp() {
+    let mut routing = MulticastRouting::default();
+    routing.oism.enabled = true;
+    routing.oism.peg = true;
+    for (rp, g) in [
+        ("10.9.9.1", "238.1.1.1"), // this PE
+        ("10.1.0.7", "238.2.1.1"), // a host of bd-a
+        ("10.8.0.7", "238.3.1.1"), // outside, through eth9
+        ("2001:db8:9::1", "ff3e::1:1"),
+    ] {
+        routing.rp.push(StaticRp {
+            address: a(rp),
+            groups: vec![IpNet::new(a(g), if a(g).is_ipv4() { 16 } else { 128 }).unwrap()],
+            r#override: false,
+        });
+    }
+    routing.ssm_ranges = vec![net("232.0.0.0/8")];
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            link(
+                "eth9",
+                5,
+                &["10.9.9.1/24", "2001:db8:9::1/64", "fe80::9/64"],
+                cfg(false, true),
+            ),
+        ],
+        routing,
+    );
+    e.handle(t0, rpf("10.1.0.7", "bd-a", None));
+    e.handle(t0, rpf("10.8.0.7", "eth9", Some("10.9.9.2")));
+    for g in [
+        "238.1.1.1",
+        "238.2.1.1",
+        "238.3.1.1",
+        "232.1.1.1",
+        "224.0.0.9",
+        "ff3e::1:1",
+    ] {
+        let hold = Duration::from_secs(210);
+        let f = &mut e.fams[usize::from(a(g).is_ipv6())];
+        f.tree.join(t0, Key::StarG(a(g)), 5, hold);
+    }
+    let got: Vec<_> = e
+        .sg_interest()
+        .into_iter()
+        .map(|x| (x.source, x.group))
+        .collect();
+    let want = ["238.1.1.1", "238.2.1.1", "ff3e::1:1"].map(|g| (None, a(g)));
+    assert_eq!(got, want);
+    // An RP shared with another PE (Anycast-RP, on the loopback) is ours too.
+    e.handle(t0, Input::Locals([a("10.8.0.7")].into()));
+    assert_eq!(e.sg_interest().len(), 4);
+    e.handle(t0, Input::Locals(BTreeSet::new()));
+    // The join expires: withdrawn. No `peg` and no PIM domain: nothing.
+    e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
+    e.routing.oism.peg = true;
+    assert_eq!(e.sg_interest().len(), 3);
+    e.poll(t0 + Duration::from_secs(211));
     assert_eq!(e.sg_interest(), []);
 }
 
@@ -276,6 +342,7 @@ fn pim(
             ifindex,
             source: a(from),
             destination: Some(a(to)),
+            ttl: 62,
             data: ip4(from, to, 103, &codec::encode(m, false)),
         },
     )
@@ -319,6 +386,9 @@ fn sent_pim(out: &[Output]) -> Vec<(u32, IpAddr, PimMessage)> {
         .filter_map(|o| match o {
             Output::SendPim { ifindex, dst, data } => {
                 Some((*ifindex, *dst, codec::decode(data, false).ok()?))
+            }
+            Output::SendPimFrom { dst, data, .. } => {
+                Some((0, *dst, codec::decode(data, false).ok()?))
             }
             _ => None,
         })
@@ -599,6 +669,7 @@ fn pim_ssm_joins_upstream_and_forwards_downstream_joins() {
                 ifindex: 2,
                 source: a("10.1.0.2"),
                 destination: None,
+                ttl: 1,
                 data: vec![1, 2]
             }
         )
@@ -786,6 +857,223 @@ fn rp_answers_registers_and_switches_to_the_source_tree() {
     });
     assert_eq!(pim(&mut e, t0, 2, "10.1.0.2", "10.1.0.1", &bad).len(), 0);
     assert_eq!(e.rp_set(t0).len(), 1);
+}
+
+/// `(source, ttl, destination, message)` of every send from a given address.
+fn sent_from(out: &[Output]) -> Vec<(IpAddr, Option<u8>, IpAddr, PimMessage)> {
+    out.iter()
+        .filter_map(|o| match o {
+            Output::SendPimFrom {
+                source,
+                ttl,
+                dst,
+                data,
+            } => Some((*source, *ttl, *dst, codec::decode(data, false).ok()?)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An Anycast-RP (#2066): 10.9.9.9 shared and 10.9.0.1 our own, both on the
+/// loopback; peers 10.9.0.2 and 10.9.0.3.
+fn anycast_engine() -> (Engine, Instant) {
+    let routing = MulticastRouting {
+        rp: vec![StaticRp {
+            address: a("10.9.9.9"),
+            groups: vec![net("239.0.0.0/8")],
+            r#override: false,
+        }],
+        anycast_rp: vec![nos_proto::AnycastRp {
+            address: a("10.9.9.9"),
+            self_address: a("10.9.0.1"),
+            peers: vec![a("10.9.0.2"), a("10.9.0.3")],
+        }],
+        register_suppression: Some(20),
+        ..MulticastRouting::default()
+    };
+    let (mut e, t0, _) = engine(
+        vec![
+            link("eth1", 2, &["10.1.0.1/24"], cfg(false, true)),
+            link("eth2", 3, &["10.2.0.1/24"], cfg(true, true)),
+        ],
+        routing,
+    );
+    let out = e.handle(
+        t0,
+        Input::Locals([a("10.9.9.9"), a("10.9.0.1"), a("2001:db8::1")].into()),
+    );
+    assert_eq!(out, []);
+    neighbor_hello(&mut e, t0, 2, "10.1.0.2");
+    (e, t0)
+}
+
+fn data_register(null: bool) -> PimMessage {
+    PimMessage::Register(Register {
+        border: false,
+        null,
+        inner: ip4("10.7.0.9", "239.1.1.1", 17, &[0; 8]),
+    })
+}
+
+fn joins_to(out: &[Output], addr: &str) -> bool {
+    sent_pim(out).iter().any(|(_, _, m)| {
+        matches!(m, PimMessage::JoinPrune(j)
+            if j.groups.iter().any(|g| g.joins.iter().any(|x| x.addr == a(addr))))
+    })
+}
+
+/// RFC 4610 section 3: the RP that gets the DR's Register copies it, data and
+/// Null, to each peer from its own address with the received TTL; the DR
+/// gets its Register-Stop from the shared address.
+#[test]
+fn anycast_rp_copies_a_drs_register_to_its_peers() {
+    for null in [false, true] {
+        let (mut e, t0) = anycast_engine();
+        let out = pim(&mut e, t0, 2, "10.5.0.1", "10.9.9.9", &data_register(null));
+        let sent = sent_from(&out);
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        for (got, peer) in sent.iter().zip(["10.9.0.2", "10.9.0.3"]) {
+            assert_eq!((got.0, got.1, got.2), (a("10.9.0.1"), Some(62), a(peer)));
+            assert_eq!(got.3, data_register(null));
+        }
+        assert_eq!((sent[2].0, sent[2].2), (a("10.9.9.9"), a("10.5.0.1")));
+        assert!(matches!(sent[2].3, PimMessage::RegisterStop(_)));
+        // The Register-Stop of a peer changes nothing here.
+        let stop = PimMessage::RegisterStop(RegisterStop {
+            group: a("239.1.1.1"),
+            source: a("10.7.0.9"),
+        });
+        assert_eq!(pim(&mut e, t0, 2, "10.9.0.2", "10.9.0.1", &stop), []);
+    }
+}
+
+/// RFC 4610 section 3: a peer's Register is never copied (no loop), makes
+/// `(S,G)` state without a receiver, and a later receiver joins the source.
+#[test]
+fn anycast_rp_keeps_a_peers_source_for_a_later_receiver() {
+    let (mut e, t0) = anycast_engine();
+    let reg = data_register(false);
+    let out = pim(&mut e, t0, 2, "10.9.0.2", "10.9.0.1", &reg);
+    let sent = sent_from(&out);
+    assert_eq!(sent.len(), 1, "a Register-Stop, no copy: {sent:?}");
+    assert_eq!((sent[0].0, sent[0].2), (a("10.9.0.1"), a("10.9.0.2")));
+    let out = e.handle(t0, rpf("10.7.0.9", "eth1", Some("10.1.0.2")));
+    assert!(!joins_to(&out, "10.7.0.9"), "no receiver, no join: {out:?}");
+    assert_eq!(e.mroutes(t0)[0].oifs, Vec::<String>::new());
+    // No packet ever moves the counters: a Null-Register keeps it.
+    let c = Input::Counters {
+        source: a("10.7.0.9"),
+        group: a("239.1.1.1"),
+        counts: Some((0, 0, 0)),
+    };
+    let t1 = t0 + Duration::from_secs(60);
+    e.handle(t1, c.clone());
+    assert_eq!(e.mroutes(t1).len(), 1, "3 * 20 + 5 s, not FLOW_IDLE");
+    pim(&mut e, t1, 2, "10.9.0.2", "10.9.0.1", &data_register(true));
+    e.handle(t1 + Duration::from_secs(64), c.clone());
+    assert_eq!(e.mroutes(t1).len(), 1);
+    // The receiver: the join goes out at once, with no new Register.
+    let out = report(&mut e, t1, 3, "10.2.0.9", &igmp3(2, "239.1.1.1", &[]));
+    assert!(joins_to(&out, "10.7.0.9"), "{out:?}");
+    e.handle(t1 + Duration::from_secs(65), c);
+    assert_eq!(e.mroutes(t1).len(), 0, "the keepalive ended");
+}
+
+/// A Register that is neither for the shared address nor from a peer is not
+/// copied and does not loop.
+#[test]
+fn anycast_rp_does_not_copy_a_stray_register() {
+    let (mut e, t0) = anycast_engine();
+    for t in [t0, t0 + Duration::from_secs(1)] {
+        let out = pim(&mut e, t, 2, "10.5.0.1", "10.9.0.1", &data_register(false));
+        assert_eq!(sent_from(&out).len(), 1, "the Register-Stop only");
+    }
+}
+
+/// An Anycast-RP that is its source's DR registers it to the peers itself
+/// (RFC 4610 section 5.1: "or the router itself").
+#[test]
+fn anycast_rp_registers_its_own_source_to_its_peers() {
+    let (mut e, t0) = anycast_engine();
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "239.1.1.1"));
+    let out = e.handle(t0, rpf("10.2.0.9", "eth2", None));
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    assert!(mfcs(&out)[0].oifs.contains(&(reg_vif, 1)), "{out:?}");
+    let out = e.handle(
+        t0,
+        upcall(UpcallKind::WholePkt, reg_vif, "10.2.0.9", "239.1.1.1"),
+    );
+    let to: Vec<_> = sent_from(&out).iter().map(|s| (s.0, s.2)).collect();
+    let me = a("10.9.0.1");
+    assert_eq!(to, [(me, a("10.9.0.2")), (me, a("10.9.0.3"))]);
+    // Without the set the RP never registers.
+    let mut r = e.routing.clone();
+    r.anycast_rp.clear();
+    let out = e.handle(t0, Input::Routing(r));
+    assert!(!mfcs(&out)[0].oifs.contains(&(reg_vif, 1)), "{out:?}");
+}
+
+/// `register-source` (#2066): data and Null Registers leave from it.
+#[test]
+fn registers_leave_from_register_source() {
+    let (mut e, t0) = sm_engine();
+    let mut r = e.routing.clone();
+    r.register_source = Some(a("10.2.0.1"));
+    e.handle(t0, Input::Routing(r.clone()));
+    e.handle(t0, upcall(UpcallKind::NoCache, 1, "10.2.0.9", "239.1.1.1"));
+    e.handle(t0, rpf("10.2.0.9", "eth2", None));
+    let reg_vif = e.fams[0].register_vif.unwrap();
+    let whole = || upcall(UpcallKind::WholePkt, reg_vif, "10.2.0.9", "239.1.1.1");
+    let want = (a("10.2.0.1"), None, a("10.9.9.9"));
+    let sent = sent_from(&e.handle(t0, whole()));
+    assert_eq!((sent[0].0, sent[0].1, sent[0].2), want);
+    let stop = PimMessage::RegisterStop(RegisterStop {
+        group: a("239.1.1.1"),
+        source: a("10.2.0.9"),
+    });
+    pim(&mut e, t0, 2, "10.9.9.9", "10.2.0.1", &stop);
+    let sent = sent_from(&e.poll(t0 + Duration::from_secs(16)));
+    assert_eq!((sent[0].0, sent[0].1, sent[0].2), want);
+    assert!(matches!(&sent[0].3, PimMessage::Register(x) if x.null));
+    // An address of the other family does not apply.
+    r.register_source = Some(a("2001:db8::1"));
+    e.handle(t0, Input::Routing(r));
+    e.poll(t0 + Duration::from_secs(22));
+    let out = e.handle(t0, whole());
+    assert!(
+        matches!(&out[..], [Output::SendPim { ifindex: 0, .. }]),
+        "{out:?}"
+    );
+}
+
+/// Static SSM mapping (RFC 4604, #2066): an `IGMPv2` report joins `(S,G)`
+/// upstream like an `IGMPv3` one; `show` names the Anycast-RP set.
+#[test]
+fn a_mapped_igmpv2_report_joins_the_source() {
+    let (mut e, t0) = sm_engine();
+    let mut r = e.routing.clone();
+    r.ssm_map = vec![nos_proto::SsmMap {
+        prefix: net("232.1.0.0/16"),
+        sources: vec![a("10.7.0.9")],
+    }];
+    e.handle(t0, Input::Routing(r));
+    e.handle(t0, rpf("10.7.0.9", "eth1", Some("10.1.0.2")));
+    let v2 = |g: [u8; 4]| {
+        let mut m = vec![0x16, 0, 0, 0, g[0], g[1], g[2], g[3]];
+        let c = igmp::checksum(&m);
+        m[2..4].copy_from_slice(&c.to_be_bytes());
+        m
+    };
+    let out = report(&mut e, t0, 3, "10.2.0.9", &v2([232, 2, 1, 1]));
+    assert!(!joins_to(&out, "10.7.0.9"), "no mapping for it");
+    let out = report(&mut e, t0, 3, "10.2.0.9", &v2([232, 1, 1, 1]));
+    assert!(joins_to(&out, "10.7.0.9"), "{out:?}");
+    let m = &e.membership(t0)[0];
+    assert_eq!((m.version, m.sources.clone()), (2, vec![a("10.7.0.9")]));
+    let (e, t0) = anycast_engine();
+    let rp = &e.rp_set(t0)[0];
+    assert_eq!(rp.anycast_self, Some(a("10.9.0.1")));
+    assert_eq!(rp.anycast_peers.len(), 2);
 }
 
 #[test]
@@ -1058,6 +1346,7 @@ fn bootstrap_waits_for_its_rpf_then_floods_and_feeds_the_rp_set() {
         ifindex: 2,
         source: a("10.1.0.2"),
         destination: None,
+        ttl: 1,
         data: vec![0x45],
     };
     assert_eq!(e.handle(t0, short).len(), 0);

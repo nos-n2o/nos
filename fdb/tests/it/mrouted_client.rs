@@ -68,7 +68,7 @@ async fn the_sbd_subscribes_originates_and_pushes() {
     };
     let sg = SgInterestEntry {
         table: "t1".into(),
-        source: "10.1.0.9".parse().unwrap(),
+        source: Some("10.1.0.9".parse().unwrap()),
         group: "232.1.1.1".parse().unwrap(),
     };
     let mrouted = serve(
