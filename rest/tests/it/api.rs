@@ -4118,6 +4118,33 @@ async fn route_filter_summary_and_table_list() {
 }
 
 #[tokio::test]
+async fn show_dhcp_client_serves_the_status() {
+    use nos_proto::{
+        DhcpClientEvent, DhcpClientLinkStatus, DhcpClientRequest, DhcpClientState, DhcpClientStatus,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("dhcp-client.sock");
+    serve(&sock, ("dhcpcd", ""), |_: DhcpClientRequest| {
+        DhcpClientEvent::Status(DhcpClientStatus {
+            clients: vec![DhcpClientLinkStatus {
+                interface: "eth1.0".into(),
+                state: DhcpClientState::NoLink,
+                address: Some("10.0.0.5/24".parse().unwrap()),
+                ..Default::default()
+            }],
+        })
+    });
+    let f = fixture(vec![(ServiceRef::DhcpClient, sock)]).await;
+    let (s, v) = send(&f.app, Method::GET, "/v1/dhcp-client", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["clients"][0]["state"], "no-link");
+    assert_eq!(v["clients"][0]["address"], "10.0.0.5/24");
+    let none = fixture(vec![]).await;
+    let (s, _) = send(&none.app, Method::GET, "/v1/dhcp-client", None).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
 async fn show_stamp_serves_the_sessions_and_the_reflector() {
     use nos_proto::{StampEvent, StampReflectorStatus, StampRequest};
     let dir = tempfile::tempdir().unwrap();

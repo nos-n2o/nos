@@ -421,6 +421,7 @@ async fn handle_text_action(
         | Resolved::ShowStampSessions { .. }
         | Resolved::ShowStampReflector
         | Resolved::ShowDhcpRelay
+        | Resolved::ShowDhcpClient
         | Resolved::ClearUdld { .. }
         | Resolved::ShowInterface { .. }
         | Resolved::ShowInterfaceBrief
@@ -585,6 +586,10 @@ async fn run_query(action: Resolved, mode: Mode, socket: &Path, watchdog_socket:
         }
         Resolved::ShowDhcpRelay => {
             show_dhcp_relay(watchdog_socket).await;
+            Outcome::Continue(mode)
+        }
+        Resolved::ShowDhcpClient => {
+            show_dhcp_client(watchdog_socket).await;
             Outcome::Continue(mode)
         }
         Resolved::ClearUdld { interface } => {
@@ -2012,6 +2017,18 @@ async fn show_dhcp_relay(watchdog_socket: &Path) {
     };
     match relay_client::get_status(&socket).await {
         Ok(status) => emit(&status, &format::none(None, "dhcp relay links")),
+        Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
+    }
+}
+
+async fn show_dhcp_client(watchdog_socket: &Path) {
+    use nos_proto::{DhcpClientEvent, DhcpClientRequest, Role, ServiceRef};
+    let Some(socket) = resolve_service(watchdog_socket, ServiceRef::DhcpClient, "nos-dhcpcd").await
+    else {
+        return;
+    };
+    match nos_daemon::ipc::request(&socket, Role::Dhcpcd, DhcpClientRequest::Status).await {
+        Ok(DhcpClientEvent::Status(s)) => emit(&s.clients, &format::none(None, "dhcp clients")),
         Err(e) => eprintln!("error: {}", format::sanitize(&e.to_string())),
     }
 }

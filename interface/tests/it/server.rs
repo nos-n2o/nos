@@ -43,6 +43,7 @@ async fn sample_interfaces() -> Interfaces {
                 lldp_receive: false,
                 lldp_destination: nos_proto::LldpDestination::default(),
                 subinterfaces: vec![nos_proto::Subinterface {
+                    dhcp_client: None,
                     vrrp_groups: Vec::new(),
                     multicast: nos_proto::MulticastInterface::default(),
                     description: None,
@@ -1210,4 +1211,118 @@ async fn clear_fdb_deletes_dynamic_entries_and_knows_unknown_domains() {
     w.send(clear("nope", None, None)).await.unwrap();
     assert!(matches!(next_event(&mut r).await, InterfaceEvent::NotFound));
     assert_eq!(*d.deleted.lock().unwrap(), ["eth1 02:00:00:00:00:0a"]);
+}
+
+/// #2068: a lease is shown and applied, a push replaces the whole set, and a
+/// resync keeps it. A subinterface without a client has none.
+#[tokio::test]
+async fn a_dhcp_lease_is_an_address_until_the_next_push() {
+    use nos_proto::DhcpLeaseAddress;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("interface.sock");
+    let sub = |tag, client: bool| nos_proto::Subinterface {
+        tag,
+        addresses: vec![sample_address()],
+        dhcp_client: client.then(|| "p".to_string()),
+        ..Default::default()
+    };
+    let cfg = nos_proto::Config {
+        interfaces: vec![nos_proto::Interface {
+            name: "eth0".into(),
+            subinterfaces: vec![sub(0, true), sub(7, false)],
+            ..Default::default()
+        }],
+        port_aggregates: vec![nos_proto::PortAggregate {
+            name: "bond1".into(),
+            subinterfaces: vec![sub(5, true)],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let build = nos_interface::state::build_from_config;
+    let first = build(&cfg, &NoopInterfaceDriver, &Interfaces::new()).await;
+    assert!(first.dhcp("eth0", 0).unwrap().unknown());
+    let state = Arc::new(RwLock::new(first));
+    let driver = Arc::new(RecordingDriver::default());
+    let _server = server::start(
+        &path,
+        state.clone(),
+        driver.clone(),
+        &shared().identity("interfaced", ""),
+    )
+    .unwrap();
+    let stream = shared()
+        .identity("dhcpcd", "")
+        .connect(&path, &nos_pki::PeerId::new("interfaced", ""))
+        .await
+        .unwrap();
+    let (r, w) = tokio::io::split(stream);
+    let mut reader = FramedRead::new(r, IpcCodec::<InterfaceEvent>::default());
+    let mut writer = FramedWrite::new(w, IpcCodec::<InterfaceRequest>::default());
+    let push = |interface: &str, tag, addresses: &[&str]| InterfaceRequest::PushDhcpLease {
+        interface: interface.into(),
+        tag,
+        leases: addresses
+            .iter()
+            .map(|a| DhcpLeaseAddress {
+                address: a.parse().unwrap(),
+                valid_secs: 600,
+                preferred_secs: 300,
+            })
+            .collect(),
+    };
+    for (interface, tag) in [("eth0", 7), ("eth0", 9), ("eth9", 0)] {
+        writer.send(push(interface, tag, &[])).await.unwrap();
+        let e = next_event(&mut reader).await;
+        assert!(matches!(e, InterfaceEvent::NotFound), "{interface}.{tag}");
+    }
+    // The second address is configured: it is not shown twice.
+    let two = push("eth0", 0, &["10.0.9.5/24", "10.0.0.1/24"]);
+    writer.send(two).await.unwrap();
+    assert!(matches!(
+        next_event(&mut reader).await,
+        InterfaceEvent::Applied
+    ));
+    assert_eq!(driver.applied(), [("eth0".to_string(), false)]);
+    writer
+        .send(push("bond1", 5, &["10.0.8.5/24"]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_event(&mut reader).await,
+        InterfaceEvent::Applied
+    ));
+    // A resync that began before the push has the lease too.
+    let previous = state.read().await.clone();
+    let again = build(&cfg, &NoopInterfaceDriver, &previous).await;
+    *state.write().await = again;
+    let show = |i: &str| InterfaceRequest::GetInterface { name: i.into() };
+    for (leases, shown) in [(&["10.0.9.5/24"][..], 2), (&[], 1)] {
+        writer.send(push("eth0", 0, leases)).await.unwrap();
+        next_event(&mut reader).await;
+        writer.send(show("eth0")).await.unwrap();
+        let InterfaceEvent::Interface(s) = next_event(&mut reader).await else {
+            panic!("no interface");
+        };
+        let s = &s.subinterfaces[0];
+        assert_eq!((s.addresses.len(), s.dhcp_leases.len()), (shown, shown - 1));
+    }
+    writer
+        .send(InterfaceRequest::GetPortAggregate {
+            name: "bond1".into(),
+        })
+        .await
+        .unwrap();
+    let InterfaceEvent::PortAggregate(a) = next_event(&mut reader).await else {
+        panic!("no aggregate");
+    };
+    let lease = a.subinterfaces[0].dhcp_leases[0];
+    assert_eq!(lease.address.to_string(), "10.0.8.5/24");
+    assert!((590..=600).contains(&lease.valid_secs));
+    // Without the client in the config the lease is gone.
+    let mut off = cfg.clone();
+    off.interfaces[0].subinterfaces[0].dhcp_client = None;
+    let previous = state.read().await.clone();
+    let off = build(&off, &NoopInterfaceDriver, &previous).await;
+    assert!(off.dhcp("eth0", 0).is_none());
 }

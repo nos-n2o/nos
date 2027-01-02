@@ -49,11 +49,21 @@ async fn start_case(w: &World, case: &Case<'_>) -> anyhow::Result<()> {
     w.ensure_network().await?;
     w.dock.container_remove(Z.name).await;
     w.dock.container_remove(ZTP_STUB).await;
-    let args: Vec<&str> = case.stub_args.iter().map(String::as_str).collect();
+    start_stub(w, &case.stub_args).await?;
+    start_router(w).await
+}
+
+async fn start_stub(w: &World, args: &[String]) -> anyhow::Result<()> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     w.dock
         .start_nos_tool(ZTP_STUB, NET, IP_ZTP_STUB.s(), &args, &[])
         .await?;
-    wait_docker_log(w, ZTP_STUB, "ztp-stub up", 20).await?;
+    wait_docker_log(w, ZTP_STUB, "ztp-stub up", 20)
+        .await
+        .map(drop)
+}
+
+async fn start_router(w: &World) -> anyhow::Result<()> {
     w.dock
         .start(&ContainerSpec {
             name: Z.name,
@@ -64,6 +74,36 @@ async fn start_case(w: &World, case: &Case<'_>) -> anyhow::Result<()> {
             memory: crate::docker::ROUTER_MEMORY,
         })
         .await
+}
+
+/// The state of a real router at first start: no address on the link, and a
+/// strict reverse path filter. The kernel has no route to the DHCP server then,
+/// and gives its answer to no UDP socket. Docker gives an address, so the
+/// server starts only after that is gone.
+async fn no_address(w: &World, args: &[String], url_saw: &str) -> anyhow::Result<()> {
+    log("case no address on the link, rp_filter strict");
+    w.dock.container_remove(Z.name).await;
+    w.dock.container_remove(ZTP_STUB).await;
+    start_router(w).await?;
+    let script = "echo 1 > /proc/sys/net/ipv4/conf/all/rp_filter && \
+                  echo 1 > /proc/sys/net/ipv4/conf/eth0/rp_filter && \
+                  ip -4 addr flush dev eth0 && ip -4 addr show dev eth0 && ip -4 route";
+    let left = w
+        .dock
+        .in_netns(NETNS_HELPER_IMAGE, Z.name, &["sh", "-c", script])
+        .await?;
+    if !left.trim().is_empty() {
+        bail!("{}: an address or a route is left: {left}", Z.name);
+    }
+    start_stub(w, args).await?;
+    // No REST: the applied config has no address for this link.
+    let done = wait_docker_log(w, Z.name, "ztp: config applied", 90).await;
+    let stub = w.dock.logs(ZTP_STUB).await?;
+    done.with_context(|| format!("{ZTP_STUB}:\n{stub}"))?;
+    if !stub.contains(url_saw) {
+        bail!("{ZTP_STUB}: never saw '{url_saw}':\n{stub}");
+    }
+    Ok(())
 }
 
 async fn wait_docker_log(
@@ -225,6 +265,9 @@ pub async fn ztp(w: &mut World) -> anyhow::Result<()> {
     .await?;
     applied(w, &http_url, "http GET /ztp.yaml").await?;
 
+    let args = stub_args(&["--scheme", "http", "--file-sha", "auto"], &yaml);
+    no_address(w, &args, "http GET /ztp.yaml").await?;
+
     // Refusals: the router stays unconfigured and says why.
     start_case(
         w,
@@ -288,11 +331,7 @@ pub async fn ztp(w: &mut World) -> anyhow::Result<()> {
     w.dock.container_remove(Z.name).await;
     w.dock.container_remove(ZTP_STUB).await;
     let args = stub_args(&["--scheme", "https"], &yaml);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    w.dock
-        .start_nos_tool(ZTP_STUB, NET, IP_ZTP_STUB.s(), &args, &[])
-        .await?;
-    wait_docker_log(w, ZTP_STUB, "ztp-stub up", 20).await?;
+    start_stub(w, &args).await?;
     w.start(Z, None, &[]).await?;
     let z = w.get(Z)?;
     crate::poll::until(20, "show ztp idle", || async {

@@ -34,6 +34,7 @@ This page covers what the Rust docs cannot say: framing, connection life cycle a
 | `lacp`, `lldp`, `radv` | `nos-lacpd`, `nos-lldpd`, `nos-radvd` | one each | none (no `allowed` function in the crate) |
 | `vrrp` | `nos-vrrpd` | one | `nos_proto::vrrp::allowed`: `GetRouters` for `User`/`Restd`; it sends `InterfaceRequest::PushVrrpActive` (`Role::Vrrpd` only) |
 | `relay` | `nos-relayd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd` |
+| `dhcp-client` | `nos-dhcpcd` | one | `allowed(role, &request)`: `Status` for `User`/`Restd`; it sends `InterfaceRequest::PushDhcpLease` and `RibRequest::PushDhcpRoutes` (`Role::Dhcpcd` only) |
 | `stamp` | `nos-stampd` | one | `allowed(role, &request)`: `GetSessions` and `GetReflector` for `User`/`Restd`, `WatchLinkDelay` for `Ospfd`/`Ospfv3d`/`Isisd` |
 | `probe` | `nos-probed` | one | `allowed(role, &request)`: `Run` for `User`/`Restd`; then `GetUserRole` at `nos-configd` |
 | `mroute` | `nos-mrouted` | one | `nos_proto::mroute::allowed`: the `Get*` queries for `User`/`Restd`, `SubscribeMembership`, `SubscribeSgInterest`, `PushInterest`, `SetGatewayDr` and `PushRelaySources` for `Fdbd` (OISM, #1834) |

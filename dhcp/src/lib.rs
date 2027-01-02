@@ -1,15 +1,18 @@
-//! `nos-dhcp`: the `DHCPv4` packet pieces `nos-ztpd` and `nos-relayd` share, with
-//! no NOS dependencies (#1743, #1841): the fixed header, the cookie, a bounded
-//! option walker and builder, and an IPv4/UDP frame builder. `agent` (v4 relay
-//! edits, option 82) and `v6` (relay messages) serve `nos-relayd`. State
-//! machines are not here.
+//! `nos-dhcp`: the DHCP packet pieces `nos-ztpd`, `nos-relayd` and
+//! `nos-dhcpcd` share, with no NOS dependencies (#1743, #1841, #2068): the
+//! fixed header, the cookie, a bounded option walker and builder, and an
+//! IPv4/UDP frame builder. `agent` (v4 relay edits, option 82) and `v6` (relay
+//! messages) serve `nos-relayd`; `v4` and `v6_client` are the client messages.
+//! State machines are not here.
 //!
 //! Every reader is bounds-checked: a malformed packet is `None`, never a panic.
 
 use std::net::Ipv4Addr;
 
 pub mod agent;
+pub mod v4;
 pub mod v6;
+pub mod v6_client;
 
 /// Server port.
 pub const SERVER_PORT: u16 = 67;
@@ -26,12 +29,19 @@ pub const OPT_PAD: u8 = 0;
 pub const OPT_SUBNET_MASK: u8 = 1;
 pub const OPT_ROUTER: u8 = 3;
 pub const OPT_DNS: u8 = 6;
+pub const OPT_HOSTNAME: u8 = 12;
+pub const OPT_NTP: u8 = 42;
 pub const OPT_REQUESTED_IP: u8 = 50;
 pub const OPT_LEASE_TIME: u8 = 51;
 pub const OPT_MSG_TYPE: u8 = 53;
 pub const OPT_SERVER_ID: u8 = 54;
 pub const OPT_PARAM_LIST: u8 = 55;
+pub const OPT_RENEW_TIME: u8 = 58;
+pub const OPT_REBIND_TIME: u8 = 59;
+pub const OPT_CLIENT_ID: u8 = 61;
 pub const OPT_BOOTFILE: u8 = 67;
+/// Classless static routes (RFC 3442).
+pub const OPT_CLASSLESS_ROUTES: u8 = 121;
 pub const OPT_END: u8 = 255;
 
 /// DHCP message types (option 53).
@@ -123,6 +133,13 @@ impl Builder {
         self
     }
 
+    /// Sets `ciaddr`.
+    #[must_use]
+    pub fn ciaddr(mut self, a: Ipv4Addr) -> Self {
+        self.0[12..16].copy_from_slice(&a.octets());
+        self
+    }
+
     /// Sets `yiaddr`.
     #[must_use]
     pub fn yiaddr(mut self, a: Ipv4Addr) -> Self {
@@ -198,6 +215,22 @@ pub fn ipv4_udp(src: (Ipv4Addr, u16), dst: (Ipv4Addr, u16), payload: &[u8]) -> O
     Some(p)
 }
 
+/// The data of an IPv4 packet that holds a whole UDP datagram, the inverse of
+/// `ipv4_udp`. Checksums are not checked: a packet socket on a virtual link
+/// sees them before the sender's offload has filled them in.
+pub fn udp_payload(ip: &[u8]) -> Option<&[u8]> {
+    let len = usize::from(u16::from_be_bytes(*ip.get(2..)?.first_chunk()?));
+    let ihl = usize::from(ip[0] & 0x0f) * 4;
+    let fragment = u16::from_be_bytes([*ip.get(6)?, *ip.get(7)?]) & 0x3fff;
+    if ip[0] >> 4 != 4 || ihl < 20 || fragment != 0 || *ip.get(9)? != 17 {
+        return None;
+    }
+    // Bytes past the length are the padding of the frame.
+    let udp = ip.get(ihl..len)?;
+    let len = usize::from(u16::from_be_bytes(*udp.get(4..)?.first_chunk()?));
+    udp.get(8..len)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,5 +299,36 @@ mod tests {
             &vec![0; 70_000]
         )
         .is_none());
+    }
+
+    #[test]
+    fn udp_payload_undoes_ipv4_udp_and_refuses_the_rest() {
+        let at = (Ipv4Addr::LOCALHOST, 67);
+        let good = ipv4_udp(at, at, b"data").unwrap();
+        assert_eq!(udp_payload(&good), Some(&b"data"[..]));
+        // The padding of a short Ethernet frame.
+        let padded = [good.clone(), vec![0; 20]].concat();
+        assert_eq!(udp_payload(&padded), Some(&b"data"[..]));
+        for n in 0..good.len() {
+            assert_eq!(udp_payload(&good[..n]), None, "{n}");
+        }
+        // Version, header length, total length, more fragments, offset,
+        // protocol, UDP length over the end, UDP length under its header.
+        for (at, v) in [
+            (0, 0x65),
+            (0, 0x44),
+            (3, 10),
+            (6, 0x20),
+            (7, 1),
+            (9, 6),
+            (25, 200),
+            (25, 7),
+        ] {
+            let mut bad = good.clone();
+            bad[at] = v;
+            assert_eq!(udp_payload(&bad), None, "{at}");
+        }
+        let empty = ipv4_udp(at, at, b"").unwrap();
+        assert_eq!(udp_payload(&empty), Some(&b""[..]));
     }
 }

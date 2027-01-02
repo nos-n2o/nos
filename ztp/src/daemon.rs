@@ -14,7 +14,10 @@ use tokio::net::UdpSocket;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
-use crate::dhcp::{self, Client, Plan, Reply, Step};
+use nos_dhcp::v4::Reply;
+use nos_l2_socket::L2Unicast;
+
+use crate::dhcp::{self, Client, Plan, Step};
 use crate::fetch;
 use crate::lease::{Candidate, Kernel};
 use nos_dns::{Family, Resolver, Server};
@@ -319,15 +322,16 @@ async fn apply(socket: &Path, config: Config) -> Result<(), String> {
 struct Wire {
     client_port: u16,
     dest: SocketAddr,
-    /// Bind the socket to the candidate's device.
+    /// Bind to the candidate's device, and receive from a packet socket; a
+    /// test has no right to do that.
     device: bool,
 }
 
 impl Default for Wire {
     fn default() -> Self {
         Self {
-            client_port: dhcp::CLIENT_PORT,
-            dest: SocketAddr::from((Ipv4Addr::BROADCAST, dhcp::SERVER_PORT)),
+            client_port: nos_dhcp::CLIENT_PORT,
+            dest: SocketAddr::from((Ipv4Addr::BROADCAST, nos_dhcp::SERVER_PORT)),
             device: true,
         }
     }
@@ -340,26 +344,24 @@ async fn exchange_on(
     wire: &Wire,
 ) -> Result<Reply, Option<String>> {
     let err = |e: std::io::Error| Some(format!("DHCP socket: {e}"));
-    let sock = socket(wire.device.then_some(c.name.as_str()), wire.client_port).map_err(err)?;
+    let sock = Sock::open(wire.device.then_some(c.name.as_str()), wire.client_port).map_err(err)?;
     let mut xid = [0u8; 4];
     getrandom::fill(&mut xid).map_err(|e| Some(e.to_string()))?;
     let mut client = Client::new(u32::from_be_bytes(xid), c.mac);
     let dest = wire.dest;
     let deadline = tokio::time::Instant::now() + timeout;
-    let mut buf = [0u8; dhcp::MAX_PACKET];
     let mut resend = Duration::from_secs(2);
     loop {
         if let Some(pkt) = client.outgoing() {
-            sock.send_to(&pkt, dest).await.map_err(err)?;
+            sock.udp.send_to(&pkt, dest).await.map_err(err)?;
         }
         let step_end = (tokio::time::Instant::now() + resend).min(deadline);
-        while let Ok(got) = tokio::time::timeout_at(step_end, sock.recv(&mut buf)).await {
-            let n = got.map_err(err)?;
-            match client.on_packet(&buf[..n]) {
+        while let Ok(got) = tokio::time::timeout_at(step_end, sock.recv()).await {
+            match client.on_packet(&got.map_err(err)?) {
                 Step::Bound(r) => return Ok(r),
                 Step::Refused => return Err(Some("DHCP server sent a NAK".into())),
                 Step::Send(pkt) => {
-                    sock.send_to(&pkt, dest).await.map_err(err)?;
+                    sock.udp.send_to(&pkt, dest).await.map_err(err)?;
                 }
                 Step::Ignore => {}
             }
@@ -371,18 +373,50 @@ async fn exchange_on(
     }
 }
 
-/// UDP `port` bound to one device (when given), broadcast allowed.
-fn socket(device: Option<&str>, port: u16) -> std::io::Result<UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    s.set_reuse_address(true)?;
-    s.set_broadcast(true)?;
-    if let Some(d) = device {
-        s.bind_device(Some(d.as_bytes()))?;
+/// The DHCP client port of one link.
+struct Sock {
+    udp: UdpSocket,
+    /// Where packets are received; `udp` then only sends and holds the port.
+    /// With `rp_filter` on, the kernel gives a UDP socket no answer on a link
+    /// without an address, as it has no route back to the server.
+    raw: Option<L2Unicast>,
+}
+
+impl Sock {
+    /// UDP `port` bound to one device (when given), broadcast allowed.
+    fn open(device: Option<&str>, port: u16) -> std::io::Result<Self> {
+        use socket2::{Domain, Protocol, Socket, Type};
+        const ETH_P_IP: u16 = 0x0800;
+        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        s.set_reuse_address(true)?;
+        s.set_broadcast(true)?;
+        let mut raw = None;
+        if let Some(d) = device {
+            // Nobody reads `s`: the kernel drops what it gets when it is full.
+            s.set_recv_buffer_size(0)?;
+            s.bind_device(Some(d.as_bytes()))?;
+            raw = Some(L2Unicast::open(d, ETH_P_IP, port)?);
+        }
+        s.set_nonblocking(true)?;
+        s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
+        let udp = UdpSocket::from_std(s.into())?;
+        Ok(Self { udp, raw })
     }
-    s.set_nonblocking(true)?;
-    s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into())?;
-    UdpSocket::from_std(s.into())
+
+    /// The next packet.
+    async fn recv(&self) -> std::io::Result<Vec<u8>> {
+        if let Some(raw) = &self.raw {
+            loop {
+                if let Some(p) = nos_dhcp::udp_payload(&raw.recv().await?) {
+                    return Ok(p.to_vec());
+                }
+            }
+        }
+        let mut buf = vec![0; nos_dhcp::MAX_PACKET];
+        let n = self.udp.recv(&mut buf).await?;
+        buf.truncate(n);
+        Ok(buf)
+    }
 }
 
 #[cfg(test)]
@@ -609,7 +643,7 @@ mod tests {
         let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = sock.local_addr().unwrap();
         tokio::spawn(async move {
-            let mut buf = [0u8; dhcp::MAX_PACKET];
+            let mut buf = [0u8; nos_dhcp::MAX_PACKET];
             let reply = Reply {
                 yiaddr: Ipv4Addr::new(10, 0, 0, 50),
                 server_id: Some(Ipv4Addr::new(10, 0, 0, 1)),
@@ -620,16 +654,16 @@ mod tests {
             };
             loop {
                 let (n, from) = sock.recv_from(&mut buf).await.unwrap();
-                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                let Some((xid, mac, kind)) = nos_dhcp::v4::parse_request(&buf[..n]) else {
                     continue;
                 };
                 let answer = match kind {
-                    dhcp::MsgType::Discover => dhcp::MsgType::Offer,
-                    dhcp::MsgType::Request if nak => dhcp::MsgType::Nak,
-                    dhcp::MsgType::Request => dhcp::MsgType::Ack,
+                    nos_dhcp::MsgType::Discover => nos_dhcp::MsgType::Offer,
+                    nos_dhcp::MsgType::Request if nak => nos_dhcp::MsgType::Nak,
+                    nos_dhcp::MsgType::Request => nos_dhcp::MsgType::Ack,
                     _ => continue,
                 };
-                let out = dhcp::encode_reply(answer, xid, mac, &reply);
+                let out = nos_dhcp::v4::encode_reply(answer, xid, mac, &reply);
                 sock.send_to(&out, from).await.unwrap();
             }
         });
@@ -728,7 +762,7 @@ mod tests {
         let sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let addr = sock.local_addr().unwrap();
         tokio::spawn(async move {
-            let mut buf = [0u8; dhcp::MAX_PACKET];
+            let mut buf = [0u8; nos_dhcp::MAX_PACKET];
             let reply = Reply {
                 yiaddr: Ipv4Addr::new(10, 0, 0, 50),
                 server_id: Some(Ipv4Addr::new(10, 0, 0, 1)),
@@ -740,15 +774,15 @@ mod tests {
             };
             loop {
                 let (n, from) = sock.recv_from(&mut buf).await.unwrap();
-                let Some((xid, mac, kind)) = dhcp::parse_request(&buf[..n]) else {
+                let Some((xid, mac, kind)) = nos_dhcp::v4::parse_request(&buf[..n]) else {
                     continue;
                 };
                 let answer = match kind {
-                    dhcp::MsgType::Discover => dhcp::MsgType::Offer,
-                    dhcp::MsgType::Request => dhcp::MsgType::Ack,
+                    nos_dhcp::MsgType::Discover => nos_dhcp::MsgType::Offer,
+                    nos_dhcp::MsgType::Request => nos_dhcp::MsgType::Ack,
                     _ => continue,
                 };
-                sock.send_to(&dhcp::encode_reply(answer, xid, mac, &reply), from)
+                sock.send_to(&nos_dhcp::v4::encode_reply(answer, xid, mac, &reply), from)
                     .await
                     .unwrap();
             }
@@ -896,6 +930,6 @@ mod tests {
         assert!(Link::add_lease(&k, bad, &plan).await.is_err());
         assert!(Link::remove_lease(&k, bad, &plan).await.is_err());
         let w = Link::wire(&k);
-        assert_eq!((w.client_port, w.device), (dhcp::CLIENT_PORT, true));
+        assert_eq!((w.client_port, w.device), (nos_dhcp::CLIENT_PORT, true));
     }
 }

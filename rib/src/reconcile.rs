@@ -134,7 +134,29 @@ fn configured_igp_owners(cfg: &Config, table: &str) -> HashSet<IgpOwner> {
             s.insert(IgpOwner::leak(i.from.clone()));
         }
     }
+    s.extend(dhcp_links(cfg, table).map(IgpOwner::dhcp));
     s
+}
+
+/// The links of `table` with a v4 DHCP client (#2068), as the config names them.
+fn dhcp_links<'a>(cfg: &'a Config, table: &'a str) -> impl Iterator<Item = String> + 'a {
+    let v4 = |p: &String| {
+        cfg.dhcp_client_profiles
+            .iter()
+            .any(|d| d.name == *p && d.ipv4)
+    };
+    let on_interfaces = cfg.interfaces.iter().map(|i| (&i.name, &i.subinterfaces));
+    let on_bonds = cfg
+        .port_aggregates
+        .iter()
+        .map(|a| (&a.name, &a.subinterfaces));
+    on_interfaces
+        .chain(on_bonds)
+        .flat_map(|(name, subs)| subs.iter().map(move |s| (name, s)))
+        .filter(move |(_, s)| {
+            s.routing_table.as_deref() == Some(table) && s.dhcp_client.as_ref().is_some_and(v4)
+        })
+        .map(|(name, s)| nos_proto::dhcp_client::link_name(name, s.tag))
 }
 
 /// Whether the BGP instance of `t` gives labels of its own to a peer, so it
@@ -1532,6 +1554,7 @@ mod tests {
             subinterfaces: subs
                 .iter()
                 .map(|(tag, a, rt)| nos_proto::SubinterfaceStatus {
+                    dhcp_leases: Vec::new(),
                     description: None,
                     shutdown: false,
                     mtu: 1500,

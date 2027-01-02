@@ -1409,6 +1409,16 @@ pub const COMMAND_SPECS: &[CommandSpec] = &[
         },
         Always,
         Command::ShowDhcpRelay),
+    cmd!(["show" "dhcp" "client"],
+        Doc::Local {
+            summary: "Show the DHCP clients: state, leased address and server.",
+            detail: "Queries nos-dhcpcd (resolved via nos-watchdogd): per subinterface and \
+                     family (v4, v6), the profile, the state, the leased address, the \
+                     server, the time left and the renewals. `detail` adds T1 and T2, the \
+                     routes, the DNS and NTP servers and the counters.",
+        },
+        Always,
+        Command::ShowDhcpClient),
     cmd!(["show" "ntp"],
         Doc::Local {
             summary: "Show the NTP/NTS time status.",

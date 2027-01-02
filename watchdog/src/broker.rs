@@ -89,6 +89,7 @@ pub struct Sockets {
     pub qos: PathBuf,
     pub macsec: PathBuf,
     pub stamp: PathBuf,
+    pub dhcp_client: PathBuf,
 }
 
 /// Everything one broker connection needs.
@@ -790,6 +791,7 @@ async fn resolve(ctx: &Ctx, service: &nos_proto::ServiceRef) -> Option<std::path
             &s.qos,
             &s.macsec,
             &s.stamp,
+            &s.dhcp_client,
         )
         .await
 }

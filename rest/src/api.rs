@@ -82,6 +82,7 @@ fn openapi_routes() -> (Router<Daemons>, utoipa::openapi::OpenApi) {
         .routes(routes!(show::stamp_sessions))
         .routes(routes!(show::stamp_reflector))
         .routes(routes!(show::dhcp_relay))
+        .routes(routes!(show::dhcp_client))
         .routes(routes!(show::arp))
         .routes(routes!(show::ipv6_neighbors))
         .routes(routes!(show::interfaces))

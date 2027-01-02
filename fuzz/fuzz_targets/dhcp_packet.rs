@@ -28,4 +28,9 @@ fuzz_target!(|data: &[u8]| {
         8,
     );
     let _ = nos_dhcp::v6::parse_reply(data);
+    let _ = nos_dhcp::v4::parse(data);
+    let _ = nos_dhcp::v4::classless_routes(data);
+    if let Some(m) = nos_dhcp::v6_client::parse(data) {
+        let _ = m.encode();
+    }
 });

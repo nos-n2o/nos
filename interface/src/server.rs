@@ -92,6 +92,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Isisd
                     // The bridge of a broadcast-domain vrrp-group (#1766).
                     | Role::Vrrpd
+                    // The leased address after its restart (#2068).
+                    | Role::Dhcpcd
                     | Role::Mrouted
             )
         }
@@ -100,6 +102,7 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
         | InterfaceRequest::PushLacpEsi(_) => role == Role::Lacpd,
         InterfaceRequest::PushBfdMembers(_) => role == Role::Bfdd,
         InterfaceRequest::PushVrrpActive(_) => role == Role::Vrrpd,
+        InterfaceRequest::PushDhcpLease { .. } => role == Role::Dhcpcd,
         InterfaceRequest::PushMacsec(_) => role == Role::Macsecd,
         InterfaceRequest::GetMacsec { .. } => {
             matches!(role, Role::Macsecd | Role::User | Role::Restd)
@@ -126,6 +129,8 @@ fn allowed(role: Role, req: &InterfaceRequest) -> bool {
                     | Role::Qosd
                     // A recreated macsec link kills the EAPOL socket (#1847).
                     | Role::Macsecd
+                    // The links of the DHCP clients (#2068).
+                    | Role::Dhcpcd
                     // gNMI ON_CHANGE of interface state (#1776).
                     | Role::Restd
             )
@@ -416,6 +421,11 @@ async fn dispatch(ctx: &Context, req: InterfaceRequest) -> Option<InterfaceEvent
             }
             None
         }
+        InterfaceRequest::PushDhcpLease {
+            interface,
+            tag,
+            leases,
+        } => Some(apply_dhcp_push(ctx, &interface, tag, &leases).await),
         InterfaceRequest::PushVrrpActive(active) => {
             apply_vrrp_push(ctx, active).await;
             Some(InterfaceEvent::Applied)
@@ -443,6 +453,42 @@ async fn apply_vrrp_push(ctx: &Context, active: Vec<nos_proto::schema::VrrpRoute
     if let Err(e) = ctx.driver.apply_vrrp(&specs).await {
         warn!(error = %e, "failed to apply the vrrp active set");
     }
+}
+
+/// Replaces the leases of one subinterface and writes them to the kernel.
+/// `NotFound` while the last resync has no `dhcp-client` there: the sender
+/// tries again.
+async fn apply_dhcp_push(
+    ctx: &Context,
+    interface: &str,
+    tag: u16,
+    leases: &[nos_proto::DhcpLeaseAddress],
+) -> InterfaceEvent {
+    let (iface, agg) = {
+        let live = ctx.interfaces.read().await;
+        let Some(slot) = live.dhcp(interface, tag) else {
+            debug!(interface = %interface, tag, "dhcp lease for a subinterface without a client");
+            return InterfaceEvent::NotFound;
+        };
+        slot.set(leases);
+        (
+            live.get(interface).cloned(),
+            live.get_port_aggregate(interface).cloned(),
+        )
+    };
+    debug!(interface = %interface, tag, leases = leases.len(), "dhcp lease pushed");
+    if let Some(i) = iface {
+        if let Err(e) = ctx.driver.apply(&i).await {
+            warn!(interface = %interface, error = %e, "failed to apply the dhcp lease");
+        }
+    } else if let Some(a) = agg
+        && let Err(e) = ctx.driver.ensure_port_aggregate(&a).await
+    {
+        warn!(port_aggregate = %interface, error = %e, "failed to apply the dhcp lease");
+    }
+    // An address the kernel ended by itself is a change too.
+    ctx.driver.applied();
+    InterfaceEvent::Applied
 }
 
 /// Serves one `SubscribeLinks`: the snapshot, then every change, until the
@@ -544,9 +590,16 @@ async fn apply_pushed(ctx: &Context, updated: Vec<InterfaceState>) {
 
 /// Effective sub-link MTU: the override, else the parent's.
 fn sub_status(s: crate::state::SubinterfaceState, parent_mtu: u32) -> SubinterfaceStatus {
+    let leases = s.dhcp.map_or_default(|d| d.current(&s.addresses));
+    let mut addresses = s.addresses;
+    addresses.extend(leases.iter().map(|l| nos_proto::InterfaceAddress {
+        address: l.address,
+        label: None,
+    }));
     SubinterfaceStatus {
+        dhcp_leases: leases,
         tag: s.tag,
-        addresses: s.addresses,
+        addresses,
         routing_table: s.routing_table,
         mtu: s.mtu.unwrap_or(parent_mtu),
         link_local_address: s.link_local_address,
@@ -710,6 +763,7 @@ mod mtu_tests {
     #[test]
     fn sub_status_mtu_is_override_else_parent() {
         let sub = |mtu| SubinterfaceState {
+            dhcp: None,
             description: None,
             shutdown: false,
             l3: nos_proto::L3Settings::default(),
@@ -827,7 +881,7 @@ mod authz_tests {
                 query
                     || matches!(
                         role,
-                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted | Role::Dhcpcd
                     ),
                 "{role:?} single query"
             );
@@ -841,7 +895,7 @@ mod authz_tests {
                 query
                     || matches!(
                         role,
-                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted | Role::Dhcpcd
                     ),
                 "{role:?} single aggregate query"
             );
@@ -855,7 +909,7 @@ mod authz_tests {
                 query
                     || matches!(
                         role,
-                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted
+                        Role::Relayd | Role::Isisd | Role::Vrrpd | Role::Mrouted | Role::Dhcpcd
                     ),
                 "{role:?} domain query"
             );
@@ -867,6 +921,14 @@ mod authz_tests {
 
     #[test]
     fn only_vrrpd_may_push_the_active_set() {
+        let lease = InterfaceRequest::PushDhcpLease {
+            interface: "eth1".into(),
+            tag: 0,
+            leases: Vec::new(),
+        };
+        for role in Role::ALL {
+            assert_eq!(allowed(role, &lease), role == Role::Dhcpcd, "{role:?}");
+        }
         let push = InterfaceRequest::PushVrrpActive(Vec::new());
         for role in Role::ALL {
             assert_eq!(allowed(role, &push), role == Role::Vrrpd, "{role:?}");
@@ -923,6 +985,7 @@ mod authz_tests {
                         | Role::Lacpd
                         | Role::Lldpd
                         | Role::Radvd
+                        | Role::Dhcpcd
                         | Role::Udldd
                         | Role::Ribd
                         | Role::Bgpd

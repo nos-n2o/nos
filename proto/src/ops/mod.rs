@@ -240,6 +240,18 @@ pub enum ConfigOp {
         /// `ztp interfaces`; empty means every physical link.
         interfaces: Vec<String>,
     },
+    /// Creates or replaces a DHCP client profile (#2068). Appended.
+    SetDhcpClientProfile(crate::schema::DhcpClientProfile),
+    /// Attaches a DHCP client profile to a subinterface, or with `None`
+    /// detaches it (#2068). Appended.
+    SetDhcpClient {
+        /// The interface or port aggregate.
+        interface: String,
+        /// The subinterface.
+        tag: u16,
+        /// The profile.
+        profile: Option<String>,
+    },
 }
 
 impl ConfigOp {
@@ -288,6 +300,8 @@ impl ConfigOp {
             ConfigOp::EnsureDnsServer { .. } => "EnsureDnsServer",
             ConfigOp::EnsureDnsSearch { .. } => "EnsureDnsSearch",
             ConfigOp::SetZtp { .. } => "SetZtp",
+            ConfigOp::SetDhcpClientProfile(..) => "SetDhcpClientProfile",
+            ConfigOp::SetDhcpClient { .. } => "SetDhcpClient",
         }
     }
 
@@ -428,8 +442,54 @@ impl ConfigOp {
                 }
                 Ok(())
             }
+            ConfigOp::SetDhcpClientProfile(profile) => {
+                set_dhcp_client_profile(config, profile);
+                Ok(())
+            }
+            ConfigOp::SetDhcpClient {
+                interface,
+                tag,
+                profile,
+            } => set_dhcp_client(config, interface, *tag, profile.as_deref()),
         }
     }
+}
+
+fn set_dhcp_client_profile(config: &mut Config, profile: &crate::schema::DhcpClientProfile) {
+    let list = &mut config.dhcp_client_profiles;
+    match list.iter_mut().find(|p| p.name == profile.name) {
+        Some(p) => p.clone_from(profile),
+        None => list.push(profile.clone()),
+    }
+}
+
+/// On a subinterface of the interface or port aggregate `interface`.
+fn set_dhcp_client(
+    config: &mut Config,
+    interface: &str,
+    tag: u16,
+    profile: Option<&str>,
+) -> Result<(), OpError> {
+    let of_link = config
+        .interfaces
+        .iter_mut()
+        .filter(|i| i.name == interface)
+        .map(|i| &mut i.subinterfaces);
+    let of_bond = config
+        .port_aggregates
+        .iter_mut()
+        .filter(|a| a.name == interface)
+        .map(|a| &mut a.subinterfaces);
+    of_link
+        .chain(of_bond)
+        .flatten()
+        .find(|s| s.tag == tag)
+        .ok_or_else(|| OpError::SubinterfaceNotFound {
+            interface: interface.to_string(),
+            tag,
+        })?
+        .dhcp_client = profile.map(Into::into);
+    Ok(())
 }
 
 /// Why applying a `ConfigOp` failed; each variant names the object that was not found and the key looked up.

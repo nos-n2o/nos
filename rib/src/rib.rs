@@ -58,6 +58,10 @@ pub enum RouteSource {
     /// pinned (`interfaces`) to the source table's VRF device. Kept per
     /// source table as an `IgpOwner` of family `Leak`. Appended.
     Leak,
+    /// The routes of a DHCP lease, pushed by `nos-dhcpcd` over
+    /// `RibRequest::PushDhcpRoutes` (#2068), pinned to the device of the
+    /// lease. Kept per link as an `IgpOwner` of family `Dhcp`. Appended.
+    Dhcp,
 }
 
 /// A route's administrative-distance class: finer than `RouteSource` for
@@ -75,6 +79,7 @@ pub enum RouteClass {
     Vpn,
     Isis,
     Leak,
+    Dhcp,
 }
 
 impl RouteClass {
@@ -89,6 +94,7 @@ impl RouteClass {
             RouteSource::Vpn => Self::Vpn,
             RouteSource::Isis => Self::Isis,
             RouteSource::Leak => Self::Leak,
+            RouteSource::Dhcp => Self::Dhcp,
         }
     }
 }
@@ -106,6 +112,7 @@ pub struct Distances {
     evpn: u8,
     vpn: u8,
     isis: u8,
+    dhcp: u8,
 }
 
 impl Default for Distances {
@@ -126,6 +133,7 @@ impl Distances {
             evpn: d.evpn.unwrap_or(200),
             vpn: d.vpn.unwrap_or(200),
             isis: d.isis.unwrap_or(115),
+            dhcp: d.dhcp.unwrap_or(254),
         }
     }
 
@@ -141,6 +149,7 @@ impl Distances {
             RouteClass::Evpn => self.evpn,
             RouteClass::Vpn => self.vpn,
             RouteClass::Isis => self.isis,
+            RouteClass::Dhcp => self.dhcp,
             // Each leaked entry carries its import's own distance.
             RouteClass::Leak => LEAK_DISTANCE,
         }
@@ -161,6 +170,7 @@ impl RouteSource {
             RouteSource::Ospf => 110,
             RouteSource::Isis => 115,
             RouteSource::Evpn | RouteSource::Vpn | RouteSource::Leak => 200,
+            RouteSource::Dhcp => 254,
         }
     }
 }
@@ -181,6 +191,8 @@ pub enum IgpFamily {
     Bgp,
     /// The routes leaked from one source table (#1762); `name` is the table.
     Leak,
+    /// The routes of one link's DHCP lease (#2068); `name` is the link.
+    Dhcp,
 }
 
 /// Who pushed an `Ospf` or `Isis` route: one IGP daemon instance. Orders by
@@ -229,10 +241,19 @@ impl IgpOwner {
         }
     }
 
+    /// The owner of the routes of the DHCP lease of `link` (#2068).
+    pub fn dhcp(link: impl Into<String>) -> Self {
+        Self {
+            family: IgpFamily::Dhcp,
+            name: link.into(),
+        }
+    }
+
     /// The `RouteSource` this owner's routes carry.
     pub fn source(&self) -> RouteSource {
         match self.family {
             IgpFamily::Leak => RouteSource::Leak,
+            IgpFamily::Dhcp => RouteSource::Dhcp,
             IgpFamily::Isis => RouteSource::Isis,
             IgpFamily::Bgp => RouteSource::Bgp,
             _ => RouteSource::Ospf,
@@ -375,6 +396,8 @@ pub struct Rib {
     isis_metrics: HashMap<IpNet, u32>,
     /// Always 0 per `Leak` prefix: only so `refresh_igp` has a map (#1762).
     leak_metrics: HashMap<IpNet, u32>,
+    /// The same for `Dhcp` (#2068).
+    dhcp_metrics: HashMap<IpNet, u32>,
     /// The source table of each `Leak` winner, for `show route` (#1762).
     pub leaked_from: HashMap<IpNet, String>,
     /// Bumped on every candidate change (`touch`): `SubscribeBest`
@@ -1713,6 +1736,7 @@ impl Rib {
         match source {
             RouteSource::Isis => &mut self.isis_metrics,
             RouteSource::Leak => &mut self.leak_metrics,
+            RouteSource::Dhcp => &mut self.dhcp_metrics,
             _ => &mut self.ospf_metrics,
         }
     }
@@ -1755,6 +1779,17 @@ impl Rib {
             }
         }
         self.touch(prefix);
+    }
+
+    /// The routes of `owner` are already exactly `routes` (a push repeated
+    /// as insurance). False for an owner that never pushed.
+    pub fn igp_is(&self, owner: &IgpOwner, routes: &[RibEntry]) -> bool {
+        self.igp.get(owner).is_some_and(|have| {
+            have.len() == routes.len()
+                && routes
+                    .iter()
+                    .all(|r| have.get(&r.prefix).is_some_and(|(e, _)| e == r))
+        })
     }
 
     /// Replaces every route of one OSPF owner (a `Full` push), leaving the
@@ -2226,7 +2261,7 @@ fn on_link_gateway(gw: IpAddr) -> bool {
     matches!(gw, IpAddr::V6(a) if a.is_unicast_link_local())
 }
 
-const ALL_SOURCES: [RouteSource; 8] = [
+const ALL_SOURCES: [RouteSource; 9] = [
     RouteSource::Static,
     RouteSource::Bgp,
     RouteSource::Ospf,
@@ -2235,6 +2270,7 @@ const ALL_SOURCES: [RouteSource; 8] = [
     RouteSource::Vpn,
     RouteSource::Isis,
     RouteSource::Leak,
+    RouteSource::Dhcp,
 ];
 
 /// Builds a fresh `Rib` for `table_name` from a freshly fetched `Config`.
@@ -4195,11 +4231,17 @@ mod tests {
             (RouteSource::Ospf, 110),
             (RouteSource::Evpn, 200),
             (RouteSource::Vpn, 200),
+            (RouteSource::Dhcp, 254),
         ] {
             assert_eq!(entry("10.0.0.0/24", "10.0.0.1", s).preference(d), want);
             assert_eq!(d.get(RouteClass::of_source(s)), s.preference());
         }
         assert_eq!(d.get(RouteClass::Ibgp), 200);
+        let cfg = nos_proto::RoutingTableDistance {
+            dhcp: Some(9),
+            ..Default::default()
+        };
+        assert_eq!(Distances::from_config(&cfg).get(RouteClass::Dhcp), 9);
     }
 
     #[test]

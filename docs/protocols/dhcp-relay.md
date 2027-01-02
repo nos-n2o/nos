@@ -1,6 +1,6 @@
 # DHCP relay
 
-NOS can relay DHCPv4 and DHCPv6 between clients on a link and servers that sit elsewhere. It is a relay only: NOS has no DHCP server and no DHCP client for interfaces. The daemon is `nos-relayd` (RFC 2131, 1542, 3046, 3527, 5107, 8415). It holds `cap_net_raw` and `cap_net_bind_service`.
+NOS can relay DHCPv4 and DHCPv6 between clients on a link and servers that sit elsewhere. It is a relay only: NOS has no DHCP server. To take an address from DHCP, see [DHCP client](dhcp-client.md); a link has a relay or a client, not both. The daemon is `nos-relayd` (RFC 2131, 1542, 3046, 3527, 5107, 8415). It holds `cap_net_raw` and `cap_net_bind_service`.
 
 - [Set up a relay](#set-up-a-relay)
 - [Profile keywords](#profile-keywords)
@@ -61,7 +61,7 @@ NOS can relay DHCPv4 and DHCPv6 between clients on a link and servers that sit e
 
 ## Not supported
 
-- A DHCP server, a DHCP client for interfaces, DHCP snooping, route install for prefix delegation.
+- A DHCP server, DHCP snooping, route install for prefix delegation.
 - Layer-2 relay (RFC 6221 LDRA), relay-supplied options (RFC 6422), DHCPv6 multicast server address `ff05::1:3`.
 - One `giaddr` per link: secondary subnets use the first address.
 - Option 82 sub-option 10 (RFC 5010) and the DHCPv4 `hops` rule beyond `max-hops`.

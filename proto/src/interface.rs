@@ -146,6 +146,11 @@ pub struct SubinterfaceStatus {
     #[serde(default)]
     #[view(brief)]
     pub description: Option<String>,
+    /// The ones of `addresses` that come from DHCP (`dhcp-client`), with what
+    /// is left of the lease: not config. Appended last.
+    #[serde(default)]
+    #[view(text)]
+    pub dhcp_leases: Vec<crate::DhcpLeaseAddress>,
 }
 
 /// Observed admin/oper state of one kernel device, with the age of its last
@@ -572,6 +577,18 @@ pub enum InterfaceRequest {
         /// The macsec `Interface` name.
         name: String,
     },
+    /// `nos-dhcpcd` only (#2068): every address leased on one subinterface,
+    /// replacing the ones before; an empty set removes them. They live in
+    /// memory until their lifetime ends and are not config. Replies
+    /// `Applied`. Appended.
+    PushDhcpLease {
+        /// The `Interface` or `PortAggregate` name.
+        interface: String,
+        /// The subinterface.
+        tag: u16,
+        /// The whole set.
+        leases: Vec<crate::DhcpLeaseAddress>,
+    },
 }
 
 /// The kernel state `nos-stpd` wants a bridge port in.
@@ -877,6 +894,7 @@ mod tests {
     #[test]
     fn sub_and_aggregate_wire_end_with_link() {
         let sub = SubinterfaceStatus {
+            dhcp_leases: Vec::new(),
             description: None,
             shutdown: false,
             tag: 10,
@@ -944,6 +962,7 @@ mod tests {
             port_aggregate: None,
             mtu: 1500,
             subinterfaces: vec![SubinterfaceStatus {
+                dhcp_leases: Vec::new(),
                 description: None,
                 shutdown: false,
                 tag: 1,

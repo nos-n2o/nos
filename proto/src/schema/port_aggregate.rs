@@ -468,6 +468,13 @@ pub(crate) fn valid_port_aggregates(aggregates: &[PortAggregate], ctx: &Config) 
     // A redundancy mode is a property of the Ethernet Segment.
     for agg in aggregates {
         valid_subinterface_mtus(&agg.subinterfaces, agg.mtu)?;
+        // A bond has no `l3` of its own, so its tag 0 cannot accept RAs.
+        super::dhcp_client_profile::valid_dhcp_clients(
+            &agg.name,
+            &agg.subinterfaces,
+            (false, false),
+            ctx,
+        )?;
         if let Some(m) = agg.max_links
             && (m == 0 || m < agg.min_links)
         {
@@ -916,6 +923,7 @@ mod tests {
     fn valid_subinterface_with_routing_table_passes() {
         let mut agg = aggregate("bond1");
         agg.subinterfaces = vec![crate::schema::Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -968,6 +976,7 @@ mod tests {
         a.bfd_peer = peer.map(|p| p.parse().unwrap());
         if let Some(addr) = addr {
             a.subinterfaces = vec![crate::schema::Subinterface {
+                dhcp_client: None,
                 vrrp_groups: Vec::new(),
                 multicast: crate::schema::MulticastInterface::default(),
                 description: None,

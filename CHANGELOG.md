@@ -41,6 +41,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **SR policies from BGP** (RFC 9830, #2061): the families `ipv4-sr-policy` and `ipv6-sr-policy` receive candidate paths from a controller; they compete with the configured ones and are in `show segment-routing policy`. See [SR policies](docs/protocols/segment-routing.md#sr-policies-from-bgp-rfc-9830).
 - **L3VPN between two ASes** (RFC 4364 section 10, #2072): `vpn-next-hop-self` on a peer-group sends VPN routes with this router as next hop and a label of its own (option B, or next-hop-self on a route reflector); `show bgp vpnv4` lists the `local-label`. Option C works: a VPN next hop may be known by labeled unicast only. See [BGP](docs/protocols/bgp.md#connect-two-ases-option-b).
 - **BGP to a CE** (#2072): `redistribute bgp from vpn` sends the imported VPN routes to the CEs of a routing table, and the AS path, origin, MED and communities of a CE now cross the VPN. `site-of-origin` on a peer-group keeps the routes of a site from coming back to it. See [BGP](docs/protocols/bgp.md#connect-a-ce-to-two-pes-over-bgp).
+- **DHCP client**: `dhcp-client-profile` (`ipv4`, `ipv6`, `distance`, `hostname`, `client-id`, `release-on-shutdown`, `request-dns`, `request-ntp`) and `dhcp-client <profile>` on a subinterface take an address from DHCPv4 or DHCPv6; the DHCPv4 routes are source `dhcp` with distance 254 (`distance dhcp` on a routing table). Run by the new `nos-dhcpcd`; `show dhcp client [detail]` and `GET /v1/dhcp-client`. See [DHCP client](docs/protocols/dhcp-client.md) (#2068).
 
 ### Fixed
 
@@ -63,6 +64,7 @@ All user-visible changes to NOS are listed here, newest first. The format follow
 - **Labels from an eBGP neighbour** (#2072): on the link to a directly connected eBGP peer that gets labels from us (labeled unicast, VPN routes), only the labels given to that peer are accepted. Before, such a neighbour could send a packet with the label of any VRF.
 - **Labeled unicast** (#2072): a label is advertised only after its MPLS entry is in the kernel, with the labels of the path to a next hop that is not adjacent; a withdrawal that a full send queue dropped is sent again; the MPLS entries come back after a restart of `nos-ribd`; after a restart of `nos-bgpd` the labeled routes and their End-of-RIB go out at once, and only the removal of old MPLS entries waits; and the BMP Adj-RIB-In dump has the labeled routes.
 - **Restart of `nos-ribd`** (#2072): BGP and VPN routes whose next hop is reached through OSPF or IS-IS are no longer withdrawn from the peers for up to 2 s after a crash of `nos-ribd`; `nos-bgpd` keeps the IGP costs it has until the IGP routes are back.
+- **Zero-touch provisioning** works on a link with no address when the reverse path filter is on (`rp_filter`, the default of systemd hosts) (#2068). Before, the kernel dropped the answer of the DHCP server and the router stayed unconfigured.
 
 ### Upgrade notes
 

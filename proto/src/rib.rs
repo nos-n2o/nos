@@ -33,11 +33,14 @@ pub enum RouteSourceKind {
     /// (`import routing-table`, #1762), installed `dev <source vrf>`.
     /// Appended (postcard indexes variants by position).
     Leak,
+    /// A route of a DHCP lease (`nos-dhcpcd`, #2068): option 3 or 121.
+    /// Appended (postcard indexes variants by position).
+    Dhcp,
 }
 
 impl RouteSourceKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Static,
         Self::Bgp,
         Self::Ospf,
@@ -46,6 +49,7 @@ impl RouteSourceKind {
         Self::Vpn,
         Self::Isis,
         Self::Leak,
+        Self::Dhcp,
     ];
 
     /// The lowercase name the CLI and REST filters use.
@@ -60,6 +64,7 @@ impl RouteSourceKind {
             Self::Vpn => "vpn",
             Self::Isis => "isis",
             Self::Leak => "leak",
+            Self::Dhcp => "dhcp",
         }
     }
 }
@@ -79,7 +84,7 @@ impl std::str::FromStr for RouteSourceKind {
             .find(|k| k.name() == s)
             .ok_or_else(|| {
                 format!(
-                    "unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn, isis, leak)"
+                    "unknown route source `{s}` (static, bgp, ospf, connected, evpn, vpn, isis, leak, dhcp)"
                 )
             })
     }
@@ -1169,6 +1174,17 @@ pub enum RibRequest {
         /// and guarded labels are added or updated, none is removed and no
         /// label released, until the first push without it.
         partial: bool,
+    },
+    /// Fire-and-forget, `nos-dhcpcd` only (#2068): every route of the v4
+    /// lease of one link of this table, replacing the ones before; empty
+    /// without a lease. On connect, and at each change. Appended.
+    PushDhcpRoutes {
+        /// The link as the config names it (`eth1`, `eth1.100`, `bond1.100`).
+        interface: String,
+        /// The kernel device of it: the routes leave over this one.
+        device: String,
+        /// The whole set.
+        routes: Vec<crate::DhcpRoute>,
     },
 }
 

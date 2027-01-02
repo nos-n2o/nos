@@ -112,6 +112,7 @@ async fn env_with_limits(users: Vec<User>, limits: Limits) -> Env {
             qos: "/run/nos/qos.sock".into(),
             macsec: "/run/nos/macsec.sock".into(),
             stamp: "/run/nos/stamp.sock".into(),
+            dhcp_client: "/run/nos/dhcp-client.sock".into(),
         },
         pki.clone(),
         limits,

@@ -13,6 +13,7 @@ vrf-unknown 80
 lacp 430
 micro-bfd 140
 lldp 110
+dhcp-client 120
 l2-socket-race 80
 stp 160
 stp-legacy 130

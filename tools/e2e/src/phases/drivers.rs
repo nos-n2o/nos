@@ -8110,6 +8110,7 @@ pub async fn sandbox_nnp(w: &mut World) -> anyhow::Result<()> {
     assert_sandbox(w, "nos-ntpd", 1, Some(CAP_EFF_SYS_TIME)).await?;
     assert_sandbox(w, "nos-probed", 1, Some(CAP_EFF_NET_RAW)).await?;
     assert_sandbox(w, "nos-relayd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
+    assert_sandbox(w, "nos-dhcpcd", 1, Some(CAP_EFF_NET_RAW_BIND)).await?;
     assert_sandbox(w, "nos-stampd", 1, Some(CAP_EFF_NET_BIND)).await?;
     // #1217: no daemon was killed by the seccomp deny-list (SIGSYS) since the run began.
     a.assert_count_route(

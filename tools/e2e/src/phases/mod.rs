@@ -13,6 +13,7 @@ mod bgp_orf;
 mod bgp_peering;
 mod bmp;
 mod capture;
+mod dhcp_client;
 mod dhcp_relay;
 mod drivers;
 mod evpn_frr;
@@ -213,6 +214,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "ping" => ping::ping(w).await,
         "capture" => capture::capture(w).await,
         "dhcp-relay" => dhcp_relay::dhcp_relay(w).await,
+        "dhcp-client" => dhcp_client::dhcp_client(w).await,
         "ntp-chrony" => ntp_chrony::ntp_chrony(w).await,
         "ospf" => ospf::ospf_phase(w).await,
         "ospf-flood" => ospf::ospf_flood(w).await,
@@ -498,6 +500,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "micro-bfd-lacp",
             "lldp",
             "radv",
+            "dhcp-client",
             "l2-socket-race",
             "switching",
             "stp-failsafe",
@@ -842,6 +845,7 @@ pub const ALL: &[&str] = &[
     "micro-bfd-lacp",
     "lldp",
     "radv",
+    "dhcp-client",
     "l2-socket-race",
     "switching",
     "stp-failsafe",

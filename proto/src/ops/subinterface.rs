@@ -392,6 +392,7 @@ pub(super) fn ensure_subinterface_mut<'a>(
     let iface = find_interface_mut(config, interface)?;
     if !iface.subinterfaces.iter().any(|s| s.tag == tag) {
         iface.subinterfaces.push(Subinterface {
+            dhcp_client: None,
             vrrp_groups: Vec::new(),
             multicast: crate::schema::MulticastInterface::default(),
             description: None,
@@ -506,6 +507,7 @@ mod tests {
             interfaces: vec![interface(
                 "eth0",
                 vec![Subinterface {
+                    dhcp_client: None,
                     vrrp_groups: Vec::new(),
                     multicast: crate::schema::MulticastInterface::default(),
                     description: None,
@@ -758,6 +760,7 @@ mod tests {
                 "eth0",
                 vec![
                     Subinterface {
+                        dhcp_client: None,
                         vrrp_groups: Vec::new(),
                         multicast: crate::schema::MulticastInterface::default(),
                         description: None,
@@ -778,6 +781,7 @@ mod tests {
                         bfd_unsolicited: None,
                     },
                     Subinterface {
+                        dhcp_client: None,
                         vrrp_groups: Vec::new(),
                         multicast: crate::schema::MulticastInterface::default(),
                         description: None,

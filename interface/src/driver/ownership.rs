@@ -9,6 +9,7 @@
 //! with no private registry. A desired entry that is already present without
 //! the marker is adopted (stamped), never removed.
 
+use crate::dhcp::is_leased;
 use nos_proto::IpNet;
 
 /// `IFA_PROTO` value for addresses NOS added or adopted (1..=3 are kernel's).
@@ -48,6 +49,16 @@ pub fn plan_addresses(observed: &[(IpNet, bool)], desired: &[IpNet]) -> AddressP
     }
 }
 
+/// The mark [`plan_addresses`] gets for one present address, `valid`
+/// seconds of which are left. One with an end was put there as a lease, and is
+/// not a settled one of ours in two cases:
+/// - `configured`: it is a static address now. Without the mark it is adopted,
+///   which writes it with no end; else the kernel removes it with the lease.
+/// - `keep_leased`: no push from `nos-dhcpcd` yet, so it must not be removed.
+pub fn settled(ours: bool, valid: u32, configured: bool, keep_leased: bool) -> bool {
+    ours && !(is_leased(valid) && (configured || keep_leased))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -81,6 +92,30 @@ mod tests {
         let p = plan_addresses(&[(n("10.0.0.1/24"), false)], &[n("10.0.0.1/24")]);
         assert_eq!(p.to_adopt, vec![n("10.0.0.1/24")]);
         assert!(p.to_add.is_empty() && p.to_remove.is_empty());
+    }
+
+    #[test]
+    fn a_leased_address_that_becomes_static_is_written_again_once() {
+        let net = n("10.0.0.50/24");
+        let plan = |valid, keep_leased| {
+            let mark = settled(true, valid, true, keep_leased);
+            plan_addresses(&[(net, mark)], &[net])
+        };
+        // With and without a client, and after a restart.
+        for keep_leased in [false, true] {
+            let p = plan(600, keep_leased);
+            assert_eq!(p.to_adopt, vec![net]);
+            assert!(p.to_add.is_empty() && p.to_remove.is_empty());
+            assert_eq!(plan(u32::MAX, keep_leased), AddressPlan::default());
+        }
+    }
+
+    #[test]
+    fn an_old_lease_goes_only_when_the_client_has_spoken() {
+        assert!(settled(true, 600, false, false));
+        assert!(!settled(true, 600, false, true));
+        assert!(settled(true, u32::MAX, false, true));
+        assert!(!settled(false, u32::MAX, false, false));
     }
 
     #[test]

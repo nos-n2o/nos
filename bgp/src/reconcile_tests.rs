@@ -50,6 +50,7 @@ fn status(
         subinterfaces: tags
             .iter()
             .map(|(tag, addresses)| SubinterfaceStatus {
+                dhcp_leases: Vec::new(),
                 description: None,
                 shutdown: false,
                 mtu: 1500,

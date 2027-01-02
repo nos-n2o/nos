@@ -82,7 +82,7 @@ Deleted: `nos-ribd --startup-hold` (no user).
 | `nos-route-stub` (lab image only) | positional `add\|del <prefix> <gateway> <table> <proto>`, `has <prefix> <table>` | e2e/dev | `foreign-route` phase |
 | `nos-radius-stub` (lab image only) | `--listen`, `--secret`, `--user name:password:role` | e2e/dev | `aaa` phase |
 | `nos-tacacs-stub` (lab image only) | `--listen`, `--key`, `--user name:password:role` | e2e/dev | `aaa` phase |
-| `nos-ztp-stub` (lab image only) | `--ip`, `--offer`, `--scheme`, `--host-name`, `--spki`, `--file-sha`, `--config-b64`, `--no-url` | e2e/dev | `ztp` phase |
+| `nos-ztp-stub` (lab image only) | `--ip`, `--offer`, `--scheme`, `--host-name`, `--spki`, `--file-sha`, `--config-b64`, `--no-url`; `client <iface> <mac>`; `lease --iface --ip --offer [--lease --t1 --t2 --router --classless --offer6]` | e2e/dev | `ztp`, `dhcp-relay`, `dhcp-client` phases |
 | `pam_nos.so`, `libnss_nos.so.2` | none | operator | `pam`, `ssh-login-shell` |
 
 e2e uses no flag of `nos-bgpd`, `nos-restd`, `nos-lldpd`, `nos-radvd`, `nos-bfdd`, `nos-stpd`, `nos-sshd` beyond the supervisor ones.

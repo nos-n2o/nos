@@ -1,129 +1,23 @@
-//! `DHCPv4` (RFC 2131, options RFC 2132) codec and client state machine.
-//! Pure: no sockets, no clock. `Client` is fed packets and says what to send.
-//! Only what ZTP reads is decoded; every option is bounds-checked and a
-//! malformed packet is dropped, never a panic.
+//! ZTP's `DHCPv4` exchange and the rules for an offer. The packets are
+//! `nos_dhcp::v4`. Pure: no sockets, no clock. `Client` is fed packets and says
+//! what to send; a malformed packet is dropped, never a panic.
 
 use std::net::Ipv4Addr;
 
-use nos_dhcp::{
-    Builder, OPT_BOOTFILE, OPT_DNS, OPT_LEASE_TIME, OPT_MSG_TYPE, OPT_PARAM_LIST, OPT_REQUESTED_IP,
-    OPT_ROUTER, OPT_SERVER_ID, OPT_SUBNET_MASK,
-};
-pub use nos_dhcp::{MsgType, CLIENT_PORT, MAX_PACKET, SERVER_PORT};
+use nos_dhcp::v4::{self, parse, Message, Reply, OPT_FILE_SHA256, OPT_SPKI_SHA256};
+use nos_dhcp::{MsgType, OPT_BOOTFILE, OPT_DNS, OPT_LEASE_TIME, OPT_ROUTER, OPT_SUBNET_MASK};
 
-/// Private option (RFC 3942 range): SHA-256 of the server's SPKI, 32 raw bytes.
-pub const OPT_SPKI_SHA256: u8 = 224;
-/// Private option (RFC 3942 range): SHA-256 of the config file, 32 raw bytes.
-pub const OPT_FILE_SHA256: u8 = 225;
-
-/// What a server sent, reduced to the fields ZTP uses.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    /// Transaction id.
-    pub xid: u32,
-    /// Client hardware address of the reply (`chaddr`, first 6 bytes).
-    pub chaddr: [u8; 6],
-    /// Message type.
-    pub kind: Option<MsgType>,
-    /// Offered address (`yiaddr`).
-    pub yiaddr: Ipv4Addr,
-    /// Option 54.
-    pub server_id: Option<Ipv4Addr>,
-    /// Option 1.
-    pub subnet_mask: Option<Ipv4Addr>,
-    /// Option 3 (every address; the first is used).
-    pub routers: Vec<Ipv4Addr>,
-    /// Option 6.
-    pub dns: Vec<Ipv4Addr>,
-    /// Option 51, seconds.
-    pub lease_secs: Option<u32>,
-    /// Option 67, raw bytes.
-    pub bootfile: Option<Vec<u8>>,
-    /// Option 224, as sent (the check wants exactly 32 bytes).
-    pub spki_sha256: Option<Vec<u8>>,
-    /// Option 225, as sent.
-    pub file_sha256: Option<Vec<u8>>,
-}
-
-impl Default for Reply {
-    fn default() -> Self {
-        Self {
-            xid: 0,
-            chaddr: [0; 6],
-            kind: None,
-            yiaddr: Ipv4Addr::UNSPECIFIED,
-            server_id: None,
-            subnet_mask: None,
-            routers: Vec::new(),
-            dns: Vec::new(),
-            lease_secs: None,
-            bootfile: None,
-            spki_sha256: None,
-            file_sha256: None,
-        }
-    }
-}
-
-fn addrs(v: &[u8]) -> Vec<Ipv4Addr> {
-    v.as_chunks::<4>()
-        .0
-        .iter()
-        .map(|c| Ipv4Addr::from(*c))
-        .collect()
-}
-
-/// Decodes a server-to-client packet. `None` for anything that is not a
-/// well-formed BOOTREPLY with the DHCP cookie.
-pub fn parse(pkt: &[u8]) -> Option<Reply> {
-    if pkt.len() < 236 + 4 || pkt[0] != 2 || pkt[1] != 1 || pkt[2] != 6 {
-        return None;
-    }
-    let opts = nos_dhcp::options(pkt)?;
-    let mut r = Reply {
-        xid: u32::from_be_bytes(pkt[4..8].try_into().ok()?),
-        yiaddr: Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]),
-        ..Reply::default()
-    };
-    r.chaddr.copy_from_slice(&pkt[28..34]);
-    for (code, val) in opts {
-        let len = val.len();
-        match code {
-            OPT_MSG_TYPE if len == 1 => r.kind = MsgType::from_code(val[0]),
-            OPT_SERVER_ID if len == 4 => r.server_id = addrs(val).first().copied(),
-            OPT_SUBNET_MASK if len == 4 => r.subnet_mask = addrs(val).first().copied(),
-            OPT_ROUTER => r.routers = addrs(val),
-            OPT_DNS => r.dns = addrs(val),
-            OPT_LEASE_TIME if len == 4 => {
-                r.lease_secs = Some(u32::from_be_bytes(val.try_into().ok()?));
-            }
-            OPT_BOOTFILE => r.bootfile = Some(val.to_vec()),
-            OPT_SPKI_SHA256 => r.spki_sha256 = Some(val.to_vec()),
-            OPT_FILE_SHA256 => r.file_sha256 = Some(val.to_vec()),
-            _ => {}
-        }
-    }
-    Some(r)
-}
-
-/// Encodes a client message. The broadcast flag is set: the client has no
-/// address yet and its socket only receives broadcasts.
+/// A client message: the broadcast flag is set.
 fn encode(
     kind: MsgType,
     xid: u32,
     mac: [u8; 6],
     requested: Option<(Ipv4Addr, Ipv4Addr)>,
 ) -> Vec<u8> {
-    let mut b = Builder::new(1, xid, mac)
-        .broadcast()
-        .option(OPT_MSG_TYPE, &[kind.code()]);
-    if let Some((ip, server)) = requested {
-        b = b
-            .option(OPT_REQUESTED_IP, &ip.octets())
-            .option(OPT_SERVER_ID, &server.octets());
-    }
-    b.option(
-        OPT_PARAM_LIST,
-        &[
+    v4::encode(&Message {
+        requested: requested.map(|(ip, _)| ip),
+        server_id: requested.map(|(_, server)| server),
+        params: &[
             OPT_SUBNET_MASK,
             OPT_ROUTER,
             OPT_DNS,
@@ -132,8 +26,8 @@ fn encode(
             OPT_SPKI_SHA256,
             OPT_FILE_SHA256,
         ],
-    )
-    .finish()
+        ..Message::new(kind, xid, mac)
+    })
 }
 
 /// What `Client::on_packet` wants done.
@@ -220,53 +114,6 @@ impl Client {
             _ => Step::Ignore,
         }
     }
-}
-
-/// A server reply as the lab stub (and the tests) build it.
-pub fn encode_reply(kind: MsgType, xid: u32, mac: [u8; 6], r: &Reply) -> Vec<u8> {
-    let oct = |v: &[Ipv4Addr]| v.iter().flat_map(Ipv4Addr::octets).collect::<Vec<_>>();
-    let mut b = Builder::new(2, xid, mac)
-        .broadcast()
-        .yiaddr(r.yiaddr)
-        .option(OPT_MSG_TYPE, &[kind.code()]);
-    if let Some(s) = r.server_id {
-        b = b.option(OPT_SERVER_ID, &s.octets());
-    }
-    if let Some(m) = r.subnet_mask {
-        b = b.option(OPT_SUBNET_MASK, &m.octets());
-    }
-    if !r.routers.is_empty() {
-        b = b.option(OPT_ROUTER, &oct(&r.routers));
-    }
-    if !r.dns.is_empty() {
-        b = b.option(OPT_DNS, &oct(&r.dns));
-    }
-    if let Some(l) = r.lease_secs {
-        b = b.option(OPT_LEASE_TIME, &l.to_be_bytes());
-    }
-    if let Some(v) = &r.bootfile {
-        b = b.option(OPT_BOOTFILE, v);
-    }
-    if let Some(v) = &r.spki_sha256 {
-        b = b.option(OPT_SPKI_SHA256, v);
-    }
-    if let Some(v) = &r.file_sha256 {
-        b = b.option(OPT_FILE_SHA256, v);
-    }
-    b.finish()
-}
-
-/// The client packet's `(xid, mac, type)`, for a server (the lab stub).
-pub fn parse_request(pkt: &[u8]) -> Option<(u32, [u8; 6], MsgType)> {
-    if pkt.len() < 236 + 4 || pkt[0] != 1 {
-        return None;
-    }
-    let xid = u32::from_be_bytes(pkt[4..8].try_into().ok()?);
-    let mac: [u8; 6] = pkt[28..34].try_into().ok()?;
-    let (_, v) = nos_dhcp::options(pkt)?
-        .into_iter()
-        .find(|(c, v)| *c == OPT_MSG_TYPE && v.len() == 1)?;
-    Some((xid, mac, MsgType::from_code(v[0])?))
 }
 
 /// Why an offer is not used.
@@ -369,7 +216,7 @@ pub fn check(r: &Reply) -> Result<Plan, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nos_dhcp::{HEADER_LEN, OPT_END, OPT_PAD};
+    use nos_dhcp::v4::{encode_reply, parse_request};
 
     const MAC: [u8; 6] = [2, 0, 0, 0, 0, 1];
 
@@ -427,33 +274,6 @@ mod tests {
             c.on_packet(&encode_reply(MsgType::Nak, 1, MAC, &ack())),
             Step::Refused
         );
-    }
-
-    #[test]
-    fn malformed_packets_are_dropped() {
-        let good = encode_reply(MsgType::Offer, 1, MAC, &ack());
-        assert!(parse(&good).is_some());
-        for n in 0..good.len() - 1 {
-            // Every truncation parses to None or to a reply, never panics.
-            let _ = parse(&good[..n]);
-        }
-        let mut bad = good.clone();
-        bad[0] = 1;
-        assert!(parse(&bad).is_none());
-        let mut bad = good.clone();
-        bad[HEADER_LEN] = 0;
-        assert!(parse(&bad).is_none());
-        // An option whose length runs past the packet.
-        let mut long = good[..HEADER_LEN + 4].to_vec();
-        long.extend_from_slice(&[OPT_BOOTFILE, 200, b'x']);
-        assert!(parse(&long).is_none());
-        // Wrong-sized fixed options are ignored.
-        let mut odd = good[..HEADER_LEN + 4].to_vec();
-        odd.extend_from_slice(&[OPT_SERVER_ID, 3, 1, 2, 3, OPT_END]);
-        assert_eq!(parse(&odd).unwrap().server_id, None);
-        let mut pad = good[..HEADER_LEN + 4].to_vec();
-        pad.extend_from_slice(&[OPT_PAD, OPT_PAD, OPT_MSG_TYPE, 1, 2, OPT_END]);
-        assert_eq!(parse(&pad).unwrap().kind, Some(MsgType::Offer));
     }
 
     #[test]

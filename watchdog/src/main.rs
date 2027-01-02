@@ -411,6 +411,18 @@ struct Args {
     #[arg(long, default_value = "/run/nos/stamp.sock")]
     stampd_listen_socket: PathBuf,
 
+    /// Path to the nos-dhcpcd binary to supervise (DHCP client, #2068).
+    #[arg(long, default_value = "/usr/local/bin/nos-dhcpcd")]
+    dhcpcd_bin: PathBuf,
+
+    /// Extra arguments forwarded to nos-dhcpcd.
+    #[arg(long = "dhcpcd-arg", allow_hyphen_values = true)]
+    dhcpcd_flags: Vec<String>,
+
+    /// Unix socket nos-dhcpcd listens on; served out for `ServiceRef::DhcpClient`.
+    #[arg(long, default_value = "/run/nos/dhcp-client.sock")]
+    dhcpcd_listen_socket: PathBuf,
+
     /// Path to nos-configd's IPC Unix socket, used by the watchdog itself to
     /// subscribe to BGP instance and routing table changes. Independent of
     /// `--configd-arg`, which is an opaque pass-through to the child — if
@@ -685,6 +697,7 @@ async fn main() -> anyhow::Result<()> {
             qos: args.qosd_listen_socket.clone(),
             macsec: args.macsecd_listen_socket.clone(),
             stamp: args.stampd_listen_socket.clone(),
+            dhcp_client: args.dhcpcd_listen_socket.clone(),
         },
         pki.clone(),
     )
@@ -858,6 +871,13 @@ impl FixedSupervision<'_> {
                 Role::Stampd,
                 Some(&args.stampd_listen_socket),
                 args.stampd_flags.clone(),
+            ),
+            (
+                "nos-dhcpcd",
+                args.dhcpcd_bin.clone(),
+                Role::Dhcpcd,
+                Some(&args.dhcpcd_listen_socket),
+                args.dhcpcd_flags.clone(),
             ),
         ];
         fixed

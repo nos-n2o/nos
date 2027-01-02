@@ -116,10 +116,10 @@ pub async fn dhcp_relay(w: &mut World) -> anyhow::Result<()> {
     }
     let stub = w.dock.logs(ZTP_STUB).await?;
     for want in [
-        "dhcp offer relayed giaddr=10.50.0.2 hops=1 circuit=eth1",
-        "dhcp ack relayed giaddr=10.50.0.2",
+        format!("dhcp offer relayed giaddr={} hops=1 circuit=eth1", IP_A.s()),
+        format!("dhcp ack relayed giaddr={}", IP_A.s()),
     ] {
-        if !stub.contains(want) {
+        if !stub.contains(&want) {
             bail!("the server never saw '{want}':\n{stub}");
         }
     }

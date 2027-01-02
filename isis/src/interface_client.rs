@@ -93,6 +93,7 @@ mod tests {
     #[test]
     fn picks_the_subinterface_and_only_ipv4_addresses() {
         let sub = |tag, mtu| SubinterfaceStatus {
+            dhcp_leases: Vec::new(),
             tag,
             addresses: vec![
                 InterfaceAddress {
