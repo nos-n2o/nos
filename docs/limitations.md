@@ -30,6 +30,7 @@ Each row links to the limit list of that page.
 | OSPF | [OSPF: Features and behaviour](protocols/ospf.md#features-and-behaviour), end of the section | see section |
 | OSPFv3 | [OSPFv3: Not supported](protocols/ospfv3.md#not-supported-yet) | see section |
 | EVPN and VXLAN | [EVPN/VXLAN: Limits](protocols/evpn-vxlan.md#limits) | see section |
+| Multicast | No multicast VPN (BGP MVPN, RFC 6514): a VRF over MPLS or SRv6 has no multicast, [OISM](protocols/multicast.md#multicast-between-the-sites-of-a-vrf) needs a VXLAN core. | #2073 |
 | Spanning tree | [Spanning tree: Limits](protocols/stp.md#limits) | see section |
 | IPv6 router advertisements | [Router advertisements: Not supported](protocols/radv.md#not-supported) | see section |
 | Redistribution | [Routing tables: Redistribute static routes](protocols/routing-tables.md#redistribute-static-routes-into-bgp-ospf-or-ospfv3) | see section |
