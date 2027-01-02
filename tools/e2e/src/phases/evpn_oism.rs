@@ -42,6 +42,14 @@ const SOURCE6: &str = "fd20:1::9";
 const G_REMOTE: &str = "239.201.1.1";
 /// Wanted by the listener behind router-a (bd-c) only.
 const G_LOCAL: &str = "239.201.1.2";
+/// Wanted by a listener on a plain routed link (no broadcast domain): of
+/// router-b, then of router-a.
+const G_PLAIN_B: &str = "239.201.1.4";
+const G_PLAIN_A: &str = "239.201.1.5";
+/// The host on both plain links: `HL` to router-b's `eth2`, `HL2` to
+/// router-a's `eth3`.
+const RCV_P: &str = "e2e-oism-p";
+const HL2: &str = "h2";
 /// Wanted by nobody.
 const G_NONE: &str = "239.201.1.3";
 /// An IPv6 SSM group the listener behind router-b joins for `SOURCE6`.
@@ -103,6 +111,26 @@ pub(super) fn port(c: &mut Config, link: &str, dom: &str) {
     c.interfaces.push(Interface {
         name: link.into(),
         switching_profile: Some(sp),
+        ..Interface::default()
+    });
+}
+
+/// `link` (tag 0) a routed link of `tenant` with `address` and `m`, in no
+/// broadcast domain.
+fn routed_link(c: &mut Config, link: &str, address: &str, m: MulticastInterface) {
+    c.interfaces.retain(|i| i.name != link);
+    c.interfaces.push(Interface {
+        name: link.into(),
+        subinterfaces: vec![nos_proto::Subinterface {
+            tag: 0,
+            addresses: vec![InterfaceAddress {
+                address: address.parse().expect("constant"),
+                label: None,
+            }],
+            routing_table: Some(L3_TABLE.into()),
+            multicast: m,
+            ..nos_proto::Subinterface::default()
+        }],
         ..Interface::default()
     });
 }
@@ -257,11 +285,14 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         ("router-a", "eth1", SRC),
         ("router-a", "eth2", RCV_C),
         ("router-b", "eth1", RCV_B),
+        ("router-b", "eth2", RCV_P),
     ] {
         w.dock.start_host(host_name, HOST_IMAGE, NET_HOSTS).await?;
         w.ensure_veth_to(router, link, host_name, HL).await?;
         w.set_link(host_name, HL, true).await?;
     }
+    w.ensure_veth_to("router-a", "eth3", RCV_P, HL2).await?;
+    w.set_link(RCV_P, HL2, true).await?;
 
     oism(
         a,
@@ -404,6 +435,65 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         })
         .await?;
 
+    log("listeners on plain routed links of the table (no broadcast domain), one per router");
+    for (r, link, addr) in [(a, "eth3", "10.205.0.1/24"), (b, "eth2", "10.204.0.1/24")] {
+        r.edit(move |c| {
+            let m = MulticastInterface {
+                igmp: true,
+                ..MulticastInterface::default()
+            };
+            routed_link(c, link, addr, m);
+            Ok(())
+        })
+        .await?;
+    }
+    let c_plain = a.events.cursor();
+    join(
+        w,
+        b,
+        RCV_P,
+        &["igmp3", HL, "10.204.0.9", G_PLAIN_B],
+        G_PLAIN_B,
+    )
+    .await?;
+    a.events
+        .next(c_plain, "SBD interest from a plain link", 60, |e| {
+            interest(e, "sbd", &format!("*,{G_PLAIN_B}"))
+        })
+        .await?;
+    let (got, ttl) = stream(w, (SRC, HL), (RCV_P, HL), SOURCE, G_PLAIN_B, 100).await?;
+    if got < 95 || ttl != 6 {
+        bail!("router-b's plain-link listener got {got} of 100 with ttl {ttl} (want ttl 6)");
+    }
+    join(
+        w,
+        a,
+        RCV_P,
+        &["igmp3", HL2, "10.205.0.9", G_PLAIN_A],
+        G_PLAIN_A,
+    )
+    .await?;
+    let (got, ttl) = stream(w, (SRC, HL), (RCV_P, HL2), SOURCE, G_PLAIN_A, 50).await?;
+    if got < 47 || ttl != 7 {
+        bail!("router-a's plain-link listener got {got} of 50 with ttl {ttl} (want ttl 7)");
+    }
+    // router-b, without a listener for it, never saw a packet of the group:
+    // its kernel would have raised NOCACHE and listed the flow.
+    let bm = b.rest_expect(Method::GET, "/v1/mroute", None, 200).await?;
+    if bm.contains(G_PLAIN_A) {
+        bail!("router-b saw the group only router-a's plain link wants: {bm}");
+    }
+    let c_cleared = a.events.cursor();
+    host(w, RCV_P, &["igmp3-leave", HL, "10.204.0.9", G_PLAIN_B]).await?;
+    a.events
+        .next(
+            c_cleared,
+            "SBD interest of the plain link cleared",
+            60,
+            |e| interest(e, "sbd", ""),
+        )
+        .await?;
+
     log(format!(
         "IPv6: the listener behind router-b joins ({SOURCE6},{G6})"
     ));
@@ -434,7 +524,7 @@ pub async fn evpn_oism(w: &mut World) -> anyhow::Result<()> {
         );
     }
 
-    for h in [SRC, RCV_C, RCV_B] {
+    for h in [SRC, RCV_C, RCV_B, RCV_P] {
         w.dock.container_remove(h).await;
     }
     w.dock.network_remove(NET_HOSTS).await;
@@ -863,6 +953,8 @@ const PEG_SOURCE_B: &str = "10.202.0.9";
 const PEG_SOURCE_F: &str = "10.231.0.9";
 const PEG_G_ASM: &str = "239.230.1.1";
 const PEG_G_SSM: &str = "232.230.1.1";
+/// A group of the range whose RP is router-a, a router of the tenant domain.
+const PEG_G_RP_A: &str = "238.1.1.1";
 const PEG_G_EXT: &str = "232.231.1.1";
 
 /// FRR as the external PIM router and RP for 239/8: PIM on `eth0` (toward
@@ -874,7 +966,7 @@ fn peg_frr_conf() -> String {
          ip route 10.0.0.0/8 {PEG_A}\n!\n\
          interface eth0\n ip pim\n ip pim hello 5\nexit\n!\n\
          interface s0\n ip pim\n ip igmp\n ip igmp version 3\nexit\n!\n\
-         router pim\n rp {PEG_F} 239.0.0.0/8\nexit\n"
+         router pim\n rp {PEG_F} 239.0.0.0/8\n rp {PEG_A} 238.0.0.0/8\nexit\n"
     )
 }
 
@@ -910,21 +1002,7 @@ async fn peg_router(r: &Router, pim_link: bool) -> anyhow::Result<()> {
             m.pim.enabled = true;
             m.pim.hello_interval = Some(5);
             m.pim.join_prune_interval = Some(10);
-            c.interfaces.retain(|i| i.name != "eth1");
-            c.interfaces.push(Interface {
-                name: "eth1".into(),
-                subinterfaces: vec![nos_proto::Subinterface {
-                    tag: 0,
-                    addresses: vec![InterfaceAddress {
-                        address: format!("{PEG_A}/24").parse()?,
-                        label: None,
-                    }],
-                    routing_table: Some(L3_TABLE.into()),
-                    multicast: m,
-                    ..nos_proto::Subinterface::default()
-                }],
-                ..Interface::default()
-            });
+            routed_link(c, "eth1", &format!("{PEG_A}/24"), m);
         }
         let t = c
             .routing_tables
@@ -940,6 +1018,13 @@ async fn peg_router(r: &Router, pim_link: bool) -> anyhow::Result<()> {
         if !pim_link {
             return Ok(());
         }
+        // router-b has no RP for this range: nobody registers its source, so
+        // only an SBD-SMET can bring the flow to router-a.
+        t.multicast_routing.rp.push(nos_proto::StaticRp {
+            address: PEG_A.parse()?,
+            groups: vec!["238.0.0.0/8".parse()?],
+            r#override: false,
+        });
         let name = t
             .static_routing_instance
             .get_or_insert_with(|| "peg-static".into())
@@ -1161,6 +1246,62 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
             interest(e, "sbd", "")
         })
         .await?;
+
+    log(format!(
+        "FRR's (*,{PEG_G_RP_A}) join at router-a, the RP inside the domain: an SBD-SMET (*,G)"
+    ));
+    let c_star = b.events.cursor();
+    frr_s0(w, &format!("ip igmp join-group {PEG_G_RP_A}")).await?;
+    a.wait_state("/v1/mroute", 90, |v| {
+        entries(v, PEG_G_RP_A).iter().any(|e| e["source"].is_null())
+    })
+    .await?;
+    // Both halves run before either is judged: the error says which failed.
+    let smet = b
+        .events
+        .next(c_star, "SBD interest in the (*,G)", 60, |e| {
+            interest(e, "sbd", &format!("*,{PEG_G_RP_A}"))
+        })
+        .await;
+    let evpn = b
+        .rest_expect(Method::GET, "/v1/bgp/evpn", None, 200)
+        .await?;
+    let (got, ttl) = stream(
+        w,
+        (PEG_SRC_B, HL),
+        ("router-f", "s1"),
+        PEG_SOURCE_B,
+        PEG_G_RP_A,
+        100,
+    )
+    .await?;
+    if smet.is_err() || !evpn.contains(PEG_G_RP_A) || got < 95 || ttl != 5 {
+        bail!(
+            "(*,{PEG_G_RP_A}) joined at the RP router-a: FRR got {got} of 100 packets, ttl {ttl} \
+             (want >= 95, ttl 5); SBD-SMET on router-b: {} ({:?})",
+            evpn.contains(PEG_G_RP_A),
+            smet.err()
+        );
+    }
+    let c_cleared = b.events.cursor();
+    frr_s0(w, &format!("no ip igmp join-group {PEG_G_RP_A}")).await?;
+    b.events
+        .next(c_cleared, "SBD interest in the (*,G) cleared", 120, |e| {
+            interest(e, "sbd", "")
+        })
+        .await?;
+    let (got, _) = stream(
+        w,
+        (PEG_SRC_B, HL),
+        ("router-f", "s1"),
+        PEG_SOURCE_B,
+        PEG_G_RP_A,
+        30,
+    )
+    .await?;
+    if got != 0 {
+        bail!("FRR's listener left {PEG_G_RP_A} and still got {got} of 30 packets");
+    }
 
     log(format!(
         "router-a, PEG DR of bd-a, registers ({PEG_SOURCE_A},{PEG_G_ASM}) to FRR, the RP"
