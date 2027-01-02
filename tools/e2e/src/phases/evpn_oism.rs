@@ -223,6 +223,15 @@ async fn join(
     bail!("{}: {group} never in the membership", r.name())
 }
 
+/// The flows of an SBD `oism remote interest changed` event.
+fn sbd_flows(e: &nos_proto::TelemetryEvent) -> Option<&str> {
+    let nos_proto::EventKind::Milestone { name, fields } = &e.kind else {
+        return None;
+    };
+    let f = |k: &str| fields.iter().find(|(fk, _)| fk == k).map(|(_, v)| &**v);
+    (name == "oism-remote-interest-changed" && f("domain") == Some("sbd")).then(|| f("flows"))?
+}
+
 /// `oism-remote-interest-changed` of `domain` with exactly these `flows` (`""`: none left).
 fn interest(e: &nos_proto::TelemetryEvent, domain: &str, flows: &str) -> bool {
     let nos_proto::EventKind::Milestone { name, fields } = &e.kind else {
@@ -955,6 +964,7 @@ const PEG_G_ASM: &str = "239.230.1.1";
 const PEG_G_SSM: &str = "232.230.1.1";
 /// A group of the range whose RP is router-a, a router of the tenant domain.
 const PEG_G_RP_A: &str = "238.1.1.1";
+const PEG_G_RP_A2: &str = "238.1.1.2";
 const PEG_G_EXT: &str = "232.231.1.1";
 
 /// FRR as the external PIM router and RP for 239/8: PIM on `eth0` (toward
@@ -1283,25 +1293,26 @@ pub async fn evpn_oism_peg(w: &mut World) -> anyhow::Result<()> {
             smet.err()
         );
     }
-    let c_cleared = b.events.cursor();
-    frr_s0(w, &format!("no ip igmp join-group {PEG_G_RP_A}")).await?;
+    // A group without a stream: once FRR holds (S,G) state, its (*,G) Prune is
+    // followed by a last (*,G) Join, which router-a must keep for 210 s.
+    let star = format!("*,{PEG_G_RP_A2}");
+    let c_join = b.events.cursor();
+    frr_s0(w, &format!("ip igmp join-group {PEG_G_RP_A2}")).await?;
     b.events
-        .next(c_cleared, "SBD interest in the (*,G) cleared", 120, |e| {
-            interest(e, "sbd", "")
+        .next(c_join, "SBD interest in the second (*,G)", 60, |e| {
+            sbd_flows(e).is_some_and(|f| f.contains(&star))
         })
         .await?;
-    let (got, _) = stream(
-        w,
-        (PEG_SRC_B, HL),
-        ("router-f", "s1"),
-        PEG_SOURCE_B,
-        PEG_G_RP_A,
-        30,
-    )
-    .await?;
-    if got != 0 {
-        bail!("FRR's listener left {PEG_G_RP_A} and still got {got} of 30 packets");
-    }
+    let c_leave = b.events.cursor();
+    frr_s0(w, &format!("no ip igmp join-group {PEG_G_RP_A2}")).await?;
+    b.events
+        .next(
+            c_leave,
+            "SBD interest in the second (*,G) cleared",
+            30,
+            |e| sbd_flows(e).is_some_and(|f| !f.contains(&star)),
+        )
+        .await?;
 
     log(format!(
         "router-a, PEG DR of bd-a, registers ({PEG_SOURCE_A},{PEG_G_ASM}) to FRR, the RP"

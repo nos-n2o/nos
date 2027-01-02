@@ -276,6 +276,7 @@ pub async fn run(name: &str, w: &mut World) -> anyhow::Result<()> {
         "pim-ssm" => multicast_pim::pim_ssm(w).await,
         "pim-sm" => multicast_pim::pim_sm(w).await,
         "pim-bsr" => multicast_pim::pim_bsr(w).await,
+        "pim-anycast-rp" => multicast_pim::pim_anycast_rp(w).await,
         "inter-as-frr" => inter_as::inter_as_frr(w).await,
         "vpn-ce-bgp" => inter_as::vpn_ce_bgp(w).await,
         "bgp-ls" => bgp_ls::bgp_ls(w).await,
@@ -785,7 +786,8 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "bgp-ls",
             "bgp-ls-reflect",
         ],
-        // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR.
+        // Routed multicast (#1827, #1830): IGMP/MLD, PIM-SSM, PIM-SM, BSR,
+        // Anycast-RP (#2066).
         "multicast" => &[
             "up",
             "established",
@@ -793,6 +795,7 @@ pub fn group(name: &str) -> Option<&'static [&'static str]> {
             "pim-ssm",
             "pim-sm",
             "pim-bsr",
+            "pim-anycast-rp",
         ],
         // Not run by CI (minutes of runtime, memory thresholds are the flakiest
         // class): `cargo run -p nos-e2e -- logd-memory-lab` by hand (#756).
@@ -1081,6 +1084,7 @@ pub const ALL: &[&str] = &[
     "pim-ssm",
     "pim-sm",
     "pim-bsr",
+    "pim-anycast-rp",
 ];
 
 #[cfg(test)]
