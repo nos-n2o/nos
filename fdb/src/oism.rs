@@ -102,8 +102,8 @@ pub struct OismOut {
 
 /// The tenant flows the SBD originates SBD-SMETs for: every membership of
 /// another link of the table (`mrouted`'s `SubscribeMembership`; link-local
-/// groups and the SBD's own SVI excluded), and the `(S,G)`s a PEG's PIM
-/// neighbours joined (`SubscribeSgInterest`).
+/// groups and the SBD's own SVI excluded), and the flows a PEG's PIM
+/// neighbours joined, `(S,G)` or `(*,G)` (`SubscribeSgInterest`).
 #[must_use]
 pub fn tenant_groups(
     table: &str,
@@ -140,7 +140,7 @@ pub fn tenant_groups(
     out.extend(
         sg.iter()
             .filter(|e| e.table == table)
-            .map(|e| one(e.source, e.group)),
+            .map(|e| e.source.map_or_else(|| star(e.group), |s| one(s, e.group))),
     );
     out
 }
@@ -496,12 +496,17 @@ mod tests {
         let sg = vec![
             SgInterestEntry {
                 table: "t1".into(),
-                source: a("2001:db8::9"),
+                source: Some(a("2001:db8::9")),
                 group: a("ff3e::1"),
             },
             SgInterestEntry {
+                table: "t1".into(),
+                source: None,
+                group: a("238.1.1.1"),
+            },
+            SgInterestEntry {
                 table: "t2".into(),
-                source: a("10.9.0.1"),
+                source: Some(a("10.9.0.1")),
                 group: a("232.9.9.9"),
             },
         ];
@@ -511,6 +516,7 @@ mod tests {
             (Some("10.1.0.9"), "232.1.1.1", V3),
             (None, "ff0e::1", V1 | V2 | IE),
             (Some("2001:db8::9"), "ff3e::1", V2),
+            (None, "238.1.1.1", V2 | V3 | IE),
         ]
         .into_iter()
         .map(|(s, g, flags)| Group {

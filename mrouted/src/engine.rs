@@ -986,7 +986,7 @@ impl Engine {
                     .filter(|(s, _)| internal(*s))
                     .map(|(source, group)| nos_proto::mroute::SgInterestEntry {
                         table: self.table.clone(),
-                        source,
+                        source: Some(source),
                         group,
                     }),
             );

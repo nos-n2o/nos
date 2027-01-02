@@ -247,6 +247,8 @@ fn mrouted_reply(r: nos_proto::mroute::MroutedRequest) -> nos_proto::mroute::Mro
                     source: m::RpSource::Static,
                     r#override: false,
                     expires_secs: 0,
+                    anycast_self: None,
+                    anycast_peers: vec!["10.9.0.2".parse().unwrap()],
                 })
                 .collect(),
         ),

@@ -188,7 +188,7 @@ fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
     assert_eq!(got.len(), 1);
     assert_eq!(
         (got[0].source, got[0].table.as_str()),
-        (a("10.1.0.9"), "rt1")
+        (Some(a("10.1.0.9")), "rt1")
     );
     // A (*,G) join counts for every running flow of G.
     e.fams[0]

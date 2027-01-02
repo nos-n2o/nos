@@ -179,6 +179,7 @@ impl Engine {
                     RpOrigin::Static { override_bsr } => (RpSource::Static, override_bsr, 0),
                     RpOrigin::Bsr { expires } => (RpSource::Bsr, false, left(now, expires)),
                 };
+                let set = self.routing.anycast(e.rp);
                 out.push(PimRpEntry {
                     table: self.table.clone(),
                     groups: e.range,
@@ -187,6 +188,8 @@ impl Engine {
                     source,
                     r#override,
                     expires_secs,
+                    anycast_self: set.map(|a| a.self_address),
+                    anycast_peers: set.map_or_default(|a| a.peers.clone()),
                 });
             }
         }
