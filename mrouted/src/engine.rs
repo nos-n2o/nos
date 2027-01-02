@@ -996,6 +996,8 @@ impl Engine {
     /// joined (directly, or through `(*,G)` while the flow runs) for a source
     /// inside the EVPN domains (RPF on a domain SVI or the SBD). The PEG
     /// announces each as an SBD-SMET `(S,G)` so the source's PE sends it here.
+    /// A joined `(*,G)` whose RP is this PE or inside the domains (section 7)
+    /// is announced as `(*,G)`: no Register tells that RP of a source there.
     #[must_use]
     pub fn sg_interest(&self) -> Vec<nos_proto::mroute::SgInterestEntry> {
         // A PEG, or (RFC 9625 section 7) tenant routers on a PIM domain:
@@ -1009,6 +1011,11 @@ impl Engine {
         if !self.routing.oism.enabled || !(self.routing.oism.peg || pim_domain) {
             return Vec::new();
         }
+        let entry = |source, group| nos_proto::mroute::SgInterestEntry {
+            table: self.table.clone(),
+            source,
+            group,
+        };
         let mut out = BTreeSet::new();
         for f in &self.fams {
             let pim_joined = |k: Key| {
@@ -1043,12 +1050,17 @@ impl Engine {
             out.extend(
                 sg.into_iter()
                     .filter(|(s, _)| internal(*s))
-                    .map(|(source, group)| nos_proto::mroute::SgInterestEntry {
-                        table: self.table.clone(),
-                        source: Some(source),
-                        group,
-                    }),
+                    .map(|(s, g)| entry(Some(s), g)),
             );
+            out.extend(f.tree.keys().into_iter().filter_map(|k| {
+                match k {
+                    Key::StarG(g) if pim_joined(k) && !is_link_local(g) => self
+                        .rp_of(g)
+                        .filter(|rp| f.is_ours(*rp) || internal(*rp))
+                        .map(|_| entry(None, g)),
+                    _ => None,
+                }
+            }));
         }
         out.into_iter().collect()
     }

@@ -214,6 +214,63 @@ fn peg_sg_interest_follows_pim_joins_for_internal_sources() {
     assert_eq!(e.sg_interest(), []);
 }
 
+/// RFC 9625 section 7 (#2073): a `(*,G)` a PIM neighbor joined is announced
+/// while its RP is this PE or inside the domains, never for an RP outside.
+#[test]
+fn peg_star_g_interest_needs_an_inside_rp() {
+    let mut routing = MulticastRouting::default();
+    routing.oism.enabled = true;
+    routing.oism.peg = true;
+    for (rp, g) in [
+        ("10.9.9.1", "238.1.1.1"), // this PE
+        ("10.1.0.7", "238.2.1.1"), // a host of bd-a
+        ("10.8.0.7", "238.3.1.1"), // outside, through eth9
+        ("2001:db8:9::1", "ff3e::1:1"),
+    ] {
+        routing.rp.push(StaticRp {
+            address: a(rp),
+            groups: vec![IpNet::new(a(g), if a(g).is_ipv4() { 16 } else { 128 }).unwrap()],
+            r#override: false,
+        });
+    }
+    routing.ssm_ranges = vec![net("232.0.0.0/8")];
+    let (mut e, t0, _) = engine(
+        vec![
+            bd_link("bd-a", 2, "10.1.0.1/24", false),
+            link(
+                "eth9",
+                5,
+                &["10.9.9.1/24", "2001:db8:9::1/64", "fe80::9/64"],
+                cfg(false, true),
+            ),
+        ],
+        routing,
+    );
+    e.handle(t0, rpf("10.1.0.7", "bd-a", None));
+    e.handle(t0, rpf("10.8.0.7", "eth9", Some("10.9.9.2")));
+    for g in [
+        "238.1.1.1",
+        "238.2.1.1",
+        "238.3.1.1",
+        "232.1.1.1",
+        "224.0.0.9",
+        "ff3e::1:1",
+    ] {
+        let hold = Duration::from_secs(210);
+        let f = &mut e.fams[usize::from(a(g).is_ipv6())];
+        f.tree.join(t0, Key::StarG(a(g)), 5, hold);
+    }
+    let got: Vec<_> = e
+        .sg_interest()
+        .into_iter()
+        .map(|x| (x.source, x.group))
+        .collect();
+    let want = ["238.1.1.1", "238.2.1.1", "ff3e::1:1"].map(|g| (None, a(g)));
+    assert_eq!(got, want);
+    e.routing.oism.peg = false;
+    assert_eq!(e.sg_interest(), []);
+}
+
 /// An IPv4 packet around `payload`.
 fn ip4(src: &str, dst: &str, proto: u8, payload: &[u8]) -> Vec<u8> {
     let (s, d) = (a(src), a(dst));
